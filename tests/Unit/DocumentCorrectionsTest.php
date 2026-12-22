@@ -703,6 +703,19 @@ it('marks a correction withdrawn with nothing settled, or only a failed refund, 
     expect(($this->position)()->duties)->toBe([]);
 });
 
+it('keeps the original amounts a withdrawn correction told, so a replacement cannot tell other ones', function () {
+    $line = static fn (int $base, int $vat, int $original): CorrectionLine => new CorrectionLine('23', -$base, -$vat, 'S', 'line-2', $original, $original * 23 / 100);
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 3000, 690);
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [$line(3000, 690, 4000)], documentId: $note, issuedOn: '2027-01-20'));
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $this->ledger->withdraw(($this->position)()->corrections[0]->id, 'issuer_voided');
+
+    // The line was told as 4000: a replacement telling 8000 would credit more than the line ever held.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', [$line(5000, 1150, 8000)]))))->toBe('line_mismatch')
+        ->and(($this->position)()->lines['line-2|23|S'])->toMatchArray(['base_minor' => 4000, 'vat_minor' => 920])
+        ->and($this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-3', 'EUR', [$line(4000, 920, 4000)]))->status)->toBe(CorrectionRecord::ISSUED);
+});
+
 it('counts a withdrawn debit as gone, and asks a person when what was credited on top of it is now too much', function () {
     $debitNote = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-dn-1', number: 'FA-2027-0002',
         links: [DocumentLink::order('scommerce', '42'), DocumentLink::document($this->invoice, 'corrects')]))->document->id;
@@ -856,6 +869,22 @@ it('counts what an earlier credit refunded, and two applied credits together nev
     expect(afinaCorrectionRefused(fn () => $this->ledger->settle($third->id, new Settlement(Settlement::APPLIED, $this->invoice, 2071, 'EUR'))))->toBe('exceeds_open')
         ->and($this->ledger->settle($third->id, new Settlement(Settlement::APPLIED, $this->invoice, 2070, 'EUR'))->amountMinor)->toBe(2070)
         ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 1620]]);
+});
+
+it('counts an earlier credit kept for the customer or offset elsewhere, but not an offset debit, against what is open', function () {
+    afinaCorrectionPaid($this, 5000);
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
+    $first = $this->ledger->record(($this->credit)('ef-cn-1', 4000, 920));
+    $this->ledger->settle($first->id, new Settlement(Settlement::RETAINED, 'balance-42', 2000, 'EUR'));
+    $this->ledger->settle($first->id, new Settlement(Settlement::OFFSET, $other, 2920, 'EUR'));
+    // A debit offset elsewhere raised what is owed, it lowers nothing here.
+    $debit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-dn-1', 'EUR', [new CorrectionLine('23', 1000, 230, 'S')]));
+    $this->ledger->settle($debit->id, new Settlement(Settlement::OFFSET, $other, 1230, 'EUR'));
+    $second = $this->ledger->record(($this->credit)('ef-cn-2', 6000, 1380));
+
+    // 12300, less 5000 paid, less the 4920 credit settled without money: 2380.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 2381, 'EUR'))))->toBe('exceeds_open')
+        ->and($this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 2380, 'EUR'))->amountMinor)->toBe(2380);
 });
 
 it('asks a person when the invoice is paid after a credit was applied, and changes no amount', function () {
