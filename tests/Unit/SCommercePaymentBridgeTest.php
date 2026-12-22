@@ -778,6 +778,25 @@ it('keeps one ledger row for a gift card capture whose source wrote the row itse
         ->and($this->log->records)->toBe([]);
 });
 
+it('writes the refund of an internal capture against its capture row, as for a gateway refund', function () {
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('zoho');
+    $order = afinaBridgeOrder('test', 42);
+    $reference = 'external:' . str_repeat('a', 64);
+    DB::transaction(fn () => $this->app->make(InternalPayments::class)->capture(new InternalCapture('zoho', $reference, new Money(4990, 'EUR'), 'test', 'final', 'scommerce', (string) $order->getKey())));
+    afinaBridgeWorker()->run(100);
+
+    $refund = DB::transaction(fn () => $this->app->make(InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund('zoho', $reference . ':out', $reference,
+        new Money(4990, 'EUR'), 'external_money_reversed')));
+    afinaBridgeWorker()->run(100);
+    $metadata = json_decode(DB::table('s_order_payments')->where('kind', 'refund')->value('metadata'), true);
+
+    expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'zoho-test', $reference], ['refund', 'refunded', '49.90', 'zoho-test', $reference . ':out']])
+        ->and($metadata['_ledger']['parent_provider_ref'])->toBe($reference)
+        ->and($metadata['afina_refund_id'])->toBe($refund->refundId)
+        ->and(DB::table('afina_deliveries')->where('consumer_id', LedgerSubscriber::ID)->pluck('status')->all())->toBe(['succeeded', 'succeeded'])
+        ->and((int) $order->fresh()->payment_status)->toBe(6);
+});
+
 it('records a capture of a payment opened elsewhere', function () {
     $order = afinaBridgeOrder();
 

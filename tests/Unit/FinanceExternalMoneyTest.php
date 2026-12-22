@@ -392,7 +392,7 @@ it('records a reversal as a linked event: a credit stops counting, a payment sta
         ->and((int) $events[3]->applied_delta_minor)->toBe(0);
 
     $review = afinaExtReview($cash->movementId);
-    expect(array_map(static fn ($a) => $a->key, $review->actions))->toBe(['settled']);
+    expect(array_map(static fn ($a) => $a->key, $review->actions))->toBe(['take_out', 'settled']);
     app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($review->id, 'settled', 'manager:7', 'refund booked by the accountant');
 
     expect(afinaExtReview($cash->movementId))->toBeNull()
@@ -566,7 +566,7 @@ it('has an English title, remedy and labels for every review code and decision',
         expect($lang)->toHaveKeys(['review_' . strtolower($code), 'review_' . strtolower($code) . '_remedy']);
     }
 
-    foreach ([ExternalMoneyLedger::ADOPT, ExternalMoneyLedger::DECLINE, ExternalMoneyLedger::SETTLED] as $action) {
+    foreach ([ExternalMoneyLedger::ADOPT, ExternalMoneyLedger::DECLINE, ExternalMoneyLedger::SETTLED, ExternalMoneyLedger::TAKE_OUT] as $action) {
         expect($lang)->toHaveKeys(['review_external_money_' . $action, 'review_external_money_' . $action . '_confirm']);
     }
 
@@ -1173,4 +1173,175 @@ it('holds the first allocation of a list before the allocations table exists', f
 
     expect(afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000))->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
         ->and(afinaExtLedger()->observe(afinaExtAllocated('900', 4000, 4000))->status)->toBe(AdoptionResult::ADOPTED);
+});
+
+/** Withdraws the adopted payment `pay-1` (or one of its allocations) the way the service reported it. */
+function afinaExtWithdraw(string $how, string $allocationId = ''): AdoptionResult
+{
+    return afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', $allocationId, $how, 'removed in the service');
+}
+
+function afinaExtRefunds(): array
+{
+    return DB::table('afina_events')->where('event_type', 'PaymentRefunded')->orderBy('id')->pluck('event_id')
+        ->map(static fn (string $id) => (new Elcreator\aFina\Outbox\EventStore())->find($id)->event)->all();
+}
+
+it('takes a reversed adopted payment out of Finance once, and counts it as new money when it comes back on its invoice', function () {
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+    $review = afinaExtReview($adopted->movementId);
+    $before = afinaExtCounts();
+
+    $source->resolveWith($review->id, 'take_out', 'manager:7', 'the customer got the money back');
+    $refunds = afinaExtRefunds();
+    $payment = afinaFinancePayment($adopted->paymentId);
+    $position = afinaExtPosition();
+    $capture = DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', 'capture')->first();
+    $event = DB::table(ExternalMoneyLedger::EVENTS)->orderByDesc('id')->first();
+
+    expect($refunds)->toHaveCount(1)
+        ->and($refunds[0]->connection_id)->toBeNull()
+        ->and($refunds[0]->payload)->toMatchArray(['provider' => 'zoho', 'amount_minor' => 10000, 'parent_fact_id' => $capture->fact_id,
+            'parent_provider_ref' => $capture->provider_fact_id, 'reason' => 'external_money_reversed'])
+        ->and($refunds[0]->payload['context']['actorId'])->toBe('manager:7')
+        ->and([(int) $payment->captured_minor, (int) $payment->refunded_minor])->toBe([10000, 10000])
+        ->and(DB::table('afina_refunds')->where('payment_id', $payment->id)->value('status'))->toBe('confirmed')
+        ->and(afinaExtCounts())->toBe(['payments' => $before['payments'], 'transactions' => $before['transactions'] + 1, 'events' => $before['events'] + 1, 'deliveries' => $before['deliveries']])
+        ->and([$position->cashMinor, $position->cashWithdrawnMinor, $position->openMinor])->toBe([0, 0, 10000])
+        ->and(afinaExtReview($adopted->movementId))->toBeNull()
+        ->and([$event->kind, $event->actor, $event->reason, (int) $event->applied_delta_minor])->toBe(['taken_out', 'manager:7', 'the customer got the money back', -10000])
+        ->and(afinaExtLedger()->find('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1'))
+        ->toMatchObject(['state' => ExternalMoneyLedger::REVERSED, 'code' => null, 'order' => null, 'paymentId' => null]);
+
+    // Decided again: refused, nothing changes. Withdrawn the other way, it opens nothing.
+    $after = afinaExtCounts();
+    expect(fn () => $source->resolveWith($review->id, 'take_out', 'manager:8', ''))->toThrow(ReviewException::class)
+        ->and(afinaExtWithdraw(ExternalMoneyLedger::DEALLOCATED)->code)->toBeNull()
+        ->and(afinaExtCounts())->toBe($after);
+
+    // Back on its invoice: one new adoption with a capture of its own, counted once.
+    $back = afinaExtLedger()->observe(afinaExtMovement());
+    $again = afinaExtLedger()->observe(afinaExtMovement());
+    $position = afinaExtPosition();
+
+    expect([$back->status, $back->code])->toBe([AdoptionResult::ADOPTED, null])
+        ->and($back->paymentId)->not->toBe($adopted->paymentId)
+        ->and($again->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentCaptured')->count())->toBe(2)
+        ->and(afinaFinancePayment($back->paymentId)->remote_payment_id)->toEndWith(':2')
+        ->and([$position->cashMinor, $position->cashWithdrawnMinor, $position->openMinor])->toBe([10000, 0, 0]);
+});
+
+it('takes a deallocated part out of Finance by the amount withdrawn', function () {
+    $a = afinaExtLedger()->observe(afinaExtMovement(['allocationId' => 'alloc-a', 'money' => new Money(6000, 'EUR'), 'partialAllowed' => true]));
+    $b = afinaExtLedger()->observe(afinaExtMovement(['allocationId' => 'alloc-b', 'money' => new Money(4000, 'EUR'), 'partialAllowed' => true]));
+    $withdrawn = afinaExtWithdraw(ExternalMoneyLedger::DEALLOCATED, 'alloc-b');
+    $review = afinaExtReview($b->movementId);
+
+    expect($withdrawn->code)->toBe(ExternalMoneyLedger::CASH_DEALLOCATED)
+        ->and(array_map(static fn ($a) => $a->key, $review->actions))->toBe(['take_out', 'settled']);
+
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($review->id, 'take_out', 'manager:7', '');
+    $position = afinaExtPosition();
+
+    expect(array_map(static fn ($e) => [$e->payload['amount_minor'], $e->payload['reason']], afinaExtRefunds()))->toBe([[4000, 'external_money_deallocated']])
+        ->and((int) afinaFinancePayment($b->paymentId)->refunded_minor)->toBe(4000)
+        ->and((int) afinaFinancePayment($a->paymentId)->refunded_minor)->toBe(0)
+        ->and([$position->cashMinor, $position->cashWithdrawnMinor, $position->openMinor])->toBe([6000, 0, 4000])
+        // A blank reason is no reason.
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'taken_out')->value('reason'))->toBeNull();
+});
+
+it('takes out only what Finance still holds of a payment, and offers nothing to take once it holds none', function () {
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    $reference = afinaFinancePayment($adopted->paymentId)->remote_payment_id;
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+        'zoho', 'refund-1', $reference, new Money(3000, 'EUR'))));
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($adopted->movementId)->id, 'take_out', 'manager:7', '');
+
+    expect(array_map(static fn ($e) => $e->payload['amount_minor'], afinaExtRefunds()))->toBe([3000, 7000])
+        ->and(afinaExtPosition()->cashMinor)->toBe(0);
+
+    // A second payment whose capture was refunded in full before the reversal: only settled is left.
+    $other = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'candidates' => [afinaExtTarget('814')]]));
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+        'zoho', 'refund-2', afinaFinancePayment($other->paymentId)->remote_payment_id, new Money(10000, 'EUR'))));
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-2', '', ExternalMoneyLedger::REVERSED);
+    $review = afinaExtReview($other->movementId);
+
+    expect(array_map(static fn ($a) => $a->key, $review->actions))->toBe(['settled'])
+        ->and(fn () => app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($review->id, 'take_out', 'manager:7', ''))
+        ->toThrow(ReviewException::class, 'does not offer');
+});
+
+it('never takes out a linked payment the shop recorded, nor the change of an adopted payment', function () {
+    afinaRecordGiftcard('813', 10000);
+    $recorded = DB::table('afina_payments')->value('uuid');
+    afinaExtLedger()->recognise(static fn (string $payment) => $payment === $recorded ? 'VS 2026 0042' : null);
+    $linked = afinaExtLedger()->observe(afinaExtMovement(['reference' => 'vs20260042']));
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+
+    $adopted = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'candidates' => [afinaExtTarget('814')]]));
+    $changed = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'money' => new Money(9000, 'EUR'), 'candidates' => [afinaExtTarget('814')]]));
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+
+    expect($linked->status)->toBe(AdoptionResult::MATCHED)
+        ->and(array_map(static fn ($a) => $a->key, afinaExtReview($linked->movementId)->actions))->toBe(['settled'])
+        ->and($changed->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(array_map(static fn ($a) => $a->key, afinaExtReview($adopted->movementId)->actions))->toBe(['settled'])
+        ->and(fn () => $source->resolveWith(afinaExtReview($linked->movementId)->id, 'take_out', 'manager:7', ''))->toThrow(ReviewException::class)
+        ->and(fn () => $source->resolveWith(afinaExtReview($adopted->movementId)->id, 'take_out', 'manager:7', ''))->toThrow(ReviewException::class)
+        ->and(DB::table('afina_refunds')->count())->toBe(0);
+});
+
+it('lets only a manager with the capture permission take a payment out of Finance, with a confirmation', function () {
+    require_once __DIR__ . '/../mcp.php';
+    $this->app->instance(Psr\Log\LoggerInterface::class, new AfinaMcpLog());
+    $this->app->instance('translator', new Illuminate\Translation\Translator(new Illuminate\Translation\ArrayLoader(), 'en'));
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    $review = afinaExtReview($adopted->movementId);
+    $action = collect($review->actions)->firstWhere('key', 'take_out');
+    $args = ['source' => ExternalMoneyReviews::KEY, 'id' => $review->id, 'action' => 'take_out', 'reason' => 'voided by the bank', 'confirm' => true];
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE]);
+    $refused = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, $args);
+
+    expect([$action->needsConfirm, $action->permission])->toBe([true, 'afina_capture'])
+        ->and($refused['ok'])->toBeFalse()->and(json_encode($refused))->toContain('afina_capture')
+        ->and(DB::table('afina_refunds')->count())->toBe(0);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE, Elcreator\aFina\Security\Permissions::CAPTURE]);
+    $done = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, $args);
+
+    expect($done['ok'])->toBeTrue()
+        ->and(afinaExtPosition()->cashMinor)->toBe(0)
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'taken_out')->value('reason'))->toBe('voided by the bank')
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'taken_out')->value('actor'))->toContain((string) AFINA_MCP_MANAGER)
+        ->and(DB::table('afina_refunds')->value('actor'))->toContain((string) AFINA_MCP_MANAGER);
+});
+
+it('lets only one of two people deciding the same reversed payment at once take it out', function () {
+    afinaExtRace($this, function (Illuminate\Database\Connection $peer) {
+        $adopted = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000));
+        afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+        $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+        $review = afinaExtReview($adopted->movementId);
+
+        DB::beginTransaction();
+        $source->resolveWith($review->id, 'take_out', 'manager:7', 'first');
+        $waited = afinaExtWaits(fn () => afinaExtOnPeer(fn () => $source->resolveWith($review->id, 'take_out', 'manager:8', 'second')));
+        DB::commit();
+
+        expect($waited)->toBeTrue()
+            ->and(fn () => afinaExtOnPeer(fn () => $source->resolveWith($review->id, 'take_out', 'manager:8', 'second')))->toThrow(ReviewException::class)
+            ->and(fn () => $source->resolveWith($review->id, 'settled', 'manager:8', 'second'))->toThrow(ReviewException::class)
+            ->and(DB::table('afina_refunds')->count())->toBe(1)
+            ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1)
+            ->and(DB::table(ExternalMoneyLedger::EVENTS)->whereIn('kind', ['taken_out', 'settled'])->pluck('actor')->all())->toBe(['manager:7'])
+            ->and(afinaExtLedger()->position(new OrderIdentity('test', 'scommerce', 'A'), 'EUR', 10000)->openMinor)->toBe(10000);
+    });
 });

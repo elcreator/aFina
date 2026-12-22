@@ -9,6 +9,7 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Internal\InternalRefund;
 use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\ProviderRegistry;
@@ -28,7 +29,9 @@ use Illuminate\Support\Str;
  *   for a person in the review source `external_money`: unmatched, ambiguous, partial, excess, an open amount nobody
  *   knows, or an export of aFina whose outcome is not known yet. Reported again, it is nothing, or a linked correction.
  * - withdraw(): the service reversed it or took it off the invoice. A credit or write-off stops counting. A payment
- *   stays in Finance (it is never rewritten from here) and waits for a person; the position counts it as withdrawn.
+ *   stays in Finance and waits for a person; the position counts it as withdrawn. The person takes it out of Finance
+ *   (an internal refund of the capture, once) or says the accountant settled it. Taken out, it counts for no order: on
+ *   the invoice again, it is classified as new money.
  * - position(): cash, pending payments, withdrawn cash, credit and write-off of an order, apart.
  *
  * Every change is an event linked to the one before it. Each call is one transaction under the lock of the order's money.
@@ -81,6 +84,8 @@ final class ExternalMoneyLedger
     public const DECLINE = 'decline';
     /** The accountant settles the change of an adopted payment outside aFina; Finance stays as recorded. */
     public const SETTLED = 'settled';
+    /** A reversed or deallocated adopted payment is refunded in Finance by what it still holds of it. */
+    public const TAKE_OUT = 'take_out';
 
     public function __construct(
         private InternalPayments $payments,
@@ -350,7 +355,7 @@ final class ExternalMoneyLedger
                 throw new ReviewException('This review is not open any more or changed since it was shown; read it again.');
             }
 
-            if (!in_array($action, self::actionsOf((string) $row->code, $this->candidates($row) !== []), true)) {
+            if (!in_array($action, $this->actionsFor($row, true), true)) {
                 throw new ReviewException("The review does not offer {$action}.");
             }
 
@@ -375,6 +380,10 @@ final class ExternalMoneyLedger
 
                 // Equal recorded payments count the same, so the earliest stands for this movement.
                 return $this->link($row, $target, $recorded[0], $actor, $reason);
+            }
+
+            if ($action === self::TAKE_OUT) {
+                return $this->takeOut($row, $actor, $reason);
             }
 
             if ($action === self::SETTLED) {
@@ -479,14 +488,76 @@ final class ExternalMoneyLedger
         return $payment === null ? $applied : max(0, min($applied, (int) $payment->captured_minor - (int) $payment->refunded_minor));
     }
 
-    /** @return list<string> */
-    public static function actionsOf(string $code, bool $hasCandidates): array
+    /**
+     * @param bool $takesOut the adopted payment is a capture of the movement's source that Finance still holds
+     *
+     * @return list<string>
+     */
+    public static function actionsOf(string $code, bool $hasCandidates, bool $takesOut = false): array
     {
         return match (true) {
-            in_array($code, self::CASH, true) => [self::SETTLED],
+            in_array($code, self::CASH, true) => $takesOut && $code !== self::CASH_CHANGED ? [self::TAKE_OUT, self::SETTLED] : [self::SETTLED],
             $code === self::RECORDED => [self::SAME, self::ADOPT, self::DECLINE],
             default => [...($hasCandidates ? [self::ADOPT] : []), self::DECLINE],
         };
+    }
+
+    /**
+     * The decisions an open review of $row offers now.
+     *
+     * @param bool $lock read the payment with a lock, inside the transaction of a decision
+     *
+     * @return list<string>
+     */
+    public function actionsFor(object $row, bool $lock = false): array
+    {
+        return self::actionsOf((string) $row->code, $this->candidates($row) !== [], $this->takeOutMinor($row, $lock) > 0);
+    }
+
+    /**
+     * What taking a withdrawn payment out of Finance refunds: the part of its capture Finance still holds. 0 for any other
+     * movement, and for a payment that is no capture of the movement's source, such as a linked receipt of the shop.
+     */
+    private function takeOutMinor(object $row, bool $lock): int
+    {
+        if (!in_array($row->code, [self::CASH_REVERSED, self::CASH_DEALLOCATED], true) || $row->payment_uuid === null
+            || !DB::connection()->getSchemaBuilder()->hasTable('afina_payments')) {
+            return 0;
+        }
+
+        $query = DB::table('afina_payments')->where('uuid', $row->payment_uuid);
+        $payment = ($lock ? $query->lockForUpdate() : $query)->first(['provider', 'connection_id', 'captured_minor', 'refunded_minor']);
+
+        if ($payment === null || $payment->provider !== $row->source || $payment->connection_id !== '') {
+            return 0;
+        }
+
+        return max(0, min((int) $row->applied_minor, (int) $payment->captured_minor - (int) $payment->refunded_minor));
+    }
+
+    /**
+     * Refunds what Finance still holds of a withdrawn payment through InternalPayments and closes the review. The movement
+     * then counts for no order, so its return to an invoice is new money and its capture is never counted twice.
+     */
+    private function takeOut(object $row, string $actor, ?string $reason): AdoptionResult
+    {
+        $payment = DB::table('afina_payments')->where('uuid', $row->payment_uuid)->lockForUpdate()->first();
+        $amount = $this->takeOutMinor($row, true);
+
+        try {
+            // A fixed reason: the person's own words stay in the ledger's event, not in a payload sent to consumers.
+            $this->payments->refund(new InternalRefund((string) $row->source, 'external:' . $row->identity_key . ':out:' . $row->payment_uuid,
+                (string) $payment->remote_payment_id, new Money($amount, (string) $row->currency), 'external_money_' . $row->state, null, null,
+                substr($actor, 0, 64), 'external:' . $row->uuid));
+        } catch (FinanceException $e) {
+            throw new ReviewException('Finance could not take the payment out: ' . $e->getMessage());
+        }
+
+        $this->event($row, 'taken_out', (int) $row->amount_minor, -(int) $row->applied_minor, null, $actor, $reason);
+        $this->update($row, ['applied_minor' => 0, 'commerce_source' => null, 'order_local_type' => null, 'order_local_id' => null, 'payment_uuid' => null]
+            + $this->closed());
+
+        return $this->result(AdoptionResult::CHANGED, $this->reload($row));
     }
 
     /** @return list<AdoptionTarget> */
@@ -716,7 +787,11 @@ final class ExternalMoneyLedger
         $paymentId = null;
 
         if ($row->kind === ExternalMovement::PAYMENT) {
-            $capture = $this->payments->capture(new InternalCapture((string) $row->source, 'external:' . $row->identity_key, $money, (string) $row->environment,
+            // After a take-out the first capture is refunded: money back on the invoice is a capture of its own. A locking
+            // read, since MySQL's snapshot may predate the take-out this call waited for.
+            $takenOut = DB::table(self::EVENTS)->where('money_id', $row->id)->where('kind', 'taken_out')->lockForUpdate()->pluck('id')->count();
+            $reference = 'external:' . $row->identity_key . ($takenOut === 0 ? '' : ':' . ($takenOut + 1));
+            $capture = $this->payments->capture(new InternalCapture((string) $row->source, $reference, $money, (string) $row->environment,
                 (string) $row->ledger_kind, $order->source, $order->localId, (string) $row->method_code, $order->localType,
                 $row->occurred_at === null ? null : Timestamp::format(Carbon::parse((string) $row->occurred_at, 'UTC')), null, null,
                 'external:' . $row->uuid));
