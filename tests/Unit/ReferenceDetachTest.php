@@ -30,6 +30,12 @@ function afinaDetachMigration(): object
     return require afinaPath('database/migrations/2027_01_09_000009_add_afina_external_refs_detach.php');
 }
 
+/** Whether $sql is a read that filters on `detached_key $operator ?`, with identifiers quoted as the current driver quotes them. */
+function afinaReadsDetachKey(string $sql, string $operator): bool
+{
+    return str_contains($sql, 'select') && str_contains($sql, DB::getQueryGrammar()->wrap('detached_key') . " {$operator} ?");
+}
+
 it('keeps a detached binding with its time and reason, and no lookup returns it any more', function () {
     $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['via' => 'export']));
     Carbon::setTestNow('2026-12-07 08:30:00.125');
@@ -208,13 +214,19 @@ it('allows one live row per binding next to detached ones at the database', func
         ->toThrow(Illuminate\Database\UniqueConstraintViolationException::class);
 });
 
+it('reads the detach key of a live row back as an empty string, unpadded', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+
+    expect(DB::table('afina_external_refs')->where('id', $live->id)->value('detached_key'))->toBe('');
+});
+
 it('does not end a binding that another worker detached and revived between the read and the update', function () {
     $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
     $raced = false;
 
     // The first read of the live row is followed by a detach and a revive from another worker.
     DB::listen(function ($query) use (&$raced, $live) {
-        if ($raced || !str_contains($query->sql, 'select') || !str_contains($query->sql, '"detached_key" = ?')) {
+        if ($raced || !afinaReadsDetachKey($query->sql, '=')) {
             return;
         }
 
@@ -254,7 +266,7 @@ it('does not lower the revision of a row that was revived and detached again bef
 
     // After the revival reads the detached row, another worker revives and detaches it again.
     DB::listen(function ($query) use (&$raced, $live) {
-        if ($raced || !str_contains($query->sql, 'select') || !str_contains($query->sql, '"detached_key" <> ?')) {
+        if ($raced || !afinaReadsDetachKey($query->sql, '<>')) {
             return;
         }
 
@@ -276,7 +288,7 @@ it('survives a detach between the live read and the metadata update of an attach
     $raced = false;
 
     DB::listen(function ($query) use (&$raced, $live) {
-        if ($raced || !str_contains($query->sql, 'select') || !str_contains($query->sql, '"detached_key" = ?')) {
+        if ($raced || !afinaReadsDetachKey($query->sql, '=')) {
             return;
         }
 
@@ -297,7 +309,7 @@ it('gives up with a reference error when other workers keep changing the binding
     $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 1]));
 
     DB::listen(function ($query) use ($live) {
-        if (str_contains($query->sql, 'select') && str_contains($query->sql, '"detached_key" = ?')) {
+        if (afinaReadsDetachKey($query->sql, '=')) {
             DB::table('afina_external_refs')->where('id', $live->id)->increment('revision');
         }
     });
@@ -308,19 +320,20 @@ it('gives up with a reference error when other workers keep changing the binding
 
 it('revives a row that another worker attached and detached after the revival looked, instead of adding a second one', function () {
     $raced = false;
+    $other = (string) Str::uuid();
 
     // The revival finds nothing; then another worker attaches and detaches the same remote id.
-    DB::listen(function ($query) use (&$raced) {
-        if ($raced || !str_contains($query->sql, 'select') || !str_contains($query->sql, '"detached_key" <> ?')) {
+    DB::listen(function ($query) use (&$raced, $other) {
+        if ($raced || !afinaReadsDetachKey($query->sql, '<>')) {
             return;
         }
 
         $raced = true;
         $q = afinaDetachRef();
         DB::table('afina_external_refs')->insert([
-            'id' => 'other-worker-row', 'provider' => $q->provider, 'connection_id' => $q->connectionId, 'environment' => $q->environment,
+            'id' => $other, 'provider' => $q->provider, 'connection_id' => $q->connectionId, 'environment' => $q->environment,
             'source' => $q->source, 'entity_type' => $q->entityType, 'local_type' => $q->localType, 'local_id' => $q->localId,
-            'external_id' => '7', 'role' => $q->role, 'detached_key' => 'other-worker-row', 'detached_at' => '2026-01-01 00:00:00.000',
+            'external_id' => '7', 'role' => $q->role, 'detached_key' => $other, 'detached_at' => '2026-01-01 00:00:00.000',
             'detach_reason' => 'unlinked', 'revision' => 2, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-01 00:00:00',
         ]);
     });
@@ -328,7 +341,7 @@ it('revives a row that another worker attached and detached after the revival lo
     $attached = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
 
     expect($raced)->toBeTrue()
-        ->and($attached->id)->toBe('other-worker-row')
+        ->and($attached->id)->toBe($other)
         ->and($attached->isLive())->toBeTrue()
         ->and(DB::table('afina_external_refs')->count())->toBe(1);
 });
