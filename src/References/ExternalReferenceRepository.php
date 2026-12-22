@@ -110,7 +110,9 @@ final class ExternalReferenceRepository
     /**
      * Ends the live binding: the row is kept with the time and $reasonCode (at most 64
      * characters). Idempotent: an already detached binding answers its latest stored row
-     * unchanged, an unknown one null.
+     * unchanged, an unknown one null. When another worker changed the live row between the read and
+     * the update (such as a detach followed by a revive), nothing is ended: the row is answered as it
+     * stands, live, so the caller sees from isLive() that its detach did not apply.
      */
     public function detach(ReferenceQuery $binding, string $reasonCode): ?ExternalReference
     {
@@ -121,8 +123,9 @@ final class ExternalReferenceRepository
         $live = $this->find($binding);
 
         if ($live !== null) {
-            // Only the live row: a concurrent detach that won keeps its own time and reason.
-            $this->db()->table(self::TABLE)->where('id', $live->id)->where('detached_key', '')->update([
+            // Only the live version that was read: a concurrent detach that won keeps its own time and
+            // reason, and a detach followed by a revive leaves the new binding alone (the revision moved on).
+            $this->db()->table(self::TABLE)->where('id', $live->id)->where('detached_key', '')->where('revision', $live->revision)->update([
                 'detached_key' => $live->id,
                 'detached_at' => Carbon::now()->format('Y-m-d H:i:s.v'),
                 'detach_reason' => $reasonCode,
@@ -255,14 +258,17 @@ final class ExternalReferenceRepository
         }
 
         try {
+            // A savepoint keeps an enclosing PostgreSQL transaction usable after the unique violation;
+            // the revision check skips a row that was revived and detached again meanwhile.
             // The metadata check in attach() then applies to the revived row as to any live one.
-            $this->db()->table(self::TABLE)->where('id', $row->id)->where('detached_key', '<>', '')->update([
-                'detached_key' => '',
-                'detached_at' => null,
-                'detach_reason' => null,
-                'revision' => (int) $row->revision + 1,
-                'updated_at' => Carbon::now(),
-            ]);
+            $this->db()->transaction(fn () => $this->db()->table(self::TABLE)->where('id', $row->id)
+                ->where('detached_key', '<>', '')->where('revision', (int) $row->revision)->update([
+                    'detached_key' => '',
+                    'detached_at' => null,
+                    'detach_reason' => null,
+                    'revision' => (int) $row->revision + 1,
+                    'updated_at' => Carbon::now(),
+                ]));
         } catch (UniqueConstraintViolationException) {
             // A concurrent attach made another row live first: judge that one.
         }
