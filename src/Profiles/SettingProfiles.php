@@ -25,7 +25,7 @@ use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingRecorder;
 use Elcreator\aFina\Settings\SettingRedactor;
 use Elcreator\aFina\Settings\SettingRevision;
-use Illuminate\Container\Container;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;

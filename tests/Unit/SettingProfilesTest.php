@@ -1,8 +1,14 @@
 <?php
 
 require_once __DIR__ . '/../settings.php';
+require_once __DIR__ . '/../mcp.php';
 
 use Carbon\Carbon;
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\ProfileAdmin;
+use Elcreator\aFina\Console\SettingsActivateCommand;
+use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Guidance\GuidanceLibrary;
@@ -299,4 +305,66 @@ it('keeps a secret inside a reviewed setting out of the profile and fills it fro
     expect($view['items'][0]['values']['']['token'])->toBe('********')
         ->and($view['items'][0]['hidden'])->toBe(['/token'])
         ->and($this->profiles->preview($ref))->toMatchArray(['applicable' => true, 'settings' => null, 'problems' => []]);
+});
+
+it('lets only the accountant named as reviewer approve in aFina, and a manager record an approval given elsewhere', function () {
+    $as = function (int $user, array $permissions, string $channel = Access::MANAGER): ProfileAdmin {
+        afinaMcpAs($user, $permissions);
+
+        return new ProfileAdmin($this->app, Access::current($channel));
+    };
+    $failure = function (callable $call): AdminFailure {
+        try {
+            $call();
+        } catch (AdminFailure $e) {
+            return $e;
+        }
+
+        throw new RuntimeException('The call was not refused.');
+    };
+    $manager = fn (string $channel = Access::MANAGER) => $as(1, [Permissions::VIEW, Permissions::MANAGE], $channel);
+    $setting = ($this->tax)($this->live)->toArray();
+
+    expect($failure(fn () => $manager()->draft(['connection' => $this->live->id(), 'name' => 'Tax', 'settings' => [$setting], 'reviewer_user_id' => 1]))->status)->toBe(422)
+        ->and($failure(fn () => $as(7, [Permissions::ADVICE_ANSWER])->draft(['connection' => $this->live->id(), 'name' => 'Tax', 'settings' => [$setting]]))->status)->toBe(403);
+
+    $ref = $manager()->draft(['connection' => $this->live->id(), 'name' => 'Tax', 'settings' => [$setting], 'reviewer_user_id' => 7, 'exclusions' => ['Gift cards']])['ref'];
+    $hash = $as(7, [Permissions::ADVICE_ANSWER])->version(['ref' => $ref])['hash'];
+
+    // Another accountant neither reads nor approves it.
+    expect($failure(fn () => $as(8, [Permissions::ADVICE_ANSWER])->version(['ref' => $ref]))->status)->toBe(403)
+        ->and($failure(fn () => $as(8, [Permissions::ADVICE_ANSWER])->approve(['ref' => $ref, 'hash' => $hash, 'approver' => 'Eva', 'approved_on' => '2026-12-21']))->status)->toBe(403);
+
+    $as(7, [Permissions::ADVICE_ANSWER])->approve(['ref' => $ref, 'hash' => $hash, 'approver' => 'Jana Novakova', 'approved_on' => '2026-12-21']);
+
+    expect($manager()->version(['ref' => $ref])['approver'])->toMatchArray(['source' => 'accountant', 'user_id' => 7, 'name' => 'Jana Novakova'])
+        // Agents read no names.
+        ->and($manager(Access::MCP)->version(['ref' => $ref])['approver'])->not->toHaveKey('name')
+        ->and(json_encode($manager(Access::MCP)->list([])))->not->toContain('Jana')
+        ->and($failure(fn () => $manager()->activate(['ref' => $ref, 'token' => 'x']))->status)->toBe(409);
+
+    // An approval given by letter, recorded by the owner.
+    $next = $manager()->draft(['connection' => $this->live->id(), 'name' => 'Tax', 'settings' => [$setting], 'profile' => explode('@', $ref)[0]])['ref'];
+    $manager()->approve(['ref' => $next, 'hash' => $manager()->version(['ref' => $next])['hash'], 'approver' => 'Jana Novakova', 'approved_on' => '2026-12-21', 'evidence' => 'Letter']);
+
+    expect($manager()->version(['ref' => $next])['approver'])->toMatchArray(['source' => 'owner', 'evidence' => 'Letter'])
+        ->and($manager()->version(['ref' => $ref])['state'])->toBe('superseded')
+        ->and($manager()->coverage(['setting' => $setting])['approvals'][0]['ref'])->toBe($next);
+});
+
+it('records what changed since an approval every minute with the settings', function () {
+    $ref = ($this->approved)();
+    afinaDecide([new SettingProposal(($this->tax)($this->live), 'S20')]);
+    putenv('AFINA_SECRET=' . Elcreator\aFina\Security\Crypt::generateKey());
+
+    try {
+        [$code, $text] = afinaRunCommand(new SettingsActivateCommand(), [], afinaSettings(), afinaSettingHistory());
+    } finally {
+        putenv('AFINA_SECRET');
+    }
+
+    expect($code)->toBe(0)
+        ->and($text)->toContain('1 new findings on approved settings profiles')
+        ->and(DB::table('afina_setting_profile_flags')->count())->toBe(1)
+        ->and(array_column($this->profiles->events($ref), 'event'))->toBe(['drafted', 'approved', 'flagged']);
 });

@@ -689,6 +689,12 @@ final class Operations
         return new QuestionnaireAdmin($this->app, $this->access, $this->gate);
     }
 
+    /** Approved settings profiles, with this manager, channel and gate. */
+    public function profileAdmin(): ProfileAdmin
+    {
+        return new ProfileAdmin($this->app, $this->access, $this->gate);
+    }
+
     /** @param array<string, mixed> $a */
     public function deliveries(array $a): array
     {

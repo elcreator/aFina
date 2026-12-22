@@ -444,6 +444,7 @@ class aFinaServiceProvider extends ServiceProvider
             self::logger($app),
         ));
         $this->app->singleton(Settings\SettingUses::class);
+        $this->app->singleton(Profiles\SettingProfiles::class, static fn ($app) => new Profiles\SettingProfiles($app));
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Settings\SettingReviews::KEY) === null
             ? $sources->add(new Settings\SettingReviews($app->make(Settings\SettingChanges::class), $app->make(Settings\SettingHistory::class),
                 $app->bound('translator') ? $app->make('translator') : null)) : null);
