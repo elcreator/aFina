@@ -201,8 +201,34 @@ final class Questionnaires
     {
         $row = $this->row($id);
 
-        return $this->view($row) + ['hash' => (string) $row->items_hash, 'state' => $this->state($row), 'connection_id' => (string) $row->connection_id,
+        return $this->view($this->asShared($row)) + ['hash' => (string) $row->items_hash, 'state' => $this->state($row), 'connection_id' => (string) $row->connection_id,
             'environment' => (string) $row->environment, 'recipient_user_id' => (int) $row->recipient_user_id, 'recipient' => (string) $row->recipient_name];
+    }
+
+    /**
+     * A draft with its questions as share() would store them: an earlier version keyed a checkbox's choices by their
+     * shown names, and the hash does not tell the two apart. Only read; a draft share() would refuse stays as stored.
+     */
+    private function asShared(object $row): object
+    {
+        if ($row->state !== self::DRAFT || ($connection = $this->liveConnection($row)) === null) {
+            return $row;
+        }
+
+        try {
+            $items = $this->items($connection, array_column(json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR), 'subject'));
+        } catch (QuestionnaireException) {
+            return $row;
+        }
+
+        $effective = $row->effective_on === null ? null : EffectiveDate::on((string) $row->effective_on, (string) $row->time_zone);
+
+        if (hash_equals((string) $row->items_hash, self::hash($items, $effective))) {
+            $row = clone $row;
+            $row->items = json_encode($items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        }
+
+        return $row;
     }
 
     /**
