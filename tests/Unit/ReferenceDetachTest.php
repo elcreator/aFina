@@ -3,6 +3,9 @@
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceConflictException;
+use Elcreator\aFina\References\ReferenceContentionException;
+use Elcreator\aFina\References\ReferenceErasedException;
 use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Illuminate\Support\Carbon;
@@ -604,3 +607,79 @@ it('lets another session attach a neighbouring new binding while the caller tran
         expect(DB::table('afina_external_refs')->count())->toBe(2);
     });
 })->skip(!afinaOnServer(), 'needs a second session while the caller transaction is open');
+
+/** The refusal $call throws, or null. */
+function afinaReferenceRefusal(Closure $call): ?ReferenceException
+{
+    try {
+        $call();
+    } catch (ReferenceException $refusal) {
+        return $refusal;
+    }
+
+    return null;
+}
+
+it('keeps invalid input the plain reference refusal', function () {
+    $missing = afinaReferenceRefusal(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '')));
+    $reason = afinaReferenceRefusal(fn () => $this->refs->detach(afinaDetachRef(), ' '));
+
+    expect(get_class($missing))->toBe(ReferenceException::class)
+        ->and($missing->getMessage())->toBe('Provider, entity type, local identity and external id are required.')
+        ->and(get_class($reason))->toBe(ReferenceException::class)
+        ->and($reason->getMessage())->toBe('A detach needs a reason code of at most 64 characters.');
+});
+
+it('types the refusal of another external id as a conflict of the local identity', function () {
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $refusal = afinaReferenceRefusal(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '8')));
+
+    expect($refusal)->toBeInstanceOf(ReferenceConflictException::class)
+        ->and($refusal->taken)->toBe(ReferenceConflictException::LOCAL_IDENTITY)
+        ->and($refusal->getMessage())->toBe('Binding order:A already references another invoice; resolve explicitly.');
+});
+
+it('types the refusal of an erased subject', function () {
+    (new Elcreator\aFina\Privacy\Erasures())->remember((string) Str::uuid(), ['A']);
+    $refusal = afinaReferenceRefusal(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
+
+    expect($refusal)->toBeInstanceOf(ReferenceErasedException::class)
+        ->and($refusal->getMessage())->toBe('The subject was erased; the binding is refused.');
+});
+
+it('types lost races as contention', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $busy = false;
+    $reads = 0;
+
+    // Another worker changes the row after every read of it, so every write loses.
+    DB::listen(function ($query) use (&$busy, &$reads, $live) {
+        if ($busy || !(afinaReadsDetachKey($query->sql, '=') || afinaReadsById($query->sql))) {
+            return;
+        }
+
+        $busy = true;
+        $reads++;
+        DB::table('afina_external_refs')->where('id', $live->id)->increment('revision');
+        $busy = false;
+    });
+
+    $refusal = afinaReferenceRefusal(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['via' => 'export'])));
+
+    expect($reads)->toBe(5)
+        ->and($refusal)->toBeInstanceOf(ReferenceContentionException::class)
+        ->and($refusal->getMessage())->toBe('Binding order:A keeps changing; try again.');
+});
+
+it('types a binding that disappears while it is attached as contention', function () {
+    DB::listen(function ($query) {
+        if (str_starts_with($query->sql, 'insert')) {
+            DB::table('afina_external_refs')->delete();
+        }
+    });
+
+    $refusal = afinaReferenceRefusal(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
+
+    expect($refusal)->toBeInstanceOf(ReferenceContentionException::class)
+        ->and($refusal->getMessage())->toBe('The binding disappeared while it was attached.');
+});

@@ -510,6 +510,19 @@ do {
 ```
 
 
+A refusal is a `References\ReferenceException`, so catching it still catches all of them. Its subclasses say what to
+do without reading the message:
+
+| Thrown | When | What a connector does |
+|---|---|---|
+| `ReferenceContentionException` | other workers kept changing the binding, or it disappeared while it was attached | try again later |
+| `ReferenceErasedException` | the local identity or the external id belongs to an erased data subject | stop for good |
+| `ReferenceConflictException` | the local identity is bound to another external id (`$taken` is `ReferenceConflictException::LOCAL_IDENTITY`; `find()` reads the binding) | ask a person |
+| `ReferenceException` itself | invalid input, such as a missing value or a detach without a reason code | fix the calling code |
+
+Check the subclasses before the base class. A connector that also supports an older aFina keeps a catch of
+`ReferenceException`: a `catch` of a class that does not exist simply never matches.
+
 ## Recording legal documents
 
 A package that issues legal documents records each one with `Documents\DocumentRegistry`, so the manager, the

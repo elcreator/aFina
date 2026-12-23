@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: [typed reference refusals](docs/integration/accounting-erp.md#external-references).
+  `ExternalReferenceRepository` throws `ReferenceContentionException` (try again), `ReferenceErasedException` (stop for
+  good) or `ReferenceConflictException` (ask a person). All extend `ReferenceException`, which is no longer final and
+  stays the type for invalid input. Messages are unchanged.
 - Added: [another day of an adopted payment opens a review](docs/external-money.md#another-day). When an accounting
   service shows an adopted payment with another day, `ExternalMoneyLedger::observe()` opens
   `EXTERNAL_MONEY_CASH_REDATED`, which names both days; Finance keeps its amount and day and sends no event. A person can
