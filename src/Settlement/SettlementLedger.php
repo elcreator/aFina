@@ -62,7 +62,7 @@ final class SettlementLedger
             // Only its complete pages are taken over: an incomplete one is read again and counted then.
             $state = self::state($stopped);
             $id = (int) $db->table(SettlementQueries::IMPORTS)->insertGetId(['period_id' => $periodId, 'status' => 'running', 'started_at' => Carbon::now(),
-                'pages' => $state['pages'], 'as_of' => $stopped->as_of, 'balances' => $stopped->balances, 'resume_cursor' => $stopped->resume_cursor,
+                'pages' => $state['pages'], 'as_of' => $state['as_of'], 'balances' => json_encode($state['balances'], JSON_THROW_ON_ERROR), 'resume_cursor' => $stopped->resume_cursor,
                 'resume_state' => $stopped->resume_state, 'resumed_from' => (int) $stopped->id]);
             // Its sightings make the movements of the pages read before part of this reading, so a complete one lacks none of them.
             $db->table(SettlementQueries::SIGHTINGS)->insertUsing(['entry_id', 'import_id', 'as_of', 'page'], $db->table(SettlementQueries::SIGHTINGS)
@@ -141,11 +141,11 @@ final class SettlementLedger
             }
 
             $this->markTouched($db, $scope, $touched);
-            $db->table(SettlementQueries::IMPORTS)->where('id', $importId)->update(['pages' => (int) $import->pages + 1,
-                'as_of' => $import->as_of === null || $page->asOf < $import->as_of ? $page->asOf : $import->as_of,
-]
+            $asOf = $import->as_of === null || $page->asOf < $import->as_of ? $page->asOf : $import->as_of;
+            $db->table(SettlementQueries::IMPORTS)->where('id', $importId)->update(['pages' => (int) $import->pages + 1, 'as_of' => $asOf]
                 + (!$this->resumable() ? [] : ['resume_cursor' => $resumeAt === null ? null : json_encode($resumeAt, JSON_THROW_ON_ERROR)]
-                    + (!$page->complete ? [] : ['resume_state' => json_encode(['pages' => (int) $import->pages + 1] + self::state($import), JSON_THROW_ON_ERROR)]))
+                    + (!$page->complete ? [] : ['resume_state' => json_encode(['pages' => (int) $import->pages + 1, 'as_of' => $asOf,
+                        'balances' => $balances ?? array_values(SettlementQueries::decode($import->balances))] + self::state($import), JSON_THROW_ON_ERROR)]))
                 + ($balances === null ? [] : ['balances' => json_encode($balances, JSON_THROW_ON_ERROR)]));
         }, self::ATTEMPTS);
     }
@@ -475,13 +475,13 @@ final class SettlementLedger
     /**
      * What a reading had after its last complete page.
      *
-     * @return array{pages: int}
+     * @return array{pages: int, as_of: string|null, balances: list<array<string, int|string>>}
      */
     private static function state(object $import): array
     {
         $state = SettlementQueries::decode($import->resume_state ?? null);
 
-        return ['pages' => (int) ($state['pages'] ?? 0)];
+        return ['pages' => (int) ($state['pages'] ?? 0), 'as_of' => $state['as_of'] ?? null, 'balances' => $state['balances'] ?? []];
     }
 
     private function db(): DbConnection

@@ -121,6 +121,22 @@ it('takes over no movement of the incomplete page it reads again', function () {
     expect($statement->complete)->toBeTrue()->and($listed)->toBe(['txn_1', 'txn_3', 'txn_4', 'txn_5'])->and((int) $resumed->pages)->toBe(4);
 });
 
+it('takes over no balance of the incomplete page it reads again', function () {
+    $this->source->cutAt = 1;
+    $this->source->asOf = '2027-03-01T00:00:00.000Z';
+    $this->source->balance('2027-01', '0', '60');
+    afinaReadMonth($this->importer, '2027-01');
+
+    // The page that was incomplete tells the right closing balance when read again, and is of a newer time.
+    $this->source->balance('2027-01', '0', '50');
+    $this->source->asOf = '2027-03-10T08:00:00.000Z';
+    $this->source->cutAt = null;
+    $statement = ($this->resume)('2027-01');
+
+    expect($statement->complete)->toBeTrue()->and($statement->asOf)->toBe('2027-03-10T08:00:00.000Z')->and($statement->line('EUR')->state)->toBe(SettlementLine::BALANCED)
+        ->and(SettlementQueries::decode(($this->imports)()->last()->balances))->toBe([['balance' => 'main', 'currency' => 'EUR', 'opening' => 0, 'closing' => 5000]]);
+});
+
 it('counts only the complete pages of a killed reading whose last page was incomplete', function () {
     $request = afinaMonth('2027-01');
     $import = $this->ledger->begin($request);
