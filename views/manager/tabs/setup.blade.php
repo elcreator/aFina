@@ -1,6 +1,6 @@
 {{--
     The setup checks: their last answers, as stored. Opening the tab runs no check. View data: $ui, $canManage, $filters,
-    $data['report'] (Admin\SetupAdmin::report()).
+    $data['report'] (Admin\SetupAdmin::report()), $data['questions'] (Tabs::setup()).
 --}}
 @php
     $r = $data['report'] ?? null;
@@ -99,4 +99,5 @@
     @endif
 
     @include('aFina::manager.partials.advice', ['advice' => $r['advice']])
+    @includeWhen($data['questions']['installed'], 'aFina::manager.partials.questions', ['q' => $data['questions'], 'connections' => array_column($r['connections'], 'title', 'id')])
 @endif

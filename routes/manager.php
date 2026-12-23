@@ -37,6 +37,15 @@ Route::post('/documents/corrections/settle', [ModuleController::class, 'correcti
 Route::post('/documents/corrections/record', [ModuleController::class, 'correctionRecord'])->name('afina.manager.correction_record');
 Route::post('/documents/corrections/abandon', [ModuleController::class, 'correctionAbandon'])->name('afina.manager.correction_abandon');
 Route::post('/setup/advice', [ModuleController::class, 'adviceRecord'])->name('afina.manager.advice_record');
+Route::post('/setup/questions/draft', [ModuleController::class, 'questionsDraft'])->name('afina.manager.questions_draft');
+Route::post('/setup/questions/edit', [ModuleController::class, 'questionsEdit'])->name('afina.manager.questions_edit');
+Route::post('/setup/questions/share', [ModuleController::class, 'questionsShare'])->name('afina.manager.questions_share');
+Route::post('/setup/questions/revoke', [ModuleController::class, 'questionsRevoke'])->name('afina.manager.questions_revoke');
+// Shows the page to print; a POST because the export is recorded.
+Route::post('/setup/questions/print', [ModuleController::class, 'questionsPrint'])->name('afina.manager.questions_print');
+Route::post('/setup/questions/offline', [ModuleController::class, 'questionsOffline'])->name('afina.manager.questions_offline');
+Route::post('/setup/questions/accept', [ModuleController::class, 'questionsAccept'])->name('afina.manager.questions_accept');
+Route::post('/setup/questions/reject', [ModuleController::class, 'questionsReject'])->name('afina.manager.questions_reject');
 Route::post('/obligations/fulfil', [ModuleController::class, 'obligationFulfil'])->name('afina.manager.obligation_fulfil');
 Route::post('/obligations/reopen', [ModuleController::class, 'obligationReopen'])->name('afina.manager.obligation_reopen');
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');

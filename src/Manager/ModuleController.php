@@ -37,7 +37,7 @@ final class ModuleController
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
         'overview' => [],
-        'setup' => ['environment', 'connection', 'status'],
+        'setup' => ['environment', 'connection', 'status', 'request'],
         'connections' => ['add', 'edit'],
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
@@ -58,7 +58,8 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
+        'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
@@ -240,6 +241,90 @@ final class ModuleController
     {
         return $this->change($request, 'setup', static fn (Operations $o, array $in) => [
             $o->setupAdmin()->record(self::pick($in, ['subject', 'connection', 'answer', 'on', 'adviser', 'note', 'evidence', 'review_by', 'confirm'])), 'advice_recorded',
+        ]);
+    }
+
+    /** Questions for an accountant. Drafting shows them to nobody: the draft opens as the preview to share. */
+    public function questionsDraft(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static function (Operations $o, array $in) {
+            $draft = $o->questionnaireAdmin()->draft(self::pick($in, ['connection', 'recipient_user_id', 'recipient', 'effective_on', 'time_zone']) + ['subjects' => self::strings($in, 'subjects')]);
+
+            return [$draft, 'questions_drafted', null, ['request' => $draft['id']], 'af-questions'];
+        });
+    }
+
+    public function questionsEdit(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static fn (Operations $o, array $in) => [
+            $o->questionnaireAdmin()->edit(self::pick($in, ['id', 'reason', 'effective_on', 'time_zone']) + ['subjects' => self::strings($in, 'subjects')]), 'questions_edited', null, [], 'af-questions',
+        ]);
+    }
+
+    public function questionsShare(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static fn (Operations $o, array $in) => [
+            $o->questionnaireAdmin()->share(self::pick($in, ['id', 'hash', 'expires_on'])), 'questions_shared', null, [], 'af-questions',
+        ]);
+    }
+
+    public function questionsRevoke(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static fn (Operations $o, array $in) => [
+            $o->questionnaireAdmin()->revoke(self::pick($in, ['id', 'reason'])), 'questions_revoked', null, [], 'af-questions',
+        ]);
+    }
+
+    /** The shared questions as a page of their own to print, as the accountant sees them. A POST: the export is recorded. */
+    public function questionsPrint(Request $request): HttpResponse
+    {
+        $in = $request->request->all();
+
+        try {
+            $questions = $this->operations()->questionnaireAdmin()->export(self::pick($in, ['id']));
+        } catch (AdminFailure $e) {
+            parse_str(self::scalar($in['return'] ?? ''), $back);
+
+            return $this->page($request, ['tab' => 'setup'] + self::filters('setup', $back), $e);
+        }
+
+        return $this->html('aFina::manager.questions-print', ['ui' => $this->ui($request, 'setup', []), 'request' => $questions], 200);
+    }
+
+    /** Advice given outside aFina. An empty value proposes none. */
+    public function questionsOffline(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static function (Operations $o, array $in) {
+            $args = self::pick($in, ['id', 'revision', 'subject', 'respondent', 'answered_on', 'explanation', 'evidence', 'value', 'json']);
+
+            if (trim($args['value'] ?? '') === '') {
+                unset($args['value']);
+            }
+
+            $stored = $o->questionnaireAdmin()->recordOffline($args);
+
+            return [$stored, $stored['duplicate'] ? 'questions_offline_same' : 'questions_offline', null, [], 'af-questions'];
+        });
+    }
+
+    /** With `apply` and the token of the preview the proposed value is applied, or planned; without them only the advice is recorded. */
+    public function questionsAccept(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static function (Operations $o, array $in) {
+            $done = $o->questionnaireAdmin()->accept(self::pick($in, ['answer', 'reason', 'apply', 'token']));
+
+            if ($done['change'] !== null) {
+                $o->setupAdmin()->settingChanged();
+            }
+
+            return [$done, 'questions_' . $done['status'], null, [], 'af-questions'];
+        });
+    }
+
+    public function questionsReject(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static fn (Operations $o, array $in) => [
+            $o->questionnaireAdmin()->reject(self::pick($in, ['answer', 'reason'])), 'questions_rejected', null, [], 'af-questions',
         ]);
     }
 
@@ -656,8 +741,8 @@ final class ModuleController
     /**
      * One change through Operations, then back to its tab with the filters the form carried.
      *
-     * @param callable(Operations, array<string, mixed>): array{0: array, 1: string, 2?: ?int, 3?: array<string, ?string>} $call the
-     *        result, the notice, a count and filters to change (null drops one)
+     * @param callable(Operations, array<string, mixed>): array{0: array, 1: string, 2?: ?int, 3?: array<string, ?string>, 4?: string} $call the
+     *        result, the notice, a count, filters to change (null drops one) and the part of the page to show
      * @param ?callable(AdminFailure): ?HttpResponse $refused another page for a refusal than the tab
      */
     private function change(Request $request, string $tab, callable $call, ?callable $refused = null): HttpResponse
@@ -678,7 +763,7 @@ final class ModuleController
         $notice = ['notice' => $result[1]] + (isset($result[2]) ? ['n' => $result[2]] : []);
         $query = array_filter(array_replace($query, $result[3] ?? []), static fn ($v) => $v !== null);
 
-        return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query($query + $notice), 303, ['Cache-Control' => 'no-store']);
+        return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query($query + $notice) . (isset($result[4]) ? '#' . $result[4] : ''), 303, ['Cache-Control' => 'no-store']);
     }
 
     /**
@@ -763,6 +848,7 @@ final class ModuleController
             'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,
             'failure' => $failure,
             'old' => array_map('strval', array_filter($old, 'is_scalar')),
+            'oldSubjects' => self::strings($old, 'subjects'),
             'issuerProblems' => $issuerProblems,
             'oauth' => $oauth,
             'packageTabs' => array_values($packageTabs),
@@ -891,6 +977,17 @@ final class ModuleController
         }
 
         return $out;
+    }
+
+    /**
+     * The ticked values of one named field.
+     *
+     * @param array<string, mixed> $in
+     * @return list<string>
+     */
+    private static function strings(array $in, string $key): array
+    {
+        return array_values(array_filter(is_array($in[$key] ?? null) ? $in[$key] : [], 'is_string'));
     }
 
     private static function scalar(mixed $value): string

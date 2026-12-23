@@ -144,6 +144,18 @@ final class SetupAdmin
     }
 
     /**
+     * The decisions of one connection that the checks list for an adviser now: those that can be put to an accountant.
+     *
+     * @return list<array<string, mixed>> as the rows of report()['advice'], without names and notes
+     */
+    public function openDecisions(string $connection): array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        return $connection === '' ? [] : array_values(array_filter($this->advice('', $connection, [], true)['rows'], static fn (array $row) => $row['open'] === true));
+    }
+
+    /**
      * The numbers alone. `applicable` leaves out what does not apply; what is unknown counts as not passed.
      *
      * @return array{installed: bool, ran_at: ?string, ran_by: ?string, stale: bool, counts: array<string, int>, applicable: int, passed: int}

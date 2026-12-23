@@ -101,16 +101,18 @@ test the connection for the technical side.
 
 ### Asking an accountant
 
-The owner can put open decisions of one connection to a named accountant (`Advice\Questionnaires`, through
-`Operations::questionnaireAdmin()`), without sharing the shop's administration:
+The owner can put open decisions of one connection to a named accountant, without sharing the shop's administration. The
+owner's side is the section *Questions to an accountant* on the *Setup* tab (in code: `Advice\Questionnaires`, through
+`Operations::questionnaireAdmin()`). Choose a connection in the filter to see its requests and to ask; a request covers
+one connection. Every step needs `afina_manage`:
 
 1. **Draft.** Choose decisions that the professional review lists for the connection, the accountant's manager account
    (not the owner's own) and their name, and optionally the date the decision is meant to apply from with the business time zone. Anything
    else (another setting, another connection or business, a question that is not open) is refused.
 2. **Preview and share.** The preview is exactly what the accountant will see: the question, its help, the choices and
    worked examples of the setting, and its current value with secrets masked. It carries no credentials, related settings,
-   customers, orders or ids of other connections. Sharing takes the hash of the preview and a last day (at most 90 days
-   ahead, until the end of that day in UTC); when the questions or the value moved since the preview, preview again.
+   customers, orders or ids of other connections. Sharing takes the hash of the preview and a last day (30 days ahead unless
+   another is given, at most 90 days ahead, until the end of that day in UTC); when the questions or the value moved since the preview, preview again.
    Sharing records each decision as asked of the accountant, so the list shows *Awaiting response*.
 3. **Answer.** Only the named account, signed in with `afina_advice_answer`, reads and answers it. Anybody else, also an
    administrator or another accountant with the link, is told it does not exist. An answer gives an explanation and may
@@ -123,6 +125,11 @@ The owner can put open decisions of one connection to a named accountant (`Advic
    does not change before. Accepting without the token records the advice only.
    Either way the decision shows *Confirmation recorded* with the accountant's name and the request as its reference;
    unanswered questions stay *Awaiting response*.
+   Whoever gave the answer cannot review it, also when their account manages aFina (`questionnaire_error`:
+   `own_answer`); advice entered from outside aFina counts as the answer of the request's accountant. Another person
+   who manages aFina decides.
+   On the page an answer that waits shows the settings preview with two separate forms: *Accept and apply the value*, which
+   is refused without the token of that preview, and *Accept the advice only*.
    An answer is reviewed once: of two managers deciding at the same time, the second is refused. The review and the
    advice record are written together. While an acceptance applies a setting it holds the answer, and other reviews are
    refused; if applying fails the answer is let go at once. An acceptance that stops half way holds the answer for 10
@@ -154,7 +161,13 @@ The owner can put open decisions of one connection to a named accountant (`Advic
    flag is **not a reversal**: no setting, review or advice record changes and the answer stays accepted; the reply
    says so. To take a value back, undo the answer.
 
-**Offline review.** A shared request can be exported for the accountant to read away from the site. Advice received that
+**What the section shows.** Each request with its state, accountant, last day and the numbers of answers received and
+waiting for review; for the open one the questions as the accountant sees them, each answer with where it stands, and a log
+of what happened with the actor ids, never the text of an answer. Opening it writes nothing. Those with `afina_view` only see
+the states, days and numbers without any form, and without names, explanations, values, reasons and actors.
+
+**Offline review.** A shared request can be exported for the accountant to read away from the site: *Open a page to print*
+shows the questions as the accountant sees them and nothing else, and records that it was exported. Advice received that
 way is entered by the owner with who gave it, the day and a reference, and is marked as entered by the owner, never as the
 accountant's own answer.
 
@@ -172,7 +185,8 @@ never changed.
 Each answer, acceptance, refusal and applied value is also recorded as [decision evidence](decision-evidence.md): the
 accountant's own answer apart from advice the owner entered, and the acceptance apart from the value put in force.
 
-The manager screens for these steps, and a tool for agents, are not there yet: the kernel calls are.
+The page where the accountant answers, buttons to undo an answer or flag it (steps 5 and 6), and a tool for agents are not
+there yet: the kernel calls are.
 
 | Who | Needs |
 | --- | --- |

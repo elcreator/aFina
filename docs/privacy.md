@@ -35,7 +35,7 @@ never changed, so a correction is a new row.
 
 [Questions for an accountant](setup-checks.md#asking-an-accountant) (`afina_questionnaires`, `afina_questionnaire_answers`)
 hold the accountant's name, the name of whoever gave advice offline, and their explanations. They are about the owner's
-adviser, follow no data subject and are shown only to those who manage aFina, and to the accountant for their own answers; anything that looks like a secret in an explanation
+adviser, follow no data subject and are shown only to those who manage aFina, and to the accountant for their own answers (a viewer of the *Setup* tab sees only states, days and numbers); anything that looks like a secret in an explanation
 or a reference is masked. The questions carry the help of the setting and its current value with secrets masked, never credentials,
 customers or orders.
 

@@ -1013,3 +1013,65 @@ it('keeps waiting a question the manager recorded separately after the request, 
     expect(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('awaiting_response')
         ->and(DB::table('afina_advice_notes')->where('subject', AFINA_Q_GIFT)->orderByDesc('id')->value('note'))->toBe('Asked again by phone.');
 });
+
+/* ACC-24b: who may review, the default last day and the list of requests. */
+
+it('refuses a review by whoever gave the answer, also through another channel, and leaves it for another person', function () {
+    $id = ($this->shared)();
+    $both = fn (string $channel): QuestionnaireAdmin => (function () use ($channel) {
+        afinaMcpAs(AFINA_Q_ACCOUNTANT, [Permissions::VIEW, Permissions::MANAGE, Permissions::ADVICE_ANSWER]);
+
+        return new QuestionnaireAdmin($this->app, new Access(AFINA_Q_ACCOUNTANT, $channel));
+    })();
+    $answer = $both(Access::MANAGER)->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices'])['answer'];
+    // Advice this account enters about itself is no way around it.
+    $offline = $both(Access::MANAGER)->recordOffline(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'respondent' => 'Jana Novakova', 'answered_on' => '2026-12-20',
+        'explanation' => 'Tax when the card is used.'])['answer'];
+    $token = ($this->owner)()->previewAnswer(['answer' => $answer])['preview']['token'];
+    $config = ($this->connection)($this->live)->config();
+    $events = DB::table(Questionnaires::EVENTS)->count();
+
+    foreach ([Access::MANAGER, Access::MCP] as $channel) {
+        foreach ([fn () => $both($channel)->accept(['answer' => $answer, 'reason' => 'ok', 'token' => $token]), fn () => $both($channel)->accept(['answer' => $answer, 'reason' => 'ok']),
+            fn () => $both($channel)->reject(['answer' => $answer, 'reason' => 'no']), fn () => $both($channel)->accept(['answer' => $offline, 'reason' => 'ok'])] as $review) {
+            $refused = ($this->refused)($review);
+            expect($refused->status)->toBe(409)->and($refused->extra['questionnaire_error'])->toBe('own_answer');
+        }
+    }
+
+    expect(DB::table(Questionnaires::EVENTS)->count())->toBe($events)->and(($this->connection)($this->live)->config())->toBe($config)
+        ->and(($this->owner)()->accept(['answer' => $answer, 'reason' => 'Checked', 'token' => $token])['status'])->toBe('applied')
+        ->and(($this->owner)()->accept(['answer' => $offline, 'reason' => 'Checked'])['status'])->toBe('accepted');
+});
+
+it('shares for 30 days when no last day is given and for 90 days at most', function () {
+    $draft = fn (): string => ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_Q_MODE]])['id'];
+    $share = fn (string $id, array $day) => ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash']] + $day);
+    $last = fn (string $id): string => substr(($this->owner)()->preview(['id' => $id])['expires_at'], 0, 10);
+    [$none, $max, $over] = [$draft(), $draft(), $draft()];
+    $share($none, []);
+    $share($max, ['expires_on' => '2027-03-21']);
+
+    expect($last($none))->toBe('2027-01-20')->and($last($max))->toBe('2027-03-21')
+        ->and(($this->refused)(fn () => $share($over, ['expires_on' => '2027-03-22']))->error)->toBe('invalid');
+});
+
+it('lists the requests with the answers received and those that wait, and no names for a viewer', function () {
+    $id = ($this->shared)();
+    $other = ($this->shared)([AFINA_Q_MODE], $this->other);
+    $say = fn (string $subject, string $text) => ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => $subject, 'explanation' => $text])['answer'];
+    $say(AFINA_Q_MODE, 'Orders.');
+    $say(AFINA_Q_MODE, 'Invoices after all.');
+    $gift = $say(AFINA_Q_GIFT, 'Not sure.');
+    ($this->owner)()->reject(['answer' => $gift, 'reason' => 'No answer']);
+    $all = ($this->owner)()->list([]);
+    $mine = ($this->owner)()->list(['connection' => $this->live->id()])['requests'];
+    $viewer = ($this->as)(AFINA_Q_OTHER, [Permissions::VIEW]);
+
+    expect(array_column($all['requests'], 'id'))->toBe([$other, $id])->and($all['requests'][0]['answers'])->toBe(['received' => 0, 'waiting' => 0])
+        ->and($mine)->toHaveCount(1)->and($mine[0]['answers'])->toBe(['received' => 3, 'waiting' => 1])->and($mine[0]['recipient'])->toBe('Jana Novakova')
+        ->and([$all['today'], $all['default_day'], $all['last_day']])->toBe(['2026-12-21', '2027-01-20', '2027-03-21'])
+        ->and(json_encode([$viewer->list([]), $viewer->show(['id' => $id])]))->not->toContain('Jana')->not->toContain('Invoices after all')->not->toContain('manager:')->not->toContain('"current"')
+        ->and(($this->refused)(fn () => ($this->accountant)()->list([]))->error)->toBe('forbidden')
+        ->and(($this->refused)(fn () => ($this->accountant)()->show(['id' => $id]))->error)->toBe('forbidden');
+});

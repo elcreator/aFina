@@ -71,6 +71,8 @@ final class Questionnaires
 
     /** The longest a request stays open. */
     public const MAX_DAYS = 90;
+    /** The last day of a request shared without one, in days from today. */
+    public const DEFAULT_DAYS = 30;
 
     private const REVIEWS = [self::ACCEPTED, self::APPLIED, self::PLANNED, self::REJECTED];
     /** An acceptance that changes a setting holds the answer while it does, and lets it go when the change fails. */
@@ -207,9 +209,10 @@ final class Questionnaires
      * Shares exactly the previewed draft with its recipient until the end of a day (UTC), and records for each
      * question that it was put to the accountant.
      *
+     * @param ?string $expiresOn the last day (Y-m-d); null or empty: {@see DEFAULT_DAYS} from today
      * @throws QuestionnaireException STALE when the draft or what it shows changed since the preview
      */
-    public function share(string $id, string $hash, string $expiresOn, string $actor): void
+    public function share(string $id, string $hash, ?string $expiresOn, string $actor): void
     {
         $row = $this->row($id);
 
@@ -227,8 +230,9 @@ final class Questionnaires
         }
 
         $today = Carbon::now()->utc();
+        $expiresOn = ($expiresOn ?? '') === '' ? self::day(self::DEFAULT_DAYS) : $expiresOn;
 
-        if (!DocumentDates::date($expiresOn) || $expiresOn < $today->format('Y-m-d') || $expiresOn > $today->copy()->addDays(self::MAX_DAYS)->format('Y-m-d')) {
+        if (!DocumentDates::date($expiresOn) || $expiresOn < self::day(0) || $expiresOn > self::day(self::MAX_DAYS)) {
             throw new QuestionnaireException(QuestionnaireException::INVALID, 'The request ends on a day (Y-m-d) from today to ' . self::MAX_DAYS . ' days ahead.');
         }
 
@@ -260,6 +264,12 @@ final class Questionnaires
         // Closing the request withdraws only the waiting records it wrote, not a question recorded separately later.
         $this->db()->table(self::EVENTS)->where('questionnaire_id', $row->id)->whereNull('answer_id')->where('event', 'shared')->where('revision', $row->revision)
             ->update(['data' => json_encode(['expires_on' => $expiresOn, 'asked_notes' => $written], JSON_THROW_ON_ERROR)]);
+    }
+
+    /** A day (UTC) counted from today, as share() counts the last day of a request. */
+    public static function day(int $ahead): string
+    {
+        return Carbon::now()->utc()->addDays($ahead)->format('Y-m-d');
     }
 
     /**
@@ -431,6 +441,8 @@ final class Questionnaires
                 'revision' => (int) $answer->revision,
                 'source' => (string) $answer->source,
                 'respondent' => (string) $answer->respondent,
+                // Whose answer it is: this account cannot review it.
+                'respondent_user_id' => self::respondentOf($row, $answer),
                 'answered_on' => (string) $answer->answered_on,
                 'explanation' => (string) $answer->explanation,
                 'proposes' => $answer->proposed !== null,
@@ -874,7 +886,12 @@ final class Questionnaires
         return $this->app->make(SettingHistory::class);
     }
 
-    /** @return list<array<string, mixed>> the requests, the newest first, without their questions */
+    /**
+     * The requests, the newest first, without their questions. `answers` counts all answers received and those that
+     * wait for review now.
+     *
+     * @return list<array<string, mixed>>
+     */
     public function list(?string $connectionId = null): array
     {
         if (!$this->installed()) {
@@ -887,9 +904,19 @@ final class Questionnaires
             $q->where('connection_id', $connectionId);
         }
 
+        $rows = $q->get()->all();
+        $ids = array_map(static fn (object $row) => (int) $row->id, $rows);
+        $received = $this->db()->table(self::ANSWERS)->whereIn('questionnaire_id', $ids)->groupBy('questionnaire_id')->selectRaw('questionnaire_id, count(*) as n')->pluck('n', 'questionnaire_id');
+        $reviewed = $this->db()->table(self::EVENTS)->whereIn('questionnaire_id', $ids)->whereIn('event', self::REVIEWS)->groupBy('questionnaire_id')
+            ->selectRaw('questionnaire_id, count(distinct answer_id) as n')->pluck('n', 'questionnaire_id');
+        // Where an answer stands takes a look at the setting: only asked where one is not reviewed.
+        $waiting = fn (object $row): int => (int) ($received[$row->id] ?? 0) === (int) ($reviewed[$row->id] ?? 0) ? 0
+            : count(array_filter($this->answers((string) $row->public_id), static fn (array $a) => $a['status'] === self::SUBMITTED));
+
         return array_map(fn (object $row) => ['id' => (string) $row->public_id, 'connection_id' => (string) $row->connection_id, 'environment' => (string) $row->environment,
             'recipient_user_id' => (int) $row->recipient_user_id, 'recipient' => (string) $row->recipient_name, 'state' => $this->state($row), 'revision' => (int) $row->revision,
-            'questions' => count(json_decode((string) $row->items, true) ?: []), 'expires_at' => $row->expires_at === null ? null : (string) $row->expires_at], $q->get()->all());
+            'questions' => count(json_decode((string) $row->items, true) ?: []), 'expires_at' => $row->expires_at === null ? null : (string) $row->expires_at,
+            'answers' => ['received' => (int) ($received[$row->id] ?? 0), 'waiting' => $waiting($row)]], $rows);
     }
 
     /** The recipient of a request, for the screen that checks the signed-in account. Null for none. */
@@ -997,6 +1024,12 @@ final class Questionnaires
     private function reviewable(int $answerId, string $actor): array
     {
         [$row, $answer] = $this->answerOf($answerId);
+
+        if (self::userOf($actor) !== null && self::userOf($actor) === self::respondentOf($row, $answer)) {
+            throw new QuestionnaireException(QuestionnaireException::OWN_ANSWER, 'You gave this answer, so you cannot review it: another person who manages aFina accepts it or turns it down.',
+                'questionnaire_own_answer');
+        }
+
         $claim = $this->reviewOf($answerId) === null ? $this->pendingClaim($answerId) : null;
 
         if ($claim !== null) {
@@ -1026,6 +1059,18 @@ final class Questionnaires
         self::awaitingReview($status);
 
         return [$row, $answer, $claim, null];
+    }
+
+    /** The manager account behind an actor, whatever the channel (`manager:7`, `mcp:7`); null for none. */
+    private static function userOf(string $actor): ?int
+    {
+        return preg_match('/:([1-9]\d*)$/D', $actor, $m) === 1 ? (int) $m[1] : null;
+    }
+
+    /** The account whose answer it is. Advice entered from outside aFina names no account: it counts as the recipient's. */
+    private static function respondentOf(object $row, object $answer): int
+    {
+        return (int) ($answer->respondent_user_id ?? $row->recipient_user_id);
     }
 
     /** Another acceptance holds the answer until $until: when accepting again is possible, and what it does then. */
@@ -1415,7 +1460,8 @@ final class Questionnaires
             JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
-    private static function masked(string $field, mixed $value): mixed
+    /** A value of a setting as it may be shown, secrets masked. $field is its name or the setting id. */
+    public static function masked(string $field, mixed $value): mixed
     {
         return match (true) {
             SecretMask::isSecretName((string) preg_replace('/^.*\./', '', $field)) => $value === null || $value === '' ? '' : SecretMask::MASK,
