@@ -1197,20 +1197,23 @@ it('refuses an export to several orders before the allocations table exists, and
     expect(afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000))->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR);
 });
 
-it('reads the last event of a movement with a locking read, so an adoption after a wait never reuses a sequence number', function () {
+it('numbers the next event of a movement from its locked row, so an adoption after a wait never reuses a sequence number', function () {
     $captured = afinaExtCapturedBefore();
     $held = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
     afinaExtLedger()->observe(afinaExtMovement());
     $statements = afinaLockedStatements();
     $result = afinaExtLedger()->adoptExisting(afinaExtMovement(), $captured);
-    $lastEvent = array_values(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_starts_with($sql, 'select')
-        && str_contains($sql, 'from ' . ExternalMoneyLedger::EVENTS . ' ') && str_contains($sql, 'order by seq desc')));
+    $statements = new ArrayObject($statements->getArrayCopy());
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq', 'follows_id'])->all();
 
     expect($result->status)->toBe(AdoptionResult::ADOPTED)
         ->and($result->movementId)->toBe($held->movementId)
-        ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->pluck('seq')->all())->toBe([1, 2])
-        ->and($lastEvent)->not->toBe([])
-        ->and(array_filter($lastEvent, static fn (string $sql) => !str_contains($sql, 'for update')))->toBe([]);
+        ->and(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2])
+        ->and((int) $events[1]->follows_id)->toBe((int) $events[0]->id)
+        ->and(afinaExtCounter($held->movementId))->toBe([2, (int) $events[1]->id])
+        ->and(afinaExtEventReads($statements))->toBe([])
+        ->and(afinaExtCounterReads($statements))->not->toBe([])
+        ->and(array_filter(afinaExtCounterReads($statements), static fn (string $sql) => !str_contains($sql, 'for update')))->toBe([]);
 });
 
 it('keeps the currency of a movement another worker recorded while the adoption of an existing payment inserted it', function () {
@@ -1447,8 +1450,10 @@ function afinaExtInsertedByPeer(): array
         if ($armed && str_contains($query->sql, 'exists') && str_contains($query->sql, ExternalMoneyLedger::TABLE)) {
             $armed = false;
             DB::table(ExternalMoneyLedger::TABLE)->insert($template);
-            DB::table(ExternalMoneyLedger::EVENTS)->insert(['money_id' => $template['id'], 'seq' => 1, 'kind' => 'corrected',
+            $event = DB::table(ExternalMoneyLedger::EVENTS)->insertGetId(['money_id' => $template['id'], 'seq' => 1, 'kind' => 'corrected',
                 'amount_minor' => 10000, 'applied_delta_minor' => 0, 'created_at' => Carbon\Carbon::now()]);
+            // What the peer's event() keeps on its row.
+            DB::table(ExternalMoneyLedger::TABLE)->where('id', $template['id'])->update(['last_event_seq' => 1, 'last_event_id' => $event]);
         }
     });
 
@@ -1457,26 +1462,43 @@ function afinaExtInsertedByPeer(): array
     }];
 }
 
+/** The reads of the last event of a movement, which numbered events before the counter on its row. */
 function afinaExtEventReads(ArrayObject $statements): array
 {
     return array_values(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_starts_with($sql, 'select')
-        && str_contains($sql, 'from ' . ExternalMoneyLedger::EVENTS . ' ') && str_contains($sql, 'order by seq desc')));
+        && str_contains($sql, 'from ' . ExternalMoneyLedger::EVENTS . ' ') && (str_contains($sql, 'order by seq') || str_contains($sql, 'for update'))));
 }
 
-it('reads the events of a movement another worker inserted first with a locking read, so it appends after them', function (string $call) {
+/** The reads of a movement's event counter. */
+function afinaExtCounterReads(ArrayObject $statements): array
+{
+    return array_values(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_starts_with($sql, 'select')
+        && str_contains($sql, 'last_event_seq') && str_contains($sql, 'from ' . ExternalMoneyLedger::TABLE . ' ')));
+}
+
+/** @return array{0: int|null, 1: int|null} the last event's number and id kept on the movement $uuid */
+function afinaExtCounter(string $uuid): array
+{
+    $row = DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $uuid)->first(['last_event_seq', 'last_event_id']);
+
+    return [$row->last_event_seq === null ? null : (int) $row->last_event_seq, $row->last_event_id === null ? null : (int) $row->last_event_id];
+}
+
+it('appends after the events of a movement another worker inserted first, numbered from its locked row', function (string $call) {
     // A payment captured before would be a person's record of the order to observe().
     $captured = $call === 'adoptExisting' ? afinaExtCapturedBefore() : '';
     [$statements, $planted] = afinaExtInsertedByPeer();
 
     $result = $call === 'observe' ? afinaExtLedger()->observe(afinaExtMovement()) : afinaExtLedger()->adoptExisting(afinaExtMovement(), $captured);
+    $statements = new ArrayObject($statements->getArrayCopy());
     $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq', 'follows_id'])->all();
 
     expect($planted())->toBeTrue()
         ->and($result->status)->toBe(AdoptionResult::ADOPTED)
         ->and(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2])
         ->and((int) $events[1]->follows_id)->toBe((int) $events[0]->id)
-        ->and(afinaExtEventReads($statements))->not->toBe([])
-        ->and(array_filter(afinaExtEventReads($statements), static fn (string $sql) => !str_contains($sql, 'for update')))->toBe([]);
+        ->and(afinaExtEventReads($statements))->toBe([])
+        ->and(afinaExtCounterReads($statements))->not->toBe([]);
 })->with(['observe', 'adoptExisting']);
 
 it('refuses to adopt a returned payment again for the capture taken out, as a read that missed the take-out would', function () {
@@ -1490,4 +1512,168 @@ it('refuses to adopt a returned payment again for the capture taken out, as a re
     expect(fn () => afinaExtLedger()->observe(afinaExtMovement()))->toThrow(FinanceException::class, 'taken out of Finance meanwhile')
         ->and(afinaExtCounts())->toBe($before)
         ->and(afinaExtLedger()->find('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1')->paymentId)->toBeNull();
+});
+
+/** The statements that read the events table. */
+function afinaExtEventSelects(ArrayObject $statements): array
+{
+    return array_values(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_starts_with($sql, 'select')
+        && str_contains($sql, ExternalMoneyLedger::EVENTS)));
+}
+
+it('gives the first events to two movements held for review without reading the events table', function () {
+    $a = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+    $b = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'candidates' => []]));
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+    $reviews = [afinaExtReview($a->movementId)->id, afinaExtReview($b->movementId)->id];
+    $statements = afinaLockedStatements();
+
+    foreach ($reviews as $review) {
+        $source->resolveWith($review, ExternalMoneyLedger::DECLINE, 'manager:7', 'twice');
+    }
+    $statements = new ArrayObject($statements->getArrayCopy());
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('id')->get(['id', 'money_id', 'seq', 'follows_id'])->all();
+
+    expect(afinaExtEventSelects($statements))->toBe([])
+        ->and(array_map(static fn (object $e) => [(int) $e->seq, $e->follows_id], $events))->toBe([[1, null], [1, null]])
+        ->and(afinaExtCounter($a->movementId))->toBe([1, (int) $events[0]->id])
+        ->and(afinaExtCounter($b->movementId))->toBe([1, (int) $events[1]->id]);
+});
+
+it('withdraws an adopted payment without reading the events table, after the events it has', function () {
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    $statements = afinaLockedStatements();
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    $statements = new ArrayObject($statements->getArrayCopy());
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq', 'follows_id', 'kind'])->all();
+
+    expect(afinaExtEventSelects($statements))->toBe([])
+        ->and(array_map(static fn (object $e) => [$e->kind, (int) $e->seq], $events))->toBe([['adopted', 1], [ExternalMoneyLedger::REVERSED, 2]])
+        ->and((int) $events[1]->follows_id)->toBe((int) $events[0]->id)
+        ->and(afinaExtCounter($adopted->movementId))->toBe([2, (int) $events[1]->id]);
+});
+
+it('lets two people decline two held movements at once without either waiting for the other', function () {
+    if (DB::connection()->getDriverName() === 'sqlite') {
+        // SQLite locks the whole database for a writer; the gap lock this guards against is InnoDB's.
+        $this->markTestSkipped('needs a server database (AFINA_TEST_DB=mysql|pgsql)');
+    }
+
+    afinaExtRace($this, function () {
+        $a = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+        $b = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'candidates' => []]));
+        $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+        $reviewA = afinaExtReview($a->movementId)->id;
+        $reviewB = afinaExtReview($b->movementId)->id;
+
+        DB::beginTransaction();
+        $source->resolveWith($reviewA, ExternalMoneyLedger::DECLINE, 'manager:7', '');
+        $waited = afinaExtWaits(fn () => afinaExtOnPeer(fn () => $source->resolveWith($reviewB, ExternalMoneyLedger::DECLINE, 'manager:8', '')));
+        DB::commit();
+
+        expect($waited)->toBeFalse()
+            ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('money_id')->pluck('seq')->map(static fn ($s) => (int) $s)->all())->toBe([1, 1])
+            ->and(DB::table(ExternalMoneyLedger::TABLE)->where('state', ExternalMoneyLedger::DECLINED)->count())->toBe(2);
+    });
+});
+
+it('fills the event counter of existing movements from their last events, and goes on after them', function () {
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    $held = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'candidates' => []]));
+    $last = DB::table(ExternalMoneyLedger::EVENTS)->orderByDesc('seq')->first(['id', 'seq']);
+    // A table from before the migration.
+    DB::table(ExternalMoneyLedger::TABLE)->update(['last_event_seq' => null, 'last_event_id' => null]);
+    $migration = require dirname(__DIR__, 2) . '/database/migrations/2027_01_11_000001_add_afina_finance_external_money_event_counter.php';
+
+    $migration->up();
+    $migration->up();
+
+    expect(afinaExtCounter($adopted->movementId))->toBe([2, (int) $last->id])
+        ->and((int) $last->seq)->toBe(2)
+        ->and(afinaExtCounter($held->movementId))->toBe([0, null]);
+
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    $next = DB::table(ExternalMoneyLedger::EVENTS)->orderByDesc('id')->first(['seq', 'follows_id']);
+
+    expect([(int) $next->seq, (int) $next->follows_id])->toBe([3, (int) $last->id]);
+});
+
+it('numbers events from the events before the counter migration, and from the counter once it ran', function () {
+    $migration = require dirname(__DIR__, 2) . '/database/migrations/2027_01_11_000001_add_afina_finance_external_money_event_counter.php';
+    $schema = DB::connection()->getSchemaBuilder();
+
+    $migration->down();
+    $dropped = [$schema->hasColumn(ExternalMoneyLedger::TABLE, 'last_event_seq'), $schema->hasColumn(ExternalMoneyLedger::TABLE, 'last_event_id')];
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    $migration->up();
+    $filled = afinaExtCounter($adopted->movementId);
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq', 'follows_id'])->all();
+
+    expect($dropped)->toBe([false, false])
+        ->and($adopted->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2, 3])
+        ->and([(int) $events[1]->follows_id, (int) $events[2]->follows_id])->toBe([(int) $events[0]->id, (int) $events[1]->id])
+        ->and($filled)->toBe([2, (int) $events[1]->id])
+        ->and(afinaExtCounter($adopted->movementId))->toBe([3, (int) $events[2]->id]);
+});
+
+function afinaExtCounterMigration(): object
+{
+    return require dirname(__DIR__, 2) . '/database/migrations/2027_01_11_000001_add_afina_finance_external_money_event_counter.php';
+}
+
+it('keeps numbering events written while the counter migration fills the rows, and keeps their number', function () {
+    $migration = afinaExtCounterMigration();
+    $migration->down();
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    $armed = true;
+    // A writer between the migration's read of the last event and its update of the row.
+    DB::listen(static function ($query) use (&$armed) {
+        $sql = str_replace(['"', '`'], '', $query->sql);
+        if ($armed && str_starts_with($sql, 'select') && str_contains($sql, 'from ' . ExternalMoneyLedger::EVENTS . ' ')) {
+            $armed = false;
+            afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+        }
+    });
+
+    $migration->up();
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq', 'follows_id'])->all();
+
+    expect($armed)->toBeFalse()
+        ->and(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2, 3])
+        ->and([(int) $events[1]->follows_id, (int) $events[2]->follows_id])->toBe([(int) $events[0]->id, (int) $events[1]->id])
+        ->and(afinaExtCounter($adopted->movementId))->toBe([3, (int) $events[2]->id]);
+});
+
+it('numbers events from the last event while the counter migration has added only its first column', function () {
+    $migration = afinaExtCounterMigration();
+    $migration->down();
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    DB::connection()->getSchemaBuilder()->table(ExternalMoneyLedger::TABLE, static fn (Illuminate\Database\Schema\Blueprint $t) => $t->unsignedInteger('last_event_seq')->nullable());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    $migration->up();
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq'])->all();
+
+    expect(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2, 3])
+        ->and(afinaExtCounter($adopted->movementId))->toBe([3, (int) $events[2]->id]);
+});
+
+it('adopts a first payment before the counter migration without a locking read of the movement events', function () {
+    afinaExtCounterMigration()->down();
+    $statements = afinaLockedStatements();
+
+    expect(afinaExtLedger()->observe(afinaExtMovement())->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaExtEventSelects($statements))->not->toBe([])
+        ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, ExternalMoneyLedger::EVENTS) && str_contains($sql, 'for update')))->toBe([]);
+});
+
+it('starts the counter of a movement it inserts at 0, so its first event reads no events', function () {
+    $held = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+
+    expect(afinaExtCounter($held->movementId))->toBe([0, null]);
 });

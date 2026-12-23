@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Changed: the external money ledger numbers a movement's events from the movement's row, which keeps the number and id
+  of its last event (`last_event_seq`, `last_event_id`; migration `2027_01_11_000001` fills them from the existing
+  events). Writing an event reads no events and takes no lock on the events table. Before, the first event of a
+  movement held for review took a gap lock on InnoDB, so two people deciding two held movements at once could
+  deadlock. An adoption that waited for the order lock still never reuses a sequence number. Until the migration has
+  filled a movement's row (a null `last_event_seq`), the ledger numbers its events from the last event as before and
+  fills the row itself, so events written while the migration runs keep their numbers. Deploy this version to every
+  worker before running the migration: an older worker writes events without the counter.
 - Added: [resuming settlement readings](docs/settlements.md#resuming-a-reading). Every stored page records the cursor
   to go on from; `SettlementImporter::import(resume: true)` carries on the newest reading of the period that stopped
   before its last page, with the pages, movements, balances and time of its complete pages, and asks no page again that
@@ -83,12 +91,7 @@
   `afina_finance_external_origin_allocations`), `exportedTo()` tells an export to a connection, and every
   `ExternalOrigins` call does nothing before its migration, except an export to several orders before the allocations
   table exists and an adoption before the origins table exists, which throw `FinanceException`.
-  The ledger reads the last event of a movement it did not insert itself with a locking read, so an adoption that waited
-  for the order lock never reuses the sequence number of an event a concurrent call appended meanwhile (MySQL repeatable
-  read); the first event of a movement it inserted takes no lock, so two first writers never deadlock on InnoDB gap locks. A movement row another
-  The ledger reads a movement's last event with a locking read, so an adoption that waited for the order lock never reuses
-  the sequence number of an event a concurrent call appended meanwhile (MySQL repeatable read). A movement row another
-  worker inserted first keeps its currency: `adoptExisting()` throws `FinanceException` for a payment in another one.
+  A movement row another worker inserted first keeps its currency: `adoptExisting()` throws `FinanceException` for a payment in another one.
 - Added: [detached external references](docs/integration/accounting-erp.md#external-references).
   `ExternalReferenceRepository::detach(ReferenceQuery, $reasonCode)` ends a binding and keeps its row with the time and
   the reason; `find()`, `reverse()`, `reverseMany()` and the money ledger use live bindings only, `history()` returns

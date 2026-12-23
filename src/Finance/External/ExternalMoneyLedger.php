@@ -99,6 +99,9 @@ final class ExternalMoneyLedger
     /** @var list<\Closure(string): ?string> */
     private array $recognisers = [];
 
+    /** Whether the movement rows have both counter columns (migration 2027_01_11_000001); only a yes is remembered. */
+    private bool $counted = false;
+
     /**
      * A package recognises a Finance payment (by its uuid) a person recorded, such as a receipt of the shop, and tells the
      * reference they entered: '' when they entered none, null when the payment is not such a one. A movement with the same
@@ -921,7 +924,8 @@ final class ExternalMoneyLedger
 
         try {
             // A savepoint: a lost race rolls back only this insert.
-            DB::transaction(static fn () => DB::table(self::TABLE)->insert([
+            $counter = $this->counted() ? ['last_event_seq' => 0] : [];
+            DB::transaction(static fn () => DB::table(self::TABLE)->insert($counter + [
                 'uuid' => (string) Str::uuid(),
                 'identity_key' => $movement->identityKey(),
                 'source' => $movement->source,
@@ -1025,14 +1029,24 @@ final class ExternalMoneyLedger
 
     private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null): void
     {
-        // A row this transaction inserted has no events of other transactions, so a plain read sees them all; a locking
-        // read of events not there yet would take a gap lock that deadlocks two first writers on InnoDB. Any other row
-        // needs a current read: a snapshot taken before the movement lock may miss an event a concurrent call appended.
-        $query = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq');
-        $last = (($row->insertedHere ?? false) ? $query : $query->lockForUpdate())->first(['id', 'seq']);
-        DB::table(self::EVENTS)->insert([
+        // The counter on the movement's row, which every caller holds locked, numbers the events: a read of the events
+        // themselves would take a gap lock on an empty range that deadlocks two first events on InnoDB. Read again with
+        // the lock, as $row may come from a snapshot taken before this call waited for it (MySQL repeatable read).
+        $counted = $this->counted();
+        $last = $counted ? DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq as seq', 'last_event_id as id']) : null;
+
+        if ($last?->seq === null) {
+            // Not counted yet (before the migration filled the row): the last event itself. A row this transaction
+            // inserted has no events of others, so a plain read sees them all without a gap lock; any other row needs a
+            // current read, as a snapshot may miss an event a concurrent call appended.
+            $query = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq');
+            $last = (($row->insertedHere ?? false) ? $query : $query->lockForUpdate())->first(['seq', 'id']);
+        }
+
+        $seq = (int) ($last?->seq ?? 0) + 1;
+        $id = DB::table(self::EVENTS)->insertGetId([
             'money_id' => $row->id,
-            'seq' => $last === null ? 1 : (int) $last->seq + 1,
+            'seq' => $seq,
             'follows_id' => $last?->id,
             'kind' => $kind,
             'amount_minor' => $amount,
@@ -1042,6 +1056,18 @@ final class ExternalMoneyLedger
             'reason' => $reason,
             'created_at' => Carbon::now(),
         ]);
+
+        if ($counted) {
+            DB::table(self::TABLE)->where('id', $row->id)->update(['last_event_seq' => $seq, 'last_event_id' => $id]);
+            $row->last_event_seq = $seq;
+            $row->last_event_id = $id;
+        }
+    }
+
+    /** Both columns, as a migration stopped halfway may have added only the first. */
+    private function counted(): bool
+    {
+        return $this->counted = $this->counted || DB::getSchemaBuilder()->hasColumns(self::TABLE, ['last_event_seq', 'last_event_id']);
     }
 
     private function result(string $status, object $row, ?string $code = null): AdoptionResult
