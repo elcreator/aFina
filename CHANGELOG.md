@@ -10,7 +10,8 @@
 - Changed: a refund settles at most its own amount across the corrections that stand: settlements of a withdrawn
   correction no longer use it up, so its replacement can be settled by the same refund (it was `refund_exhausted`).
   They stay in the withdrawn correction's history and its `withdrawn_settled` duty. What the invoice still has open
-  counts a refund named by both once.
+  counts a refund named by both once, and so does the refund's unallocated amount (the larger of what the withdrawn and
+  the standing corrections settled counts, not their sum), so the part both name is not taken as two parts refunded.
 - Added: `CorrectionQueries::forDocument($documentId, $originalId = null)` finds the correction a correcting document
   stands for, or null; `document_ambiguous` for a credit note of several invoices when no invoice is named.
 

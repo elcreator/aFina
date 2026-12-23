@@ -271,7 +271,8 @@ final class CorrectionQueries
                 // Money refunded for a withdrawn correction is in the payment totals too.
                 if ($s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED) {
                     $refund = (string) Settlement::refundId($s->ref);
-                    $viaAfina[$refund] = ($viaAfina[$refund] ?? 0) + $s->amountMinor;
+                    $part = $r->status === CorrectionRecord::WITHDRAWN ? 'withdrawn' : 'standing';
+                    $viaAfina[$refund][$part] = ($viaAfina[$refund][$part] ?? 0) + $s->amountMinor;
                 }
 
                 $external += $r->status !== CorrectionRecord::WITHDRAWN && $s->kind === Settlement::EXTERNAL_REFUND ? $s->amountMinor : 0;
@@ -292,15 +293,22 @@ final class CorrectionQueries
 
     /**
      * What the refunds settled, each counted at most at its own amount: a withdrawn correction and its replacement may
-     * both name the same refund.
+     * both name the same part of a refund, so the two are not added (the larger counts, which leaves more of the
+     * overlap unknown rather than guessed).
      *
-     * @param array<string, int> $byRefund amount settled per refund uuid
+     * @param array<string, array{standing?: int, withdrawn?: int}> $byRefund amount settled per refund uuid
      */
     private function refundedOnce(DbConnection $db, array $byRefund): int
     {
         $amounts = $byRefund === [] ? [] : $db->table('afina_refunds')->whereIn('uuid', array_keys($byRefund))->pluck('amount_minor', 'uuid')->all();
 
-        return array_sum(array_map(static fn (string $uuid, int $sum) => min($sum, (int) ($amounts[$uuid] ?? $sum)), array_keys($byRefund), $byRefund));
+        return array_sum(array_map(static fn (string $uuid, array $parts) => min(self::heldOnce($parts), (int) ($amounts[$uuid] ?? PHP_INT_MAX)), array_keys($byRefund), $byRefund));
+    }
+
+    /** @param array{standing?: int, withdrawn?: int} $parts */
+    private static function heldOnce(array $parts): int
+    {
+        return max($parts['standing'] ?? 0, $parts['withdrawn'] ?? 0);
     }
 
     private static function appliedMinor(CorrectionRecord $r): int
@@ -507,16 +515,17 @@ final class CorrectionQueries
 
         $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))->where('status', 'confirmed')->orderBy('id')
             ->get(['uuid', 'amount_minor', 'currency'])->all();
-        $allocated = [];
+        $parts = [];
 
         foreach ($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')) as $s) {
-            $allocated[$s['refund']] = ($allocated[$s['refund']] ?? 0) + $s['amount'];
+            $key = $s['withdrawn'] ? 'withdrawn' : 'standing';
+            $parts[$s['refund']][$key] = ($parts[$s['refund']][$key] ?? 0) + $s['amount'];
         }
 
         $open = [];
 
         foreach ($refunds as $r) {
-            $left = (int) $r->amount_minor - (int) ($allocated[$r->uuid] ?? 0);
+            $left = (int) $r->amount_minor - self::heldOnce($parts[$r->uuid] ?? []);
 
             if ($left > 0) {
                 $open[] = ['uuid' => (string) $r->uuid, 'open' => $left, 'currency' => (string) $r->currency];
@@ -530,24 +539,25 @@ final class CorrectionQueries
      * REFUND settlements of the refunds, untagged or tagged, of any correction.
      *
      * @param list<string> $uuids
-     * @return list<array{refund: string, amount: int}>
+     * @return list<array{refund: string, amount: int, withdrawn: bool}>
      */
     private function refundSettlements(DbConnection $db, array $uuids): array
     {
-        $rows = $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)->where(static function ($q) use ($uuids) {
-            $q->whereIn('ref', $uuids);
+        $rows = $db->table('afina_document_correction_settlements as s')->join('afina_document_corrections as c', 'c.id', '=', 's.correction_id')
+            ->where('s.kind', Settlement::REFUND)->where(static function ($q) use ($uuids) {
+                $q->whereIn('s.ref', $uuids);
 
-            foreach ($uuids as $uuid) {
-                $q->orWhere('ref', 'like', $uuid . '#%');
-            }
-        })->get(['ref', 'amount_minor'])->all();
+                foreach ($uuids as $uuid) {
+                    $q->orWhere('s.ref', 'like', $uuid . '#%');
+                }
+            })->get(['s.ref', 's.amount_minor', 'c.status'])->all();
         $out = [];
 
         foreach ($rows as $r) {
             $refund = Settlement::refundId((string) $r->ref);
 
             if ($refund !== null && in_array($refund, $uuids, true)) {
-                $out[] = ['refund' => $refund, 'amount' => (int) $r->amount_minor];
+                $out[] = ['refund' => $refund, 'amount' => (int) $r->amount_minor, 'withdrawn' => $r->status === CorrectionRecord::WITHDRAWN];
             }
         }
 

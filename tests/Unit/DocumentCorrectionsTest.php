@@ -1318,6 +1318,37 @@ it('counts a refund named by a withdrawn correction and its replacement once aga
     expect((new CorrectionQueries())->openMinor(DB::connection(), DB::table('afina_documents')->where('uuid', $this->invoice)->first()))->toBeNull();
 });
 
+/** A refund of 1000 whose first 500 a withdrawn correction and its replacement both settled. */
+function afinaPartlyHeldTwice(object $test): string
+{
+    $refund = afinaCorrectionRefund($test->payment, 1000);
+    $credit = afinaVoidedCredit($test, 'ef-cn-1', 407, 93);
+    $test->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+    $test->ledger->withdraw($credit->id, 'issuer_voided');
+    $note = afinaCreditNote($test->invoice, 'ef-cn-2', 407, 93);
+    $replacement = $test->ledger->record(new Correction($test->invoice, 'efaktura', 'ef-cn-2', 'EUR', documentId: $note));
+    $test->ledger->settle($replacement->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+
+    return $refund;
+}
+
+it('counts the same part of a refund once when a withdrawn correction and its replacement both settled it', function () {
+    $refund = afinaPartlyHeldTwice($this);
+
+    // 500 of the 1000 is held by the standing correction: the other 500 is still to correct.
+    expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code, $d->refundId], ($this->position)()->duties))
+        ->toBe([[CorrectionDuty::REVIEW, 500, 'withdrawn_settled', null], [CorrectionDuty::CORRECT, 500, null, $refund]]);
+});
+
+it('does not tell the open amount when a partly settled refund is named twice and an external refund may be the rest', function () {
+    afinaPartlyHeldTwice($this);
+    $other = $this->ledger->record(($this->credit)('ef-cn-3', 407, 93));
+    $this->ledger->settle($other->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+
+    // 1000 refunded in the totals, only 500 of it tied to corrections: the other 500 may be the external refund.
+    expect((new CorrectionQueries())->openMinor(DB::connection(), DB::table('afina_documents')->where('uuid', $this->invoice)->first()))->toBeNull();
+});
+
 it('finds a correction by the aFina id of its correcting document', function () {
     $queries = new CorrectionQueries();
     $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
