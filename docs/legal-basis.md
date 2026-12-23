@@ -284,3 +284,35 @@ that person is established, has a permanent address or usually resides (Directiv
   is established or has his permanent address or usually resides".
 - **What it means for a shop:** the evidence itself is kept, not only the country. aFina keeps no such record.
 - **Source:** <http://publications.europa.eu/resource/celex/02011R0282-20220701>, read 2026-12-19.
+
+## LB-VOUCHER-SPV: single-purpose voucher
+
+- **Jurisdiction:** SK, transposing EU law
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 9a ods. 1 písm. b) and § 9a ods. 2
+- **Summary:** a single-purpose voucher is one where the place of supply and the tax due are known when it is issued.
+  Each transfer of it, the sale included, is the supply itself, so handing over the goods or services for it is not
+  taxed again.
+- **EU basis:** Council Directive 2006/112/EC as amended by Council Directive (EU) 2016/1065. **unverified:** the
+  articles of the directive.
+- **Version relied on:** text in force on 2026-01-01
+- **Checked:** **unverified** for aFina. The summary follows the entry of the same id in aVoucher's legal basis, which
+  quotes the act as read on 2026-12-22; aFina did not read the act again.
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
+- **Used in:** `PaymentContract::VOUCHER_TREATMENTS` (`single_purpose`), `Finance\Internal\CaptureTreatment`;
+  [Payment events](payment-events.md#treatment), what a consumer does with it.
+
+## LB-VOUCHER-MPV: multi-purpose voucher
+
+- **Jurisdiction:** SK, transposing EU law
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 9a ods. 1 písm. c) and § 9a ods. 5
+- **Summary:** any voucher other than a single-purpose one. Its transfers before the goods or services are handed over
+  are not taxed; the supply is taxed when the voucher is redeemed.
+- **EU basis:** as LB-VOUCHER-SPV (**unverified**).
+- **Version relied on:** text in force on 2026-01-01
+- **Checked:** **unverified** for aFina, as LB-VOUCHER-SPV.
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
+- **Used in:** `PaymentContract::VOUCHER_TREATMENTS` (`multi_purpose`), `Finance\Internal\CaptureTreatment`;
+  [Payment events](payment-events.md#treatment).
+
+`promotional`, `customer_credit` and `unknown` follow no law in aFina: they name what happened to the voucher, and
+their tax follows the order or the correction they belong to. Other countries' rules are not covered.
