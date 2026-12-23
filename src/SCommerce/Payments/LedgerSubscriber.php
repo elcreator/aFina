@@ -34,7 +34,8 @@ final class LedgerSubscriber implements EventSubscriberInterface
         'mode' => 'allowlist',
         'allow' => ['/payment_id', '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency', '/captured_at',
             '/ledger_kind', '/method_code', '/environment', '/refund_id', '/parent_provider_ref', '/refunded_at',
-            '/allocations/*/commerce_source', '/allocations/*/order_local_id', '/allocations/*/amount_minor'],
+            '/allocations/*/commerce_source', '/allocations/*/order_local_id', '/allocations/*/amount_minor',
+            '/treatment/role', '/treatment/voucher_treatment', '/treatment/movement_ref'],
         'mask' => [],
     ];
 
@@ -127,7 +128,8 @@ final class LedgerSubscriber implements EventSubscriberInterface
                     new Money((int) ($allocation['amount_minor'] ?? $p['amount_minor'] ?? 0), $p['currency']),
                     $provider,
                     $ref,
-                    self::metadata($p, ['method_code' => $p['method_code'] ?? null]),
+                    self::metadata($p, ['method_code' => $p['method_code'] ?? null, 'treatment_role' => $p['treatment']['role'] ?? null,
+                        'voucher_treatment' => $p['treatment']['voucher_treatment'] ?? null, 'treatment_movement' => $p['treatment']['movement_ref'] ?? null]),
                     $at,
                     $this->methods?->ofCapture($order, (string) ($p['payment_id'] ?? ''), $provider, $ref) ?? [],
                 );

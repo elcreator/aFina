@@ -22,6 +22,7 @@ anything, with an `InvalidEventException` that names every offending member (`/p
 | `fact_id` | string | Optional. The canonical fact of this money movement. |
 | `refund_of` | object | `PaymentRefunded` only: the capture by `fact_id`, `provider_ref` or both. |
 | `lines` | list | `PaymentRefunded` only: `line_key`, `amount_minor`, optional `quantity` (decimal string). |
+| `treatment` | object | `PaymentCaptured` only, optional: how an internal payment source treats this money, see [Treatment](#treatment). |
 | `backfill` | `true` | Optional history marker. |
 | `extras` | object | Optional, omitted when empty: everything only one source knows. |
 
@@ -53,9 +54,47 @@ goes into `extras`.
   $orders = array_map(static fn ($a) => $a->orderLocalId, $fact->allocations);
   ```
 
+- **Treatment.** Read it with `CaptureTreatment::fromArray($fact->details['treatment'] ?? null)` (null: none given).
+
 - **Publishing.** Build the event with `PaymentEvents::captured()`, `refunded()` or `failed()`, which throw at once
   for a payload that breaks the contract (see
   [Publishing payment events](integration/payment-provider.md#publishing-payment-events)).
+
+## Treatment
+
+An internal payment source, such as a gift card package, may say how it treats the money of a capture. aFina checks the
+values and carries them; it decides none. A capture without a treatment has no `treatment` member, and its payload and
+hash are what they were before the member existed. A capture never gains or changes its treatment later.
+
+| Member | Values |
+| --- | --- |
+| `role` | `payment`, `discount` or `review` |
+| `voucher_treatment` | `single_purpose`, `multi_purpose`, `promotional`, `customer_credit` or `unknown` |
+| `movement_ref` | The source's id of the movement behind the capture, such as a liability movement; 1 to 191 characters |
+
+`role` is `review` exactly when `voucher_treatment` is `unknown`; the contract refuses anything else.
+
+What a consumer does with each value:
+
+- **`role: payment`** the money pays the order, like a card payment, but its counter-account is the source's liability
+  (gift cards outstanding), not a bank.
+- **`role: discount`** the money lowers the price of the order: book a price reduction, not a payment, and lower the tax
+  base of the order's lines by it. Finance and the shop ledger still count it as captured money of the order.
+- **`role: review`** book nothing. The source does not know the treatment yet: ask the accountant, and book the capture
+  once the source has a decision (it tells its own consumers, e.g. by a later movement). `unknown` is never a default
+  for another value, and a consumer never picks one.
+- **`single_purpose`** the voucher was taxed when it was sold
+  ([LB-VOUCHER-SPV](legal-basis.md#lb-voucher-spv-single-purpose-voucher)): the part of the order it pays carries no
+  tax again.
+- **`multi_purpose`** the voucher is taxed now ([LB-VOUCHER-MPV](legal-basis.md#lb-voucher-mpv-multi-purpose-voucher)):
+  the order's own tax applies to the part it pays.
+- **`promotional`** nothing was paid for the voucher; its use comes with `role: discount`.
+- **`customer_credit`** money owed to the customer, such as a refund kept as credit: a payment against that debt.
+- **`unknown`** see `role: review`.
+
+The treatment names EU VAT notions only. aFina derives no rate, tax code or country from it. Consumers with an allowlist
+policy see it only when the policy names `/treatment` or its members. `PaymentRefunded` carries no treatment: read it
+from the capture the refund names.
 
 ## Facts and connector webhooks
 
