@@ -271,10 +271,9 @@ final class ShopPayments
         $parent ??= self::parentOf($row);
         $parents = $parent !== null ? collect([$parent]) : (self::parentRef($row) !== '' ? collect() : $this->rows()->where('order_id', $row->order_id)
             ->where('provider', $row->provider)->whereIn('kind', self::KINDS)->where('status', 'captured')->orderBy('id')->get());
-        $find = static fn (bool $lock) => $parents->isEmpty() ? collect() : DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => ''])
-            ->whereIn('remote_payment_id', $parents->map(static fn ($p) => 'ledger:' . $p->id)->all())->orderBy('id')->when($lock, static fn ($q) => $q->lockForUpdate())->get()
+        $payments = $parents->isEmpty() ? collect() : DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => ''])
+            ->whereIn('remote_payment_id', $parents->map(static fn ($p) => 'ledger:' . $p->id)->all())->orderBy('id')->get()
             ->filter(static fn ($p) => $p->currency === $money->currency)->keyBy('remote_payment_id');
-        $payments = $find(false);
 
         // None counted in Finance: money it never had.
         if ($payments->isEmpty()) {
@@ -287,13 +286,14 @@ final class ShopPayments
         $payment = null;
 
         try {
-            return DB::transaction(function () use ($find, $payments, $holds, $parents, $cursor, $money, $reference, $reason, $row, $now, &$payment): bool {
+            return DB::transaction(function () use ($payments, $holds, $parents, $cursor, $money, $reference, $reason, $row, $now, &$payment): bool {
                 // Chosen and recorded under the order's lock, against balances read under it: a refund recorded meanwhile counts.
                 $order = static fn ($p): string => implode('|', [$p->environment, $p->commerce_source, $p->order_local_type, $p->order_local_id]);
                 $payments->unique($order)->sortBy($order)->each(static function ($p): void {
                     OrderMoneyLock::ofPayment($p);
                 });
-                $payments = $find(true);
+                // By id, as InternalPayments locks them: a locking read by reference would take gap locks on InnoDB.
+                $payments = DB::table('afina_payments')->whereIn('id', $payments->pluck('id')->all())->orderBy('id')->lockForUpdate()->get()->keyBy('remote_payment_id');
                 $payment = $payments->first(static fn ($p) => $holds($p) >= $money->amount_minor);
 
                 // A capture still to come takes this refund when recorded.
