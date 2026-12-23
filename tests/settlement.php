@@ -35,6 +35,11 @@ final class AfinaFakeSettlements implements SettlementSource
     public ?int $repeatPage = null;
     public ?int $failAt = null;
     public ?int $cutAt = null;
+    /** What the page at cutAt says of itself. */
+    public ?string $cutReason = null;
+    public ?string $cutNote = null;
+    /** @var list<int> the pages asked for, in order */
+    public array $asked = [];
     public bool $loop = false;
     public int $calls = 0;
 
@@ -68,6 +73,7 @@ final class AfinaFakeSettlements implements SettlementSource
         $this->calls++;
         $page = $request->cursor['page'] ?? 1;
         $again = $request->cursor['again'] ?? false;
+        $this->asked[] = $page;
 
         if ($page === $this->failAt) {
             throw new RuntimeException('503 from the provider');
@@ -90,7 +96,10 @@ final class AfinaFakeSettlements implements SettlementSource
             default => null,
         };
 
-        return new SettlementPage(array_slice($all, ($page - 1) * $this->perPage, $this->perPage), $this->asOf, $balances, $next, $page !== $this->cutAt);
+        $cut = $page === $this->cutAt;
+
+        return new SettlementPage(array_slice($all, ($page - 1) * $this->perPage, $this->perPage), $this->asOf, $balances, $next, !$cut,
+            $cut ? $this->cutReason : null, $cut ? $this->cutNote : null);
     }
 }
 

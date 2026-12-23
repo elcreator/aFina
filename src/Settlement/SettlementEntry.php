@@ -22,6 +22,8 @@ final readonly class SettlementEntry
 {
     public const CHARGE = 'charge';
     public const REFUND = 'refund';
+    /** A charge that failed after it was booked, such as a bank debit returned unpaid: the money left the balance again. */
+    public const CHARGE_FAILURE = 'charge_failure';
     /** A refund that failed or was canceled: the money is back. */
     public const REFUND_REVERSAL = 'refund_reversal';
     /** Money taken back by the payer's bank or the provider: a dispute or chargeback. */
@@ -43,7 +45,7 @@ final readonly class SettlementEntry
     public const OTHER = 'other';
 
     /** Kind => the sign its amount has, 0 for either. A payout is negative unless the provider collects a debt. */
-    private const SIGN = [self::CHARGE => 1, self::REFUND => -1, self::REFUND_REVERSAL => 1, self::DISPUTE => -1, self::DISPUTE_REVERSAL => 1, self::FEE => 0,
+    private const SIGN = [self::CHARGE => 1, self::REFUND => -1, self::CHARGE_FAILURE => -1, self::REFUND_REVERSAL => 1, self::DISPUTE => -1, self::DISPUTE_REVERSAL => 1, self::FEE => 0,
         self::RESERVE_HOLD => 0, self::RESERVE_RELEASE => 0, self::CONVERSION => 0, self::PAYOUT => 0, self::PAYOUT_REVERSAL => 0, self::TOPUP => 0,
         self::ADJUSTMENT => 0, self::OTHER => 0];
 
@@ -67,7 +69,8 @@ final readonly class SettlementEntry
      * @param string|null $date the calendar date of the event itself, when it is another thing than the posting
      * @param string|null $availableOn the calendar date the money can be paid out
      * @param Money|null $original the signed amount the customer paid or got, when its currency is another one
-     * @param ExchangeRate|null $rate what the provider converted $original with, as quoted
+     * @param ExchangeRate|null $rate what the provider converted $original with, as quoted; without $original one side of
+     *        its pair is the currency of the balance
      * @param string|Unavailable|null $payout id of the payout that carried it to the bank, null when the provider says none
      *        did yet; for a PAYOUT its own id; for a PAYOUT_REVERSAL the later payout, not the failed one
      * @param bool|null $itemized for a PAYOUT: true when every movement it carried is reported with its id
@@ -107,7 +110,8 @@ final readonly class SettlementEntry
             'balance is a lowercase code' => preg_match(DocumentChange::CODE, $balance) !== 1,
             'date and availableOn are calendar dates Y-m-d' => ($date !== null && !DocumentDates::date($date)) || ($availableOn !== null && !DocumentDates::date($availableOn)),
             'original has the sign of the amount' => $original !== null && $original->amount_minor * $amount->amount_minor < 0,
-            'a rate converts the original amount to the currency of the balance' => $rate !== null && ($original === null || !$rate->converts($original->currency, $currency)),
+            'a rate converts the original amount to the currency of the balance' => $rate !== null && ($original === null
+                ? $rate->base !== $currency && $rate->quote !== $currency : !$rate->converts($original->currency, $currency)),
             'payout, transfer and reverses are 1 to 191 characters' => (is_string($payout) && !$id($payout)) || $payout === '' || !$id($transfer) || !$id($reverses),
             'a payout names its own id' => $kind === self::PAYOUT && !is_string($payout),
             'itemized belongs to a payout' => $itemized !== null && $kind !== self::PAYOUT,

@@ -26,29 +26,48 @@ final class SettlementImporter
     }
 
     /**
+     * @param int $maxPages read by this call
+     * @param bool $resume go on where the newest reading of the period stopped, when it did before its last page: a
+     *        source that threw, a page that was incomplete (read again) or a process that was killed. The pages it read
+     *        are not asked for again. Without such a reading the period is read from the start
      * @throws SettlementException no package reports for this provider, or it told two balances for one
      * @throws \Throwable what the source threw; the pages before it stay recorded and the reading is partial
      */
-    public function import(SettlementScope $scope, \DateTimeInterface|string $from, \DateTimeInterface|string $to, int $maxPages = 2000): SettlementStatement
+    public function import(SettlementScope $scope, \DateTimeInterface|string $from, \DateTimeInterface|string $to, int $maxPages = 2000, bool $resume = false): SettlementStatement
     {
         $request = new SettlementRequest($scope, $from, $to);
         $source = $this->sources->get($scope->provider) ?? throw new SettlementException("No package reports the settlements of {$scope->provider}.");
-        $import = $this->ledger->begin($request);
+        $import = $this->ledger->begin($request, $resume);
         $problem = self::FAILED;
+        $reason = $note = null;
         $balances = [];
         $read = [];
+
+        if ($resume) {
+            $at = $this->ledger->position($import);
+            $request = $request->at($at['cursor']);
+
+            foreach ($at['balances'] as $known) {
+                $balances["{$known['balance']} {$known['currency']}"] = $known;
+            }
+        }
 
         try {
             for ($pages = 1; ; $pages++) {
                 $page = $source->movements($request);
-                $this->ledger->store($import, $page);
+                $told = $balances;
 
                 foreach ($page->balances as $balance) {
-                    $balances = self::told($balances, $balance);
+                    $told = self::told($told, $balance);
                 }
+
+                // An incomplete page is read again; the last one leaves nothing to go on with.
+                $this->ledger->store($import, $page, $page->complete ? $page->next : $request->cursor, array_values($told));
+                $balances = $told;
 
                 if (!$page->complete || $page->next === null) {
                     $problem = $page->complete ? null : self::CUT_SHORT;
+                    [$reason, $note] = [$page->reason, $page->note];
                     break;
                 }
 
@@ -62,7 +81,7 @@ final class SettlementImporter
                 $request = $request->at($page->next);
             }
         } finally {
-            $this->ledger->finish($import, $problem, array_values($balances));
+            $this->ledger->finish($import, $problem, array_values($balances), $reason, $note);
         }
 
         return $this->queries->statement($request) ?? throw new SettlementException('The period is not recorded.');
