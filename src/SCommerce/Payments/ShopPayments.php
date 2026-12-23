@@ -293,7 +293,9 @@ final class ShopPayments
                     OrderMoneyLock::ofPayment($p);
                 });
                 // By id, as InternalPayments locks them: a locking read by reference would take gap locks on InnoDB.
-                $payments = DB::table('afina_payments')->whereIn('id', $payments->pluck('id')->all())->orderBy('id')->lockForUpdate()->get()->keyBy('remote_payment_id');
+                $locked = DB::table('afina_payments')->whereIn('id', $payments->pluck('id')->all())->orderBy('id')->lockForUpdate()->get()->keyBy('remote_payment_id');
+                // Oldest in the shop's ledger first, whichever Finance counted first.
+                $payments = $parents->map(static fn ($p) => $locked->get('ledger:' . $p->id))->filter()->keyBy('remote_payment_id');
                 $payment = $payments->first(static fn ($p) => $holds($p) >= $money->amount_minor);
 
                 // A capture still to come takes this refund when recorded.

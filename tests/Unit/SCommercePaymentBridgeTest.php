@@ -2660,6 +2660,19 @@ it('takes a return of the method from the oldest of its payments that holds all 
         ->and(afinaPaidFlags()->open(1)[0]->details)->toMatchArray(['ledger_row' => (string) $spread, 'amount' => '25.00 EUR', 'still_holds' => '20.00 EUR']);
 });
 
+it('takes a return from the oldest payment in the shop, also when Finance counted a later one first', function () {
+    [$order, $first] = afinaShopCashReceipt(report: false);
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);
+    // Reported at once, while the scan meets the first one only later.
+    $second = afinaShopRow($order, ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'ref' => "receive/{$order->id}/def"]);
+    afinaShopScan();
+    expect(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $second, 'ledger:' . $first]);
+
+    afinaShopRefund($order, $first, 40.00, "return/{$order->id}/a");
+
+    expect(array_column(afinaShopRefunds(), 'parent_provider_ref'))->toBe(['ledger:' . $first]);
+});
+
 it('chooses the payment of a return against what its payments hold once a concurrent refund is recorded', function () {
     [$order, $first] = afinaShopCashReceipt();
     DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);

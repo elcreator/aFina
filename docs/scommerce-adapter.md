@@ -615,7 +615,7 @@ only the order's method; "record external refund" (its PHP API) names the paymen
 - Each refund row of a payment counted here becomes one [internal refund](finance.md#refunds-of-internal-payments) of
   its capture, with the reference `ledger:<refund row id>`, the row's time and the reason the API stored (cut to 255
   bytes; a return's note stays in the shop). A return goes against the oldest payment of the order with the same
-  method that still holds all of it, chosen under the order's lock, so two returns at once never pick the same
+  method that still holds all of it (oldest by its ledger row, whichever Finance counted first), chosen under the order's lock, so two returns at once never pick the same
   payment from one stale balance. Finance lowers what the order holds at once (`ExternalMoneyLedger::position()`, the connectors), and consumers
   get one `PaymentRefunded` of the source `scommerce`. The sCommerce ledger gets no second row. A repeat of the scan or
   of sCommerce's event changes nothing.
