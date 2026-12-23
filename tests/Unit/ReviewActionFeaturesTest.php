@@ -36,6 +36,7 @@ final class SplitReviewSource implements PreviewsReviewAction, ResolvesWithNotic
     public ?ReviewNotice $notice = null;
     public ?Throwable $previewFails = null;
     public string $confirm = '';
+    public array $more = [];
 
     public function key(): string
     {
@@ -70,6 +71,7 @@ final class SplitReviewSource implements PreviewsReviewAction, ResolvesWithNotic
             new ReviewAction('allocate', 'Allocate', $this->confirm, inputs: [$amount('a'), $amount('b')], preview: true),
             new ReviewAction('record', 'Record the correction', preview: true, peopleOnly: true),
             new ReviewAction('leave', 'Leave it'),
+            ...$this->more,
         ], pagedDetails: true);
     }
 
@@ -397,6 +399,18 @@ it('lets an agent see and preview a people-only action but never run it', functi
     $post = afinaManagerPost('reviewAct', $args + $this->yes + ['preview_token' => $preview['data']['preview_token']]);
 
     expect($post->getStatusCode())->toBe(303)->and($this->source->decisions[0]->actor)->toBe('manager:' . AFINA_MCP_MANAGER);
+});
+
+it('neither previews nor runs for an agent a people-only action without a preview', function () {
+    $this->source->more = [new ReviewAction('confirm_note', 'Confirm the credit note', peopleOnly: true)];
+    $args = ['action' => 'confirm_note'] + $this->base;
+    $preview = afinaMcpCall(ReviewActTool::class, $args + ['preview' => true]);
+    $run = afinaMcpCall(ReviewActTool::class, $args + ['confirm' => true]);
+
+    expect($preview['data']['message'])->toContain('has no preview')
+        ->and($run['data']['error'])->toBe('refused')->and($run['data']['message'])->not->toContain('preview=true')
+        ->and($this->source->previews)->toBe([])
+        ->and($this->source->decisions)->toBe([]);
 });
 
 it('marks a decision about a difference people-only and tells a package what this version can do', function () {

@@ -198,8 +198,8 @@ public function previewAction(string $id, string $action, string $actor, array $
 
 **People only.** `new ReviewAction(..., peopleOnly: true)`, or `CaseAction::settle(..., peopleOnly: true)` for a
 [difference](../reconciliation.md#decisions-of-a-package), is for what an agent must not do by itself, such as confirming
-a credit note. `afina.review.list` shows it with `people_only: true` and `afina.review.act` previews it, but refuses to
-run it, whatever is confirmed. The manager runs it like any other action.
+a credit note. `afina.review.list` shows it with `people_only: true` and `afina.review.act` refuses to run it, whatever is
+confirmed. An agent can preview it only if it also has `preview: true`. The manager runs it like any other action.
 
 **Number.** `new ReviewActionInput('amount', 'number', 'aExample::global.amount', true, scale: 2, min: '0.01', max: '99.90')`.
 The value reaches you as a decimal string with exactly `scale` decimals (`12.5` becomes `12.50`); without a scale it takes up
