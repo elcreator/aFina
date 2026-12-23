@@ -1369,6 +1369,36 @@ it('does not tell the open amount when a partly settled refund is named twice an
     expect((new CorrectionQueries())->openMinor(DB::connection(), DB::table('afina_documents')->where('uuid', $this->invoice)->first()))->toBeNull();
 });
 
+/** A refund of 1000 whose first 500 two successively withdrawn corrections both settled, with no correction standing. */
+function afinaPartlyHeldByTwoWithdrawn(object $test): string
+{
+    $refund = afinaCorrectionRefund($test->payment, 1000);
+
+    foreach (['ef-cn-1', 'ef-cn-2'] as $key) {
+        $credit = afinaVoidedCredit($test, $key, 407, 93);
+        $test->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+        $test->ledger->withdraw($credit->id, 'issuer_voided');
+    }
+
+    return $refund;
+}
+
+it('does not add the same part of a refund named by several withdrawn corrections', function () {
+    $refund = afinaPartlyHeldByTwoWithdrawn($this);
+
+    // Each withdrawn correction named the same 500: the other 500 of the refund is still to correct.
+    expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->refundId], array_values(array_filter(($this->position)()->duties, static fn (CorrectionDuty $d) => $d->kind === CorrectionDuty::CORRECT))))
+        ->toBe([[CorrectionDuty::CORRECT, 500, $refund]]);
+});
+
+it('does not tell the open amount when several withdrawn corrections name a refund and an external refund may be the rest', function () {
+    afinaPartlyHeldByTwoWithdrawn($this);
+    $other = $this->ledger->record(($this->credit)('ef-cn-3', 407, 93));
+    $this->ledger->settle($other->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+
+    expect((new CorrectionQueries())->openMinor(DB::connection(), DB::table('afina_documents')->where('uuid', $this->invoice)->first()))->toBeNull();
+});
+
 it('finds a correction by the aFina id of its correcting document', function () {
     $queries = new CorrectionQueries();
     $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
