@@ -3,6 +3,7 @@
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\ConsumerPauses;
+use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryQueries;
@@ -72,6 +73,29 @@ function afinaHoldEvent(string $entityId, string $entityType = 'refund', string 
         'correlation_id' => IntegrationEvent::newId(),
         'payload' => ['id' => $entityId],
     ]);
+}
+
+/**
+ * Every claim of these deliveries fails as if another worker got there first, while candidate reads still return
+ * them; on any database, without a second session. Returns what ends it.
+ *
+ * @param list<string> $eventIds
+ */
+function afinaHoldTaken(array $eventIds): Closure
+{
+    $ids = DB::table('afina_deliveries')->whereIn('event_id', $eventIds)->pluck('id')->all();
+    $on = true;
+    DB::listen(function ($query) use (&$on, $ids) {
+        // Changed between the claim's locked read of the row and its guarded update.
+        if ($on && str_starts_with($query->sql, 'select *') && str_contains($query->sql, 'afina_deliveries')
+            && in_array($query->bindings[0] ?? null, $ids, true)) {
+            DB::table('afina_deliveries')->where('id', $query->bindings[0])->increment('attempts');
+        }
+    });
+
+    return function () use (&$on) {
+        $on = false;
+    };
 }
 
 beforeEach(function () {
@@ -389,6 +413,28 @@ it('claims or probes the next due delivery when the first one is taken', functio
 
     expect($this->worker->claimNext()?->eventId)->toBe($second);
 })->with(['claim' => [false], 'probe' => [true]]);
+
+it('claims past a whole batch of deliveries it cannot claim', function () {
+    ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $taken = array_map(fn (int $i) => ($this->publish)("r-{$i}"), range(1, 11)); // the worker reads 10 at a time
+    $free = ($this->publish)('r-12');
+    afinaHoldTaken($taken);
+
+    expect($this->worker->claimNext()?->eventId)->toBe($free)
+        ->and($this->worker->claimNext())->toBeNull();
+});
+
+it('claims a history delivery when no live one can be claimed', function () {
+    ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $live = ($this->publish)('r-1');
+    $history = ($this->publish)('r-2');
+    DB::table('afina_deliveries')->where('event_id', $history)->update(['lane' => DeliveryLane::HISTORY]);
+    afinaHoldTaken([$live]);
+
+    $lease = $this->worker->claimNext();
+
+    expect($lease?->eventId)->toBe($history)->and($lease->lane)->toBe(DeliveryLane::HISTORY);
+});
 
 it('skips held rows only where the server can', function (string $driver, bool $maria, string $version, string|bool $lock) {
     $fake = new class (new PDO('sqlite::memory:'), $driver, $maria, $version) extends Illuminate\Database\SQLiteConnection {

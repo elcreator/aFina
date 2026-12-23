@@ -303,19 +303,40 @@ final class DeliveryWorker
     /** Claims the next due delivery of a consumer that is not paused, without running it; live first. */
     public function claimNext(): ?Lease
     {
-        $handled = $this->subscriptions->handledConsumers();
-        $active = array_values(array_diff($handled, array_keys($this->pauses->paused($handled))));
-        $ids = array_column($this->candidates($this->batchSize, [], $active, DeliveryLane::LIVE), 'id')
-            ?: array_column($this->candidates($this->batchSize, [], array_values(array_diff($active, $this->history->paused($active))), DeliveryLane::HISTORY), 'id');
-
-        // Past one that is held or taken by another worker.
-        foreach ($ids as $id) {
+        foreach ($this->dueIds($this->subscriptions->handledConsumers(), $this->batchSize) as $id) {
+            // Null when it is held or taken by another worker: go on to the next one.
             if (($lease = $this->claim($id)) !== null) {
                 return $lease;
             }
         }
 
         return null;
+    }
+
+    /**
+     * Ids of due deliveries to try one by one, live lane first, read page by page so that those which cannot be
+     * claimed do not hide the ones behind them. Pauses are read again for each page.
+     *
+     * @param list<string> $consumers
+     * @param int $page deliveries per read
+     * @return \Generator<int, string>
+     */
+    private function dueIds(array $consumers, int $page): \Generator
+    {
+        $tried = [];
+
+        foreach ([DeliveryLane::LIVE, DeliveryLane::HISTORY] as $lane) {
+            do {
+                $open = array_values(array_diff($consumers, array_keys($this->pauses->paused($consumers))));
+                $open = $lane === DeliveryLane::HISTORY ? array_values(array_diff($open, $this->history->paused($open))) : $open;
+                $ids = array_column($this->candidates($page, $tried, $open, $lane), 'id');
+
+                foreach ($ids as $id) {
+                    $tried[] = $id;
+                    yield $id;
+                }
+            } while ($ids !== []);
+        }
     }
 
     /**
