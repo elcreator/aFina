@@ -12,7 +12,7 @@
 <section class="af-panel" data-open-request="{{ $request['id'] }}" data-state="{{ $request['state'] }}">
     <h3 style="margin-top:0"><span class="af-badge">{{ $ui->t('ui_questions_state_' . $request['state']) }}</span> {{ $title }}@if($manages) · {{ $request['recipient'] }}@endif</h3>
     <p class="af-small af-muted">{{ $ui->t('ui_questions_ref', ['id' => $request['id'], 'revision' => $request['revision']]) }}@if($request['expires_at'] !== null && !$draft) · {{ $ui->t('ui_questions_expires') }}: {{ $ui->time($request['expires_at']) }}@endif</p>
-    <p class="af-small">{{ $ui->t('ui_questions_state_note_' . $request['state']) }}</p>
+    <p class="af-small">{{ $ui->t('ui_questions_state_note_' . $request['state']) }} <a href="{{ $ui->url(['request' => null]) }}#af-questions">{{ $ui->t('ui_questions_close') }}</a></p>
     @if($request['effective'] !== null)<p>{{ $ui->t('ui_questions_effective', ['date' => $request['effective']['date'], 'zone' => $request['effective']['time_zone']]) }}</p>@endif
 
     <details class="af-act" @if($draft) open @endif><summary>{{ $ui->t('ui_questions_as_seen') }}</summary>
@@ -89,7 +89,7 @@
                     @if($question['choices'] !== [])
                         <label>{{ $ui->t('ui_questions_value') }}
                             <select name="value"><option value="">{{ $ui->t('ui_questions_value_none') }}</option>
-                                @foreach($question['choices'] as $value => $text)<option value="{{ $value }}" @selected(($kept['value'] ?? '') === (string) $value)>{{ $value }}: {{ $text }}</option>@endforeach
+                                @foreach($question['choices'] as $value => $text)<option value="{{ $value }}" @selected(($kept['value'] ?? '') === (string) $value)>{{ in_array((string) $value, ['0', '1'], true) ? '' : $value . ': ' }}{{ $text }}</option>@endforeach
                             </select></label>
                     @elseif(str_starts_with($question['subject'], 'connection:'))
                         <label>{{ $ui->t('ui_questions_value') }}<input type="text" name="value" value="{{ $kept['value'] ?? '' }}" placeholder="{{ $ui->t('ui_questions_value_none') }}"></label>

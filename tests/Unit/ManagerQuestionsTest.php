@@ -14,7 +14,9 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Guidance\SettingHelps;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\SettingChanges;
+use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Setup\OpenQuestion;
 use Elcreator\aFina\Setup\PackageSetup;
 use Elcreator\aFina\Setup\SetupRole;
@@ -36,10 +38,8 @@ beforeEach(function () {
     $this->app->make(SettingHelps::class)->add(AFINA_MQ_MODE, ['question' => 'Do you send orders or invoices?', 'why' => 'It decides which document is booked.',
         'choices' => ['orders' => 'Orders are booked', 'invoices' => 'Invoices are booked']]);
     Carbon::setTestNow('2026-12-21 10:00:00');
-    afinaSetupDescribe(static fn (Connection $c) => new PackageSetup(mappings: [], syncs: [], questions: [
-        new OpenQuestion(AFINA_MQ_MODE, 'Orders or invoices?', SetupRole::ACCOUNTANT),
-        new OpenQuestion(AFINA_MQ_GIFT, 'When is tax recorded for gift cards?', SetupRole::TAX_ADVISER),
-    ]));
+    $this->questions = [new OpenQuestion(AFINA_MQ_MODE, 'Orders or invoices?', SetupRole::ACCOUNTANT), new OpenQuestion(AFINA_MQ_GIFT, 'When is tax recorded for gift cards?', SetupRole::TAX_ADVISER)];
+    afinaSetupDescribe(fn (Connection $c) => new PackageSetup(mappings: [], syncs: [], questions: $this->questions));
     $this->live = afinaFakeConnection('acme', 'live');
     $this->other = afinaFakeConnection('globex', 'live');
     afinaSetupHealth()->run('console');
@@ -210,11 +210,16 @@ it('says when a held acceptance can be repeated and then offers only what is lef
     $row = DB::table(Questionnaires::TABLE)->where('public_id', $id)->first();
     DB::table(Questionnaires::EVENTS)->insert(['questionnaire_id' => $row->id, 'answer_id' => $answer, 'event' => 'accepting', 'revision' => 1, 'actor' => 'manager:2', 'created_at' => Carbon::now()->utc()]);
 
+    // Once the hold runs out with nothing changed, accepting starts anew with all choices.
+    Carbon::setTestNow('2026-12-21 10:10:01');
+    expect(($this->section)(['request' => $id]))->toContain('Accepting starts anew.')->toContain('data-review="apply"')->toContain('data-review="advice"')->toContain('data-review="reject"');
+    Carbon::setTestNow('2026-12-21 10:00:00');
+
     expect(($this->section)(['request' => $id]))->toContain('Accept it again after 10:10 UTC')->toContain('has not changed yet')->not->toContain('data-review=');
 
     // The worker changed the setting and stopped before it recorded the review.
     $proposal = $this->app->make(SettingChanges::class);
-    $value = new \Elcreator\aFina\Settings\SettingProposal(\Elcreator\aFina\Settings\Kinds\ConnectionSettingKind::key($this->live), ['mode' => 'invoices'] + $this->live->config());
+    $value = new SettingProposal(ConnectionSettingKind::key($this->live), ['mode' => 'invoices'] + $this->live->config());
     $proposal->apply([$value], $proposal->preview([$value])->token, 'manager:2', "Advice {$id}#{$answer}: ok");
     expect(($this->section)(['request' => $id]))->toContain('the setting has changed already')->not->toContain('data-review=');
 
@@ -224,6 +229,47 @@ it('says when a held acceptance can be repeated and then offers only what is lef
         ->and(($this->notice)(($this->post)('questionsAccept', ['answer' => (string) $answer, 'reason' => 'Finish'], $id)))->toBe('questions_applied')
         ->and(DB::table('afina_setting_changes')->count())->toBe($changes)->and($token)->not->toBe('');
 });
+
+it('shows a replaced and an undone answer, and a change that landed after its review', function () {
+    $id = ($this->shared)();
+    ($this->offline)($id, ['explanation' => 'Orders, I think.', 'value' => 'orders']);
+    $older = ($this->answer)();
+    ($this->offline)($id);
+    $answer = ($this->answer)();
+    $html = ($this->section)(['request' => $id]);
+    expect($html)->toMatch('~data-answer="' . $older . '" data-answer-status="superseded"~')->toContain('Replaced by a newer answer')->toContain('2 received, 1 to review')
+        ->and(substr_count($html, 'data-review="reject"'))->toBe(1);
+
+    ($this->post)('questionsAccept', ['answer' => (string) $answer, 'reason' => 'ok', 'apply' => '1', 'token' => ($this->field)($html, 'token')], $id);
+    $admin = new QuestionnaireAdmin($this->app, Access::current(Access::MANAGER));
+    $admin->undo(['answer' => $answer, 'token' => $admin->undoPreview(['answer' => $answer])['token'], 'reason' => 'Wrong letter']);
+    $undone = ($this->section)(['request' => $id]);
+    expect($undone)->toMatch('~data-answer="' . $answer . '" data-answer-status="undone"~')->toContain('data-event="undone"')->toContain('Wrong letter');
+
+    // A worker that outlived its hold changes the setting after the answer was turned down.
+    ($this->offline)($id, ['explanation' => 'Invoices, second letter.']);
+    $late = ($this->answer)();
+    ($this->post)('questionsReject', ['answer' => (string) $late, 'reason' => 'Unclear'], $id);
+    $connection = $this->app->make(ConnectionRepository::class)->get($this->live->id());
+    $value = new SettingProposal(ConnectionSettingKind::key($connection), ['mode' => 'invoices'] + $connection->config());
+    $changes = $this->app->make(SettingChanges::class);
+    $changes->apply([$value], $changes->preview([$value])->token, 'manager:2', "Advice {$id}#{$late}: ok");
+    expect(($this->section)(['request' => $id]))->toContain('landed after its review');
+});
+
+it('stores a typed value from the offline form as the setting needs it, and shows a translated question', function (string $field, string $entered, mixed $stored) {
+    $this->questions = [new OpenQuestion('connection:fakeerp.' . $field, 'aFina::setup.check_refunds', SetupRole::ACCOUNTANT)];
+    $this->app->make(SettingHelps::class)->add('connection:fakeerp.verify_tls', ['question' => 'Check the certificate?', 'choices' => ['1' => 'It is checked', '0' => 'It is not checked']]);
+    afinaSetupHealth()->run('console');
+    $subject = 'connection:fakeerp.' . $field;
+    $id = ($this->shared)(['subjects' => [$subject]]);
+    $html = ($this->section)(['request' => $id]);
+    expect($html)->toContain('<h4>Refunds</h4>')->not->toContain('1: ')->and((string) ($this->post)('questionsPrint', ['id' => $id], $id)->getContent())->toContain('<h4>Refunds</h4>')
+        ->and(($this->notice)(($this->offline)($id, ['subject' => $subject, 'value' => $entered])))->toBe('questions_offline')
+        ->and(($this->notice)(($this->post)('questionsAccept', ['answer' => (string) ($this->answer)(), 'reason' => 'ok', 'apply' => '1', 'token' => ($this->field)(($this->section)(['request' => $id]), 'token')], $id)))
+        ->toBe('questions_applied')
+        ->and($this->app->make(ConnectionRepository::class)->get($this->live->id())->config()[$field])->toBe($stored);
+})->with([['verify_tls', '1', true], ['verify_tls', '0', false], ['timeout', '30', 30]]);
 
 it('tells the accountant who also manages aFina that another person reviews their answer', function () {
     $id = ($this->shared)();

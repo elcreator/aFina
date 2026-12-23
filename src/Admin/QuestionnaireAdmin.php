@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Admin;
 
 use Elcreator\aFina\Advice\QuestionnaireException;
 use Elcreator\aFina\Advice\Questionnaires;
+use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Security\SecretMask;
@@ -306,6 +307,8 @@ final class QuestionnaireAdmin
             $message = SecretMask::redact($e->getMessage(), 500);
 
             throw $e->reason === SettingException::STALE ? AdminFailure::conflict($message, ['setting_error' => $e->reason]) : new AdminFailure('refused', $message, 409, ['setting_error' => $e->reason]);
+        } catch (CryptException) {
+            throw AdminFailure::refused('No aFina secret is configured (AFINA_SECRET or core/custom/afina.secret), or it cannot read the stored credentials.');
         }
     }
 

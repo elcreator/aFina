@@ -1026,7 +1026,7 @@ final class Questionnaires
         [$row, $answer] = $this->answerOf($answerId);
 
         if (self::userOf($actor) !== null && self::userOf($actor) === self::respondentOf($row, $answer)) {
-            throw new QuestionnaireException(QuestionnaireException::OWN_ANSWER, 'You gave this answer, so you cannot review it: another person who manages aFina accepts it or turns it down.',
+            throw new QuestionnaireException(QuestionnaireException::OWN_ANSWER, 'This is your own answer, or advice entered for a request to you, so you cannot review it: another person who manages aFina accepts it or turns it down.',
                 'questionnaire_own_answer');
         }
 
@@ -1436,7 +1436,8 @@ final class Questionnaires
                 'params' => array_map('strval', $question['params']),
                 'label' => $helps->label($subject),
                 'help' => array_intersect_key($help, array_flip(['question', 'why', 'advice', 'consequences', 'later', 'examples'])),
-                'choices' => array_column($help['choices'] ?? [], 'text', 'value'),
+                // By the value an answer proposes: a checkbox by 1 and 0, with its name in the text.
+                'choices' => array_column(array_map(static fn (array $c) => isset($c['stores']) ? ['value' => $c['stores'], 'text' => $c['value'] . ': ' . $c['text']] : $c, $help['choices'] ?? []), 'text', 'value'),
                 'current' => $id->kind === SettingId::CONNECTION ? self::masked($id->key, Arr::get($connection->config(), $id->key)) : null,
                 'pin' => $this->pin($subject, $connection) ?? '',
             ];

@@ -11,7 +11,7 @@
     <p>{{ $ui->t('ui_questions_current') }}: @if($question['current'] === null || $question['current'] === ''){{ $ui->t('ui_questions_current_none') }}@else<code>{{ $ui->json($question['current']) }}</code>@endif</p>
 @endif
 @if($question['choices'] !== [])
-    <ul>@foreach($question['choices'] as $value => $text)<li><strong>{{ $value }}</strong>: {{ $text }}</li>@endforeach</ul>
+    <ul>@foreach($question['choices'] as $value => $text)<li>@if(!in_array((string) $value, ['0', '1'], true))<strong>{{ $value }}</strong>: @endif{{ $text }}</li>@endforeach</ul>
 @endif
 @foreach($help['examples'] as $example)
     <p><em>{{ $example['title'] }}</em></p>
