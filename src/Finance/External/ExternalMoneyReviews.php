@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Review source `external_money`: money an accounting service shows that aFina could not count by itself, and adopted
- * payments the service changed afterwards. It closes only through a decision, or by itself when a recheck settles it.
+ * payments the service changed afterwards, or whose invoice is no longer the order's. It closes only through a decision, or by itself when a recheck settles it.
  * The id carries the revision, so a page shown before the case changed, and a form sent twice, are refused.
  */
 final class ExternalMoneyReviews implements ResolvesWithActionInputs
@@ -118,6 +118,10 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             [$details['day_adopted'], $details['day_now']] = $days;
         }
 
+        if ($code === ExternalMoneyLedger::UNBOUND) {
+            $details['invoice_unlinked'] = $this->ledger->unlinkedInvoice($row);
+        }
+
         $open = $this->ledger->openShown($row);
 
         foreach ($candidates as $i => $candidate) {
@@ -127,7 +131,7 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             $details['candidate.' . ($i + 1) . '.open'] = $left === null ? null : (new Money($left, $candidate->currency))->toDecimalString() . ' ' . $candidate->currency;
         }
 
-        $actions = array_map(fn (string $action) => $this->action($action, $candidates), $this->ledger->actionsFor($row));
+        $actions = array_map(fn (string $action) => $this->action($action, $candidates, $row), $this->ledger->actionsFor($row));
 
         return new ReviewItem(
             "{$row->id}.{$row->revision}",
@@ -140,16 +144,27 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
             $actions,
             ReviewItem::CLOSABLE_ACTIONS_ONLY,
-            consequence: $this->text(in_array($code, ExternalMoneyLedger::CASH, true) ? 'review_external_money_cash_waits' : 'review_external_money_waits'),
+            consequence: $this->text(match (true) {
+                $code === ExternalMoneyLedger::UNBOUND => 'review_external_money_unbound_waits',
+                in_array($code, ExternalMoneyLedger::CASH, true) => 'review_external_money_cash_waits',
+                default => 'review_external_money_waits',
+            }),
         );
     }
 
     /** @param list<AdoptionTarget> $candidates */
-    private function action(string $action, array $candidates): ReviewAction
+    private function action(string $action, array $candidates, object $row): ReviewAction
     {
-        $label = 'aFina::global.review_external_money_' . $action;
+        // The same decisions, in the words of an unlinked invoice; a credit or write-off is not in Finance.
+        $name = $row->code !== ExternalMoneyLedger::UNBOUND ? $action : match (true) {
+            $action === ExternalMoneyLedger::SETTLED => 'keep',
+            $row->kind === ExternalMovement::PAYMENT => 'take_out_unbound',
+            default => 'take_off',
+        };
+        $label = 'aFina::global.review_external_money_' . $name;
 
-        // Taking a payment out of Finance refunds its capture: the capture permission and a confirmation.
+        // Taking a payment out of Finance refunds its capture: the capture permission and a confirmation. Taking a credit
+        // or write-off off the order changes what it owes, so it needs the same.
         if ($action === ExternalMoneyLedger::TAKE_OUT) {
             return new ReviewAction($action, $label, $label . '_confirm', true, [], 'afina_capture');
         }
