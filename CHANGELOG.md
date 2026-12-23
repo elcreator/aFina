@@ -20,7 +20,7 @@
   no document, a document of its source under that id is not counted apart from it, so a reserve between
   `DocumentRegistry::record()` and `CorrectionLedger::record()` is no longer refused for room that is free, and
   `record()` finds the document by it (`CorrectionRecord::$documentExternalId`) and refuses a `documentId` of another
-  document (`conflict`). A `CANCELS` correction whose
+  document, a late expected id that contradicts the attached document, and an in-place cancellation (`conflict`). A `CANCELS` correction whose
   `documentId` is the original records the issuer's cancellation of the original itself (external route; `inPlace()`):
   only once the original is cancelled (`original_not_cancelled`, `original_not_issued`, `in_place_not_reserved`), once,
   never withdrawn (`cancelled_in_place`); a refund settles it. `CorrectionLedger::reissue()` abandons a reservation and

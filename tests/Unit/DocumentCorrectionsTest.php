@@ -1209,6 +1209,26 @@ it('refuses a named document that is not the reservation\'s expected one', funct
         ->and((new CorrectionQueries())->find($this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines))->id)->documentId)->toBe($expected);
 });
 
+it('refuses an expected external id that contradicts the document already attached', function () {
+    $lines = [new CorrectionLine('23', -1000, -230, 'S')];
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 1000, 230);
+    $record = fn (?string $externalId) => new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentId: $note, documentExternalId: $externalId);
+    $this->ledger->record($record(null));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-9'))))->toBe('conflict')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($record('ef-cn-9'))))->toBe('conflict')
+        ->and($this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-1'))->documentExternalId)->toBe('ef-cn-1');
+});
+
+it('refuses to issue a cancellation in place that expected a correcting document', function () {
+    $this->ledger->reserve(new Correction($this->invoice, 'fakturoid', 'fk-storno-1', 'EUR', relation: Correction::CANCELS, documentExternalId: 'fk-st-1'));
+    afinaDocRegistry()->transition($this->invoice, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(afinaStornoInPlace($this))))->toBe('conflict')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'fakturoid', 'fk-storno-2', 'EUR', relation: Correction::CANCELS,
+            documentId: $this->invoice, documentExternalId: 'fk-st-2', route: Correction::EXTERNAL, evidence: 'e', actor: 'a'))))->toBe('conflict');
+});
+
 it('tells whether the ledger is installed, and never throws', function () {
     $queries = new CorrectionQueries();
 
