@@ -198,7 +198,8 @@ in the manager's request, so it queues that. One that throws is skipped, and the
 - A refused decision and one that is rolled back fire nothing. A decision made inside a caller's transaction fires when
   that transaction commits.
 - What the ledger decides by itself (an adoption, a match, a review closed by a recheck) fires nothing: the package
-  has it in the result of its own call.
+  has it in the result of its own call. When *Count it* is refused because aFina exported the payment itself, the
+  movement closes as `own_export` without an event; the package sees that at its next read.
 - Money [reported by a person](#reported-by-a-person) has the source `manual_evidence`, whatever service it names.
 
 ## Bindings
