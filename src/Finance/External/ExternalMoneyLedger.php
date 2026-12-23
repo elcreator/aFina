@@ -192,7 +192,8 @@ final class ExternalMoneyLedger
                 throw new FinanceException('An external movement keeps its currency; one in another currency is another movement.');
             }
 
-            $row = $this->firstDay($row, $movement);
+            // Money that waits takes it in refresh(), after noting what its review showed.
+            $row = $row->state === self::REVIEW ? $row : $this->firstDay($row, $movement);
             $same = (int) $row->amount_minor === $movement->money->amount_minor && !$this->redated($row, $movement);
 
             return match ((string) $row->state) {
@@ -1331,16 +1332,23 @@ final class ExternalMoneyLedger
         return $this->result(AdoptionResult::REVIEW, $this->reload($row));
     }
 
+    /** What a decision rests on: a change of it makes a page shown before stale. */
+    private static function shownBy(object $row): string
+    {
+        return implode('|', [$row->code, $row->candidates, $row->amount_minor, self::day($row->occurred_at)]);
+    }
+
     /**
-     * Opens the review or keeps it: a new code or other candidates raise the revision, so a page shown before is refused.
+     * Opens the review or keeps it: a new code, other candidates, another amount or another day to adopt with raise the
+     * revision, so a page shown before is refused.
      *
      * @return array<string, mixed>
      */
     private function opened(object $row, string $code): array
     {
-        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first(['code', 'candidates', 'amount_minor', 'opened_at']);
+        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first(['code', 'candidates', 'amount_minor', 'occurred_at', 'opened_at']);
         $shown = (string) ($row->shown ?? '');
-        $same = $shown !== '' && $fresh->code === $code && $shown === $fresh->code . '|' . $fresh->candidates . '|' . $fresh->amount_minor;
+        $same = $shown !== '' && $fresh->code === $code && $shown === self::shownBy($fresh);
 
         return $same ? [] : ['code' => $code, 'revision' => (int) $row->revision + 1, 'opened_at' => $fresh->opened_at ?? Carbon::now()] + $this->nothingWaits();
     }
@@ -1360,7 +1368,8 @@ final class ExternalMoneyLedger
     private function refresh(object $row, ExternalMovement $movement): object
     {
         // What the open review showed, to tell whether the recheck changed it.
-        $shown = $row->code === null ? '' : $row->code . '|' . $row->candidates . '|' . $row->amount_minor;
+        $shown = $row->code === null ? '' : self::shownBy($row);
+        $row = $this->firstDay($row, $movement);
         $redated = $this->redated($row, $movement);
 
         if ($redated || (int) $row->amount_minor !== $movement->money->amount_minor) {

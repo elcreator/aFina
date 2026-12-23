@@ -292,3 +292,35 @@ it('ignores days until its migration ran, and compares a row adopted before with
         ->and(afinaDayObserve('2026-12-05', 9000)->status)->toBe(AdoptionResult::UNCHANGED)
         ->and(afinaDayObserve('2027-01-02', 9000)->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
 });
+
+/** Chooses the first order an open review offers. */
+function afinaDayAdopt(ReviewItem $review): void
+{
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)
+        ->resolveWithInputs($review->id, ExternalMoneyLedger::ADOPT, 'manager:7', '', ['target' => $review->actions[0]->inputs[0]->options[0]]);
+}
+
+it('refuses a decision on money that waits once the day it would be adopted with changed', function (?string $first) {
+    afinaDayObserve($first, 4000);
+    $old = afinaDayReview();
+    afinaDayObserve('2026-12-03', 4000);
+
+    expect(fn () => afinaDayAdopt($old))->toThrow(ReviewException::class)
+        ->and(DB::table('afina_transactions')->count())->toBe(0)
+        ->and(afinaDayRow()->state)->toBe(ExternalMoneyLedger::REVIEW);
+
+    afinaDayAdopt(afinaDayReview());
+
+    expect(substr((string) DB::table('afina_transactions')->value('occurred_at'), 0, 10))->toBe('2026-12-03')
+        // The first day of a row without one writes no event.
+        ->and(afinaDayEvents())->toBe($first === null ? ['adopted 2026-12-03'] : ['redated 2026-12-03', 'adopted 2026-12-03']);
+})->with([['2026-12-05'], [null]]);
+
+it('keeps a waiting review as shown while its day stays', function () {
+    afinaDayObserve('2026-12-05', 4000);
+    $shown = afinaDayReview()->id;
+    afinaDayObserve('2026-12-05', 4000, ['occurredAt' => '2026-12-05T23:00:00.000Z']);
+    afinaDayObserve(null, 4000);
+
+    expect(afinaDayReview()->id)->toBe($shown);
+});

@@ -333,7 +333,8 @@ moves the day in Finance and no event of Finance is sent; the only decision is *
   deallocation does not settle the day.
 - A movement without a day opens nothing: the first day reported for it is taken as the adopted one, without an
   event, and a report without a day says nothing about it.
-- Money that still waits for its order follows the day the service shows, so it is adopted with the latest one.
+- Money that still waits for its order follows the day the service shows, so it is adopted with the latest one. Another
+  day, the first one too, makes the open review a new one: a decision made on the page shown before is refused.
 
 For package authors: aFina does this when the constant `ExternalMoneyLedger::CASH_REDATED` is defined
 (`defined(ExternalMoneyLedger::class . '::CASH_REDATED')`); a package then needs no check of the day of its own. Report
