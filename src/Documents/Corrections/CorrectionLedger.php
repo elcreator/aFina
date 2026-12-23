@@ -480,8 +480,8 @@ final class CorrectionLedger
     }
 
     /**
-     * The correcting document: the one named, which must be recorded in the same environment, by the same issuer, and
-     * link the original; else the source's own document of the expected external id (given, or stored at reservation),
+     * The correcting document: the one named, which must be recorded in the same environment, by the same issuer, link
+     * the original, and be the source's document of the expected external id when one is given or stored; else the source's own document of the expected external id (given, or stored at reservation),
      * or of the key, when it links the original. A cancellation in place has the original itself.
      */
     private function correctingDocument(DbConnection $db, object $original, Correction $c, ?string $storedExternalId = null): ?object
@@ -502,6 +502,13 @@ final class CorrectionLedger
 
         if (!$linked) {
             throw new CorrectionException('not_linked', "Document {$c->documentId} is not recorded as {$c->relation} {$c->originalId}.");
+        }
+
+        $expected = $c->documentExternalId ?? $storedExternalId;
+
+        if ($c->documentId !== null && $expected !== null && ($document->provider !== $c->source || $document->external_id !== $expected)) {
+            // Else the expected document, not counted apart while expected, would be counted on its own once recorded.
+            throw new CorrectionException('conflict', "Document {$c->documentId} is not {$c->source}:{$expected}, the correcting document expected.");
         }
 
         $differs = static fn (?string $a, ?string $b) => $a !== null && $b !== null && $a !== $b;

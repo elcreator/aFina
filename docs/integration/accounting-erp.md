@@ -726,7 +726,8 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   external id, aFina finds it without `documentId`. When the key is something else, such as your refund's id, reserve with
   `documentExternalId:` the id the issuer will give the document: from the moment your package records that document
   until `record()` attaches it, it is counted once, as the reservation, so another worker's reserve is not refused for
-  room that is really free. `record()` then finds the document by that id; another id under the same key is `conflict`. A correcting document stands for one correction of each original; a
+  room that is really free. `record()` then finds the document by that id; another id under the same key, or a
+  `documentId` of another document, is `conflict`. A correcting document stands for one correction of each original; a
   credit note of several invoices needs its lines per invoice, since its totals do not tell each share.
 - **A cancellation or replacement** (`Correction::CANCELS`, `REPLACES`) without lines takes everything left. Lines named
   for one must take exactly what is left (`remaining_not_covered`, or `exceeds_correctable` when they take more); when
