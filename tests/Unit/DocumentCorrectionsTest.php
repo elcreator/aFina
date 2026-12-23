@@ -1043,6 +1043,22 @@ it('counts a reserved credit note once while its document is recorded before the
         ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-2'))))->toBe('conflict');
 });
 
+it('does not hide an expected document that changes other amounts than its reservation', function () {
+    $reserved = $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', [new CorrectionLine('23', -1000, -230, 'S')], documentExternalId: 'ef-cn-1'));
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 8130, 1870);
+    $position = ($this->position)();
+
+    expect($position->remainingMinor)->toBeNull()
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->code, $d->correctionId, $d->documentId], $position->duties(CorrectionDuty::REVIEW)))
+        ->toBe([['expected_document_differs', $reserved->id, $note]])
+        // Room the issued document took is not free for another worker.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->reserve(new Correction($this->invoice, 'manager', 'refund-8', 'EUR', [new CorrectionLine('23', -1000, -230, 'S')]))))->toBe('remaining_unknown');
+
+    [, $issued] = $this->ledger->reissue($reserved->id, 'issuer_amount', new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [new CorrectionLine('23', -8130, -1870, 'S')], documentId: $note));
+
+    expect([$issued->documentId, ($this->position)()->remainingMinor, ($this->position)()->duties(CorrectionDuty::REVIEW)])->toBe([$note, 2300, []]);
+});
+
 it('still counts a document apart from a reservation that did not name its external id', function () {
     $lines = [new CorrectionLine('23', -8130, -1870, 'S')];
     $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines));

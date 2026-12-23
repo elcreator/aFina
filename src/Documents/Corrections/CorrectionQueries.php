@@ -97,6 +97,10 @@ final class CorrectionQueries
             $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, null, $currency, documentId: $documentId, code: 'effect_unknown');
         }
 
+        foreach ($state['differing'] as [$documentId, $correctionId]) {
+            $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, null, $currency, $correctionId, $documentId, code: 'expected_document_differs');
+        }
+
         foreach ($state['followers'] as $externalId) {
             $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, null, $currency, code: 'followed_unrecorded', externalId: $externalId);
         }
@@ -128,13 +132,13 @@ final class CorrectionQueries
      * @param list<CorrectionRecord> $records
      * @param array{0: list<CorrectionLine>, 1: ?int, 2: bool}|null $candidate lines, net and whether it cancels or replaces
      * @param Correction|null $for the correction being recorded: its own document is not counted apart from it
-     * @return array{original: ?int, total: ?int, buckets: ?array, lines: array, closed: bool, unknown: list<string>, unrecorded: list<array{0: string, 1: ?int}>, followers: list<string>, originals: array<string, array{0: int, 1: int}>}
+     * @return array{original: ?int, total: ?int, buckets: ?array, lines: array, closed: bool, unknown: list<string>, differing: list<array{0: string, 1: string}>, unrecorded: list<array{0: string, 1: ?int}>, followers: list<string>, originals: array<string, array{0: int, 1: int}>}
      */
     public function state(DbConnection $db, object $original, array $records, ?array $candidate = null, ?Correction $for = null): array
     {
         [$total, $buckets] = self::originalAmounts($original);
 
-        $state = ['original' => $total, 'total' => $total, 'buckets' => $buckets, 'lines' => [], 'closed' => false, 'unknown' => [], 'unrecorded' => [],
+        $state = ['original' => $total, 'total' => $total, 'buckets' => $buckets, 'lines' => [], 'closed' => false, 'unknown' => [], 'differing' => [], 'unrecorded' => [],
             'followers' => [], 'originals' => []];
         $counted = array_values(array_filter($records, static fn (CorrectionRecord $r) => !in_array($r->status, [CorrectionRecord::ABANDONED, CorrectionRecord::WITHDRAWN], true)));
         $effects = array_map(static fn (CorrectionRecord $r) => [$r->lines, $r->netMinor, $r->relation !== Correction::CORRECTS], $counted);
@@ -159,7 +163,13 @@ final class CorrectionQueries
             }
         }
 
-        foreach ($this->unrecordedDocuments($db, $original, $counted, $for) as [$documentId, $effect]) {
+        foreach ($this->unrecordedDocuments($db, $original, $counted, $for) as [$documentId, $effect, $differsFrom]) {
+            if ($differsFrom !== null) {
+                // The reservation is counted, but the issued document under its expected id is not what it reserved.
+                $state['differing'][] = [$documentId, $differsFrom];
+                continue;
+            }
+
             if ($effect === null) {
                 $state['unknown'][] = $documentId;
                 $state['total'] = null;
@@ -179,7 +189,7 @@ final class CorrectionQueries
         $state['followers'] = $this->unrecordedFollowers($db, $original, $counted, $for);
 
         // Applied in any order, an effect that cannot be told stays unknown: a cancellation or replacement does not settle it.
-        if ($state['unknown'] !== [] || $state['followers'] !== []) {
+        if ($state['unknown'] !== [] || $state['differing'] !== [] || $state['followers'] !== []) {
             $state['total'] = null;
             $state['buckets'] = null;
         }
@@ -312,10 +322,11 @@ final class CorrectionQueries
 
     /**
      * Issued documents that correct, cancel or replace the original and have no correction here, with what they did:
-     * [lines, net, closes], or null when that cannot be told.
+     * [lines, net, closes], or null when that cannot be told; and the correction without a document whose document it
+     * would be by its external id, when it is not what that correction stands for.
      *
      * @param list<CorrectionRecord> $records
-     * @return list<array{0: string, 1: ?array}>
+     * @return list<array{0: string, 1: ?array, 2: ?string}>
      */
     private function unrecordedDocuments(DbConnection $db, object $original, array $records, ?Correction $for = null): array
     {
@@ -326,14 +337,31 @@ final class CorrectionQueries
         $held = array_filter([...array_map(static fn (CorrectionRecord $r) => $r->documentId, $records), $for?->documentId]);
         $keys = [...array_map(static fn (CorrectionRecord $r) => $r->source . "\n" . $r->key, $records), ...($for === null ? [] : [$for->source . "\n" . $for->key]),
             ...self::expected($records, $for, true)];
+        // The document record() would attach to each correction without one (CorrectionLedger::correctingDocument()).
+        $claims = [];
+
+        foreach ($records as $r) {
+            if ($r->documentId === null) {
+                $claims[$r->source . "\n" . ($r->documentExternalId ?? $r->key)] = $r;
+            }
+        }
+
         $found = [];
 
         foreach ($rows as $row) {
-            if (isset($found[$row->uuid]) || in_array($row->uuid, $held, true) || in_array($row->provider . "\n" . $row->external_id, $keys, true)) {
+            if (isset($found[$row->uuid]) || in_array($row->uuid, $held, true)) {
                 continue;
             }
 
-            $found[$row->uuid] = [(string) $row->uuid, $this->effectOf($db, $row, $original)];
+            $claim = $claims[$row->provider . "\n" . $row->external_id] ?? null;
+            $effect = $this->effectOf($db, $row, $original);
+
+            if ($claim !== null && ($row->relation !== $claim->relation
+                    || ($row->relation === Correction::CORRECTS && !self::matches($effect, $claim->lines, $claim->netMinor)))) {
+                $found[$row->uuid] = [(string) $row->uuid, $effect, $claim->id];
+            } elseif (!in_array($row->provider . "\n" . $row->external_id, $keys, true)) {
+                $found[$row->uuid] = [(string) $row->uuid, $effect, null];
+            }
         }
 
         return array_values($found);
@@ -424,6 +452,33 @@ final class CorrectionQueries
         }
 
         return [[], -self::amountOf($totals), false];
+    }
+
+    /**
+     * Whether lines and a net amount are what a correcting document's effect says it changed; true when that cannot be told.
+     *
+     * @internal for the ledger
+     * @param list<CorrectionLine> $lines
+     */
+    public static function matches(?array $effect, array $lines, int $net): bool
+    {
+        if ($effect === null) {
+            return true;
+        }
+
+        $sum = static function (array $lines): array {
+            $sums = [];
+
+            foreach ($lines as $l) {
+                $sums[$l->treatment()] = [($sums[$l->treatment()][0] ?? 0) + $l->baseDeltaMinor, ($sums[$l->treatment()][1] ?? 0) + $l->vatDeltaMinor];
+            }
+
+            ksort($sums);
+
+            return array_filter($sums, static fn (array $s) => $s !== [0, 0]);
+        };
+
+        return $effect[0] !== [] ? $sum($effect[0]) === $sum($lines) : $effect[1] === $net;
     }
 
     /** Tax base and VAT together, else the gross, else the amount payable: one measure for originals and credit notes. */

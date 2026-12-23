@@ -158,7 +158,8 @@ any order. aFina keeps what a correction changes apart from the money that settl
   `settlement_due` (a credit not refunded, applied or kept yet), `payment_due` (a debit not paid), `correction_due` (money
   went back and no correction accounts for it), `record_due` (a correcting document without a correction, whose
   settlement cannot be tracked) and `review` (a correction whose effect is unknown, one the service shows that aFina does
-  not hold, a correction whose correcting document was cancelled later and still counts, a withdrawn correction that
+  not hold, an issued document under a correction's expected external id that is not what it reserved
+  (`expected_document_differs`), a correction whose correcting document was cancelled later and still counts, a withdrawn correction that
   holds settlements (`withdrawn_settled`: where that money belongs now is for a person to tell; no money moves), a
   payment recorded after a credit was applied to the document that leaves it paid above its open amount
   (`applied_then_paid`, by that much; nothing is reversed), or remaining amounts below zero).

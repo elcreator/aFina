@@ -429,23 +429,7 @@ final class CorrectionLedger
         $effect = $document === null || $c->relation !== Correction::CORRECTS ? null
             : $this->queries->effectOf($this->db(), (object) ((array) $document + ['relation' => $c->relation]), $original);
 
-        if ($effect === null) {
-            return;
-        }
-
-        $sum = static function (array $lines): array {
-            $sums = [];
-
-            foreach ($lines as $l) {
-                $sums[$l->treatment()] = [($sums[$l->treatment()][0] ?? 0) + $l->baseDeltaMinor, ($sums[$l->treatment()][1] ?? 0) + $l->vatDeltaMinor];
-            }
-
-            ksort($sums);
-
-            return array_filter($sums, static fn (array $s) => $s !== [0, 0]);
-        };
-
-        if ($effect[0] !== [] ? $sum($effect[0]) !== $sum($lines) : $effect[1] !== $net) {
+        if (!CorrectionQueries::matches($effect, $lines, $net)) {
             throw new CorrectionException('document_mismatch', "Document {$document->uuid} changes other amounts than correction {$c->source}:{$c->key}.");
         }
     }

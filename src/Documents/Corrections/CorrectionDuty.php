@@ -19,7 +19,8 @@ final readonly class CorrectionDuty
     /** A correcting document is recorded without a correction here: what it changed is counted from its totals, its settlement is not tracked. */
     public const RECORD = 'record_due';
     /**
-     * A person looks: a correcting document whose effect aFina cannot tell (`effect_unknown`), one the service shows and
+     * A person looks: a correcting document whose effect aFina cannot tell (`effect_unknown`), an issued document under a
+     * correction's expected external id that is not what the correction stands for (`expected_document_differs`), one the service shows and
      * aFina has not recorded (`followed_unrecorded`), a correcting document cancelled later (`correcting_document_cancelled`),
      * a withdrawn correction that holds settlements (`withdrawn_settled`), a payment recorded after a credit was applied to
      * the document itself that leaves it paid above its open amount (`applied_then_paid`), or remaining amounts below zero (`over_corrected`).
