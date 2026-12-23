@@ -18,7 +18,8 @@
 
 - Added: four [correction ledger](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled) calls, all
   optional. `Correction` takes `documentExternalId`, the id the correcting document will have: while the correction has
-  no document, a document of its source under that id is not counted apart from it, so a reserve between
+  no document, a document of its source under that id is not counted apart from it (one of another relation or other
+  amounts leaves what is left unknown, `review` duty `expected_document_differs`), so a reserve between
   `DocumentRegistry::record()` and `CorrectionLedger::record()` is no longer refused for room that is free, and
   `record()` finds the document by it (`CorrectionRecord::$documentExternalId`) and refuses a `documentId` of another
   document, a late expected id that contradicts the attached document, and an in-place cancellation (`conflict`). A `CANCELS` correction whose
