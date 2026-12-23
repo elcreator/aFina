@@ -632,6 +632,9 @@ only the order's method; "record external refund" (its PHP API) names the paymen
   really went back, the accountant records it in the accounting service; *Dealt with outside aFina* closes the review
   and records nothing. When the shop takes the refund back, the review closes by itself, through sCommerce's event or
   the next scan.
+- A return waits for another payment of its method only while the scan will count that payment by itself. It does not
+  wait for one in another currency, nor for a paid status waiting for a person's decision or decided not to be money:
+  it opens the review at once, and stays there if that paid status is counted later.
 
 Known limit: a payment row a manager sets to Refunded as a whole, instead of recording a return, is not taken back in
 Finance.

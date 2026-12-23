@@ -2673,6 +2673,43 @@ it('takes a return from the oldest payment in the shop, also when Finance counte
     expect(array_column(afinaShopRefunds(), 'parent_provider_ref'))->toBe(['ledger:' . $first]);
 });
 
+it('opens a review for a return the counted payment cannot hold when the other payment of the method will never be counted for it', function (string $other) {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    [$order, $first] = afinaShopCashReceipt();
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);
+    $flag = ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'metadata' => ['admin_override' => ['manager_user_id' => 5, 'from' => 'pending', 'to' => 'captured']]];
+    $second = afinaShopRow($order, $other === 'other currency' ? ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'ref' => 'usd'] : $flag,
+        report: !in_array($other, ['paid status the scan has not met', 'other currency'], true));
+
+    if ($other === 'declined paid status') {
+        afinaPaidFlags()->resolveWith(afinaPaidFlags()->open(1)[0]->id, ManualMoney::NO_MONEY, 'manager:5', '');
+    }
+
+    if ($other === 'other currency') {
+        DB::table('s_order_payments')->where('id', $second)->update(['currency' => 'USD']);
+        afinaShopScan();
+        expect(afinaShopCaptures())->toHaveCount(2);
+    }
+
+    $return = afinaShopRefund($order, $first, 120.00, "return/{$order->id}/a");
+    $open = collect(afinaPaidFlags()->open(1))->firstWhere('code', ManualMoney::CODE_REFUND_ABOVE);
+
+    expect(afinaShopRefunds())->toBe([])
+        ->and($open?->details)->toMatchArray(['ledger_row' => (string) $return, 'amount' => '120.00 EUR', 'still_holds' => '100.00 EUR'])
+        ->and(afinaShopCash($order))->toBe(10000);
+
+    // Received later: the return stays with the person who opened its review, never recorded besides.
+    if ($other === 'held paid status') {
+        $flag = collect(afinaPaidFlags()->open(1))->firstWhere('code', '!==', ManualMoney::CODE_REFUND_ABOVE);
+        afinaPaidFlags()->resolveWithInputs($flag->id, ManualMoney::RECEIVED, 'manager:5', '', ['method' => 'cash', 'paid_on' => afinaDaysAgo(1)]);
+        afinaShopScan();
+
+        expect(afinaShopCaptures())->toHaveCount(2)
+            ->and(afinaShopRefunds())->toBe([])
+            ->and(array_column(afinaPaidFlags()->open(1), 'code'))->toBe([ManualMoney::CODE_REFUND_ABOVE]);
+    }
+})->with(['held paid status', 'paid status the scan has not met', 'declined paid status', 'other currency']);
+
 it('chooses the payment of a return against what its payments hold once a concurrent refund is recorded', function () {
     [$order, $first] = afinaShopCashReceipt();
     DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);
