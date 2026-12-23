@@ -2772,8 +2772,8 @@ it('records a return once when another process records it before this one holds 
         ->toBe([['ledger:' . $return, 'ledger:' . $first, (int) round($amount * 100)]])
         ->and(afinaPaidFlags()->open(1))->toBe([])
         ->and(array_column($this->log->records, 'message'))->toBe([])
-        // A balance moved under the lock: read by key with a lock, past a snapshot of MySQL.
-        ->and(count(preg_grep('/^select \* from "afina_refunds" where "idempotency_key" = \? limit 1$/', $sql)) > 0)->toBe($when === 'lock');
+        // A balance moved under the lock: read by key with a lock, past a snapshot of MySQL (SQLite drops the "for update").
+        ->and(count(preg_grep('/^select \* from [`"]?afina_refunds[`"]? where [`"]?idempotency_key[`"]? = \? limit 1( for update)?$/', $sql)) > 0)->toBe($when === 'lock');
 })->with([
     'before it reads the payments' => 'read',
     'while it waits for the lock' => 'lock',
