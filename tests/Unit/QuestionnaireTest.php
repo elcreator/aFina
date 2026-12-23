@@ -1091,9 +1091,23 @@ it('shares a checkbox draft that an earlier version stored with its choices keye
     DB::table(Questionnaires::TABLE)->where('public_id', $id)->update(['items' => json_encode($items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
         'items_hash' => hash('sha256', json_encode([[$items[0]['hash']], null, null], JSON_THROW_ON_ERROR))]);
 
-    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash']]);
+    $stored = DB::table(Questionnaires::TABLE)->where('public_id', $id)->value('items');
+    $seen = ($this->owner)()->preview(['id' => $id]);
 
-    expect(($this->accountant)()->open(['id' => $id])['questions'][0]['choices'])->toBe([1 => 'Checked: It is checked', 0 => 'Not checked: It is not checked']);
+    // The preview shows what sharing stores, and stores nothing itself.
+    expect($seen['questions'][0]['choices'])->toBe([1 => 'Checked: It is checked', 0 => 'Not checked: It is not checked'])
+        ->and(($this->owner)()->show(['id' => $id])['questions'])->toBe($seen['questions'])
+        ->and(DB::table(Questionnaires::TABLE)->where('public_id', $id)->value('items'))->toBe($stored);
+
+    ($this->owner)()->share(['id' => $id, 'hash' => $seen['hash']]);
+
+    expect(($this->accountant)()->open(['id' => $id])['questions'])->toBe($seen['questions']);
+
+    // A request shared by an earlier version still reads as its accountant got it.
+    $shared = DB::table(Questionnaires::TABLE)->where('public_id', $id)->value('items');
+    DB::table(Questionnaires::TABLE)->where('public_id', $id)->update(['items' => $stored]);
+    expect(($this->owner)()->preview(['id' => $id])['questions'][0]['choices'])->toBe(['Checked' => 'It is checked', 'Not checked' => 'It is not checked']);
+    DB::table(Questionnaires::TABLE)->where('public_id', $id)->update(['items' => $shared]);
 
     $answer = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => $subject, 'explanation' => 'Check it.', 'value' => '1'])['answer'];
     $token = ($this->owner)()->previewAnswer(['answer' => $answer])['preview']['token'];
