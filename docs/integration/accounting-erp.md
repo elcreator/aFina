@@ -760,7 +760,10 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   withdraws and reserves the replacement in one transaction, so another worker cannot take the room in between; when
   the replacement is refused, the correction stays issued. Settlements of a withdrawn correction stay in its history,
   and a `withdrawn_settled` review duty asks a person where that money belongs; an aFina refund it named no longer
-  counts as held by it, so the replacement can be settled by the same refund. Do not send a credit note without a
+  counts as held by it, so the replacement can be settled by the same refund. When several corrections name one
+  refund, aFina cannot tell a replaced part from separate parts: a refund they may fully hold is a `review` duty
+  `refund_overlap_unknown` with no amount, and a refund with some part open either way is a `correction_due` with no
+  amount. Do not send a credit note without a
   reservation because an earlier one was voided: withdraw it.
 - **Never a refund.** Recording or settling a correction starts no refund and asks for none. Settle a credit with
   `REFUND` (an aFina refund of a payment linked to the document or made for its order), `EXTERNAL_REFUND` (with

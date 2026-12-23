@@ -1381,12 +1381,26 @@ function afinaPartlyHeldTwice(object $test): string
     return $refund;
 }
 
-it('counts the same part of a refund once when a withdrawn correction and its replacement both settled it', function () {
+it('asks a person when a withdrawn correction and a standing one name a refund that they may fully hold', function () {
     $refund = afinaPartlyHeldTwice($this);
 
-    // 500 of the 1000 is held by the standing correction: the other 500 is still to correct.
+    // The two 500 are one part (a replacement) or two parts: whether 500 of the 1000 is open cannot be told.
     expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code, $d->refundId], ($this->position)()->duties))
-        ->toBe([[CorrectionDuty::REVIEW, 500, 'withdrawn_settled', null], [CorrectionDuty::CORRECT, 500, null, $refund]]);
+        ->toBe([[CorrectionDuty::REVIEW, 500, 'withdrawn_settled', null], [CorrectionDuty::REVIEW, null, 'refund_overlap_unknown', $refund]]);
+});
+
+it('reports a correction due with no amount when corrections name a refund and some of it is open either way', function () {
+    $refund = afinaCorrectionRefund($this->payment, 1000);
+
+    foreach (['ef-cn-1', 'ef-cn-2'] as $key) {
+        $credit = afinaVoidedCredit($this, $key, 244, 56);
+        $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 300, 'EUR'));
+        $this->ledger->withdraw($credit->id, 'issuer_voided');
+    }
+
+    // 300 once or 600 twice: at least 400 of the 1000 is open.
+    expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code, $d->refundId], array_values(array_filter(($this->position)()->duties, static fn (CorrectionDuty $d) => $d->refundId !== null))))
+        ->toBe([[CorrectionDuty::CORRECT, null, null, $refund]]);
 });
 
 it('does not tell the open amount when a partly settled refund is named twice and an external refund may be the rest', function () {
@@ -1412,12 +1426,28 @@ function afinaPartlyHeldByTwoWithdrawn(object $test): string
     return $refund;
 }
 
-it('does not add the same part of a refund named by several withdrawn corrections', function () {
+it('does not take separate withdrawn settlements of a refund for one part', function () {
     $refund = afinaPartlyHeldByTwoWithdrawn($this);
 
-    // Each withdrawn correction named the same 500: the other 500 of the refund is still to correct.
-    expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->refundId], array_values(array_filter(($this->position)()->duties, static fn (CorrectionDuty $d) => $d->kind === CorrectionDuty::CORRECT))))
-        ->toBe([[CorrectionDuty::CORRECT, 500, $refund]]);
+    // Two 500 may be two parts of the 1000: no correction due for a part that may not be open.
+    expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code, $d->refundId], array_values(array_filter(($this->position)()->duties, static fn (CorrectionDuty $d) => $d->refundId !== null))))
+        ->toBe([[CorrectionDuty::REVIEW, null, 'refund_overlap_unknown', $refund]]);
+});
+
+it('looks up the settlements of a large history of refunds', function () {
+    $refund = afinaCorrectionRefund($this->payment, 1000);
+
+    for ($i = 0; $i < 1200; $i++) {
+        afinaCorrectionRefund($this->payment, 1);
+    }
+
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 407, 93);
+    $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+
+    // One OR per refund would exceed the expression depth of SQLite (1000).
+    $due = array_filter(($this->position)()->duties, static fn (CorrectionDuty $d) => $d->refundId === $refund);
+
+    expect($due)->toHaveCount(1)->and(array_values($due)[0]->amountMinor)->toBe(500);
 });
 
 it('does not tell the open amount when several withdrawn corrections name a refund and an external refund may be the rest', function () {

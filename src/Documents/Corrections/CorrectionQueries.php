@@ -144,7 +144,8 @@ final class CorrectionQueries
         }
 
         foreach ($this->unallocatedRefunds($db, $original) as $refund) {
-            $duties[] = new CorrectionDuty(CorrectionDuty::CORRECT, $refund['open'], $refund['currency'], refundId: $refund['uuid']);
+            $duties[] = new CorrectionDuty($refund['overlap'] ? CorrectionDuty::REVIEW : CorrectionDuty::CORRECT, $refund['open'], $refund['currency'], refundId: $refund['uuid'],
+                code: $refund['overlap'] ? 'refund_overlap_unknown' : null);
         }
 
         return new CorrectionPosition((string) $original->uuid, $currency, $state['original'], $state['total'], $state['buckets'], $state['lines'], $state['closed'],
@@ -330,13 +331,24 @@ final class CorrectionQueries
 
     /**
      * What a refund is held for at least: the standing allocations, or the largest one a single withdrawn correction
-     * held when that is more. Successive replacements may each name the same part, so withdrawn ones are not summed.
+     * held when that is more. Successive replacements may each name the same part, so withdrawn ones are not summed here.
      *
      * @param array{standing?: int, withdrawn?: array<int|string, int>} $parts
      */
     private static function heldOnce(array $parts): int
     {
         return max([$parts['standing'] ?? 0, ...array_values($parts['withdrawn'] ?? [])]);
+    }
+
+    /**
+     * What a refund is held for at most: every allocation as a separate part. It differs from heldOnce() when more than
+     * one correction named the refund, and then aFina cannot tell a replacement of the same part from another part.
+     *
+     * @param array{standing?: int, withdrawn?: array<int|string, int>} $parts
+     */
+    private static function heldAtMost(array $parts): int
+    {
+        return ($parts['standing'] ?? 0) + array_sum($parts['withdrawn'] ?? []);
     }
 
     private static function appliedMinor(CorrectionRecord $r): int
@@ -578,7 +590,10 @@ final class CorrectionQueries
     /**
      * Confirmed refunds of the original's payments (linked to it, or of its orders) that no correction accounts for.
      *
-     * @return list<array{uuid: string, open: int, currency: string}>
+     * Several corrections naming a refund may name one part or separate parts: the amount open is then not known (null).
+     * `overlap` tells that the refund may be fully held (a review), otherwise some of it is open for sure (a correction).
+     *
+     * @return list<array{uuid: string, open: ?int, currency: string, overlap: bool}>
      */
     private function unallocatedRefunds(DbConnection $db, object $original): array
     {
@@ -597,10 +612,13 @@ final class CorrectionQueries
         $open = [];
 
         foreach ($refunds as $r) {
-            $left = (int) $r->amount_minor - self::heldOnce($parts[$r->uuid] ?? []);
+            $held = $parts[$r->uuid] ?? [];
+            $left = (int) $r->amount_minor - self::heldOnce($held);
+            $overlap = self::heldAtMost($held) !== self::heldOnce($held);
 
             if ($left > 0) {
-                $open[] = ['uuid' => (string) $r->uuid, 'open' => $left, 'currency' => (string) $r->currency];
+                $open[] = ['uuid' => (string) $r->uuid, 'open' => $overlap ? null : $left, 'currency' => (string) $r->currency,
+                    'overlap' => $overlap && (int) $r->amount_minor <= self::heldAtMost($held)];
             }
         }
 
@@ -615,14 +633,20 @@ final class CorrectionQueries
      */
     private function refundSettlements(DbConnection $db, array $uuids): array
     {
-        $rows = $db->table('afina_document_correction_settlements as s')->join('afina_document_corrections as c', 'c.id', '=', 's.correction_id')
-            ->where('s.kind', Settlement::REFUND)->where(static function ($q) use ($uuids) {
-                $q->whereIn('s.ref', $uuids);
+        $rows = [];
 
-                foreach ($uuids as $uuid) {
-                    $q->orWhere('s.ref', 'like', $uuid . '#%');
-                }
-            })->get(['s.ref', 's.amount_minor', 's.correction_id', 'c.status'])->all();
+        // Chunked: one OR per refund would exceed the SQL expression depth limit of a large history.
+        foreach (array_chunk($uuids, 100) as $chunk) {
+            $rows = array_merge($rows, $db->table('afina_document_correction_settlements as s')->join('afina_document_corrections as c', 'c.id', '=', 's.correction_id')
+                ->where('s.kind', Settlement::REFUND)->where(static function ($q) use ($chunk) {
+                    $q->whereIn('s.ref', $chunk);
+
+                    foreach ($chunk as $uuid) {
+                        $q->orWhere('s.ref', 'like', $uuid . '#%');
+                    }
+                })->get(['s.ref', 's.amount_minor', 's.correction_id', 'c.status'])->all());
+        }
+
         $out = [];
 
         foreach ($rows as $r) {

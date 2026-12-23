@@ -12,7 +12,9 @@
   They stay in the withdrawn correction's history and its `withdrawn_settled` duty. What the invoice still has open
   counts a refund named by both once, and so does the refund's unallocated amount (the larger of what the withdrawn and
   the standing corrections settled counts, not their sum; of several withdrawn corrections the largest one counts, not
-  their sum), so the part they name is not taken as two parts refunded.
+  their sum), so the part they name is not taken as two parts refunded. When several corrections name a refund, aFina
+  cannot tell one replaced part from separate parts: if they may hold all of it the duty is a `review`
+  `refund_overlap_unknown` with no amount, and if some of it is open either way, a `correction_due` with no amount.
 - Added: `CorrectionQueries::forDocument($documentId, $originalId = null)` finds the correction a correcting document
   stands for, or null; `document_ambiguous` for a credit note of several invoices when no invoice is named.
 
