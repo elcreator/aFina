@@ -35,8 +35,8 @@ final class CorrectionQueries
     }
 
     /**
-     * Whether the ledger's tables exist and hold every column this version writes, so a package can tell an aFina whose
-     * migrations have not run yet. Never throws: a database it cannot ask is not installed either.
+     * Whether the ledger's tables exist, so a package can tell an aFina whose migrations have not run yet. Never throws:
+     * a database it cannot ask is not installed either.
      */
     public function installed(): bool
     {
@@ -44,8 +44,7 @@ final class CorrectionQueries
             $schema = $this->db()->getSchemaBuilder();
 
             return $schema->hasTable('afina_document_corrections') && $schema->hasTable('afina_document_correction_lines')
-                && $schema->hasTable('afina_document_correction_settlements')
-                && $schema->hasColumns('afina_document_corrections', ['withdrawn_reason', 'withdrawn_by', 'document_external_id']);
+                && $schema->hasTable('afina_document_correction_settlements');
         } catch (\Throwable) {
             return false;
         }

@@ -11,7 +11,7 @@
   only once the original is cancelled (`original_not_cancelled`, `original_not_issued`, `in_place_not_reserved`), once,
   never withdrawn (`cancelled_in_place`); a refund settles it. `CorrectionLedger::reissue()` abandons a reservation and
   records the issued correction under another key in one transaction. `CorrectionQueries::installed()` tells whether
-  the ledger's tables and columns exist, without throwing.
+  the ledger's tables exist, without throwing.
   Upgrade: run the migrations (new nullable column `afina_document_corrections.document_external_id`). Corrections
   without the new arguments are stored and counted as before; until the column exists, only a reserve that names
   `documentExternalId` fails.

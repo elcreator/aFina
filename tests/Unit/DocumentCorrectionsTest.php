@@ -1176,9 +1176,13 @@ it('tells whether the ledger is installed, and never throws', function () {
         ->and((new CorrectionQueries('no_such_connection'))->installed())->toBeFalse();
 
     $schema = DB::connection()->getSchemaBuilder();
+    // A column of a later migration not run yet: only a call that writes it fails.
     $schema->dropColumns('afina_document_corrections', ['document_external_id']);
+    $reserved = $this->ledger->reserve(($this->credit)('ef-cn-1', 1000, 230));
 
-    expect($queries->installed())->toBeFalse();
+    expect($queries->installed())->toBeTrue()
+        ->and($queries->find($reserved->id)->documentExternalId)->toBeNull()
+        ->and(fn () => $this->ledger->reserve(($this->credit)('ef-cn-2', 1000, 230, documentExternalId: 'x')))->toThrow(Illuminate\Database\QueryException::class);
 
     foreach (['afina_document_correction_settlements', 'afina_document_correction_lines', 'afina_document_corrections'] as $table) {
         $schema->drop($table);

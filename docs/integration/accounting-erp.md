@@ -717,8 +717,7 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
 [$withdrawn, $reservedNext] = $ledger->withdrawAndReserve($reserved->id, 'issuer_voided', $next, actor: 'example');
 ```
 
-- **Installed.** `(new CorrectionQueries())->installed()` tells whether the ledger's tables and the columns of this
-  version exist, so a package can skip the ledger on an aFina whose migrations have not run yet. It never throws, and
+- **Installed.** `(new CorrectionQueries())->installed()` tells whether the ledger's tables exist, so a package can skip the ledger on an aFina whose migrations have not run yet. It never throws, and
   names no table for you: packages do not read kernel tables.
 - **Transactions.** Each call locks the original first and is one transaction. Call it outside a transaction of your own
   that has read already, or the database may show it rows older than the lock.
