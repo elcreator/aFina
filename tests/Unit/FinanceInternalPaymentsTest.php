@@ -9,6 +9,7 @@ use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Finance\Internal\CaptureTreatment;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Internal\InternalRefundExceedsCapture;
 use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
@@ -298,9 +299,11 @@ it('refunds a capture in parts up to what it holds, and refuses more', function 
     afinaInternalRecord();
     afinaInternalReturn(['money' => new Money(2000, 'EUR')]);
 
-    expect(fn () => afinaInternalReturn(['reference' => 'reload-2', 'money' => new Money(501, 'EUR')]))->toThrow(FinanceException::class, 'still holds')
+    // A subclass, so a caller tells the amount from the setup.
+    expect(fn () => afinaInternalReturn(['reference' => 'reload-2', 'money' => new Money(501, 'EUR')]))->toThrow(InternalRefundExceedsCapture::class, 'still holds')
         ->and(afinaInternalReturn(['reference' => 'reload-2', 'money' => new Money(500, 'EUR')])->status)->toBe(InternalPayments::APPLIED)
-        ->and(fn () => afinaInternalReturn(['reference' => 'reload-3', 'money' => new Money(1, 'EUR')]))->toThrow(FinanceException::class, 'still holds')
+        ->and(fn () => afinaInternalReturn(['reference' => 'reload-3', 'money' => new Money(1, 'EUR')]))->toThrow(InternalRefundExceedsCapture::class, 'still holds')
+        ->and(fn () => afinaInternalReturn(['reference' => 'reload-4', 'captureReference' => 'gc-other']))->not->toThrow(InternalRefundExceedsCapture::class)
         ->and((int) DB::table('afina_payments')->value('refunded_minor'))->toBe(2500)
         ->and(DB::table('afina_transactions')->where('type', 'refund')->count())->toBe(2);
 });

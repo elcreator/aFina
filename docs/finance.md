@@ -510,10 +510,11 @@ DB::transaction(function () use ($reload, $redemption) {
 - The event has the shape of a gateway refund: `provider` is the source id, `provider_ref` the refund reference,
   `parent_fact_id` and `parent_provider_ref` name the capture, `refund_id` is the `afina_refunds` row, and the envelope
   has no `connection_id`. The sCommerce ledger consumer writes a `refund` row against the capture row, as for a gateway
-  refund.
+  refund, except for the source `scommerce`, whose refund is a row of the shop already.
 - One refund per source and reference. A repeat with the same arguments returns the first refund (`duplicate`); a
   repeat with another capture, amount or currency throws. A refund in parts is allowed; more than the capture still
-  holds, counting refunds that are still on their way, is refused.
+  holds, counting refunds that are still on their way, is refused with `InternalRefundExceedsCapture`, a
+  `FinanceException`, so the caller can tell the amount from a setup problem.
 - The [external money ledger](external-money.md#later-changes) uses it to take a payment the accounting service
   reversed out of Finance.
 

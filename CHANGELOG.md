@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Added: [refunds of shop payments](docs/scommerce-adapter.md#refunds-of-shop-payments). A refund a person records in
+  the shop against a payment aFina counted from the shop (cash, transfer, *How was it paid?*), by "Record return" or
+  sCommerce's external refund API, becomes one internal refund `ledger:<row id>` of its `scommerce` capture (a return:
+  the oldest payment of its method that holds all of it), so the order's money position and the connectors see the lower
+  cash at once, also for a part. The scan reads refund rows in the same pass and checkpoint as captures; rows before
+  the baseline and refunds of rows aFina wrote are left alone. A refund above what the capture still holds is not
+  recorded: it opens a `SHOP_REFUND_ABOVE_CAPTURE` review (*Dealt with outside aFina* records nothing) and the scan
+  goes on. The ledger consumer skips `PaymentRefunded` of the source `scommerce`. `InternalPayments::refund()` throws
+  `InternalRefundExceedsCapture`, a `FinanceException`, for more than the capture holds; `InternalPayments::refundKey()`
+  names a refund's idempotency key. The review list
+  `shop_manual_money` is now called *Money recorded by hand in the shop*. Counting a paid status as received records
+  the refunds the shop recorded of it in the same transaction: a failure refuses the decision and keeps it open.
+  The scan reads ledger rows of every status, so a review closes by itself when the shop took its row back even if
+  sCommerce's event was missed.
+  A return chooses its payment under the order's lock against balances read under it, so a concurrent refund does
+  not open a review when another payment of the method holds all of it. It checks under that lock that the return
+  itself was not recorded meanwhile by an event or a scan, so it never takes it from another payment or opens a review.
+  The oldest payment is the oldest row of the shop's ledger, also when Finance counted a later one first.
+  A return waits for another payment of its method only when the scan will count that one by itself; for one in
+  another currency, held for a person's decision or decided not to be money it opens the review at once.
 - Added: [money reported by a person](docs/external-money.md#reported-by-a-person). A manager with `afina_capture`
   reports a payment, credit or write-off seen in an accounting service no package reads, with evidence, for one order:
   Payments tab or the MCP tool `afina.external_money.report` (destructive, money, `confirm=true`, reason optional). It

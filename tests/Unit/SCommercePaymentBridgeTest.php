@@ -2503,3 +2503,362 @@ it('lets only a manager with the capture permission say a paid status was receiv
         ->and(DB::table(ManualMoney::TABLE)->value('decided_by'))->toContain((string) AFINA_MCP_MANAGER)
         ->and(DB::table(ManualMoney::TABLE)->value('reason'))->toBe('till count');
 });
+
+/**
+ * Money a manager gave back and recorded in the shop for the method of ledger row $paidRow: sCommerce's "Record return"
+ * (a refund row naming no payment), or with $parented its "record external refund" against that very row.
+ */
+function afinaShopRefund(FakeOrder $order, int $paidRow, float $amount, string $ref, bool $report = true, bool $parented = false): int
+{
+    $paid = DB::table('s_order_payments')->where('id', $paidRow)->first();
+    $id = (int) (new PaymentFlow())->record($order, new LedgerEntry('refund', 'refunded', $amount, 'EUR', (string) $paid->provider, $ref,
+        $parented ? (string) $paid->provider_ref : null, $parented ? ['reason' => 'returned goods', 'external_refund' => true] : ['note' => 'returned goods']))->payment->id;
+    $now = Carbon::now()->format('Y-m-d H:i:s');
+    DB::table('s_order_payments')->where('id', $id)->update(['created_at' => $now, 'updated_at' => $now]);
+
+    if ($report) {
+        Container::getInstance()->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $id, 'orderId' => $order->getKey()]]);
+    }
+
+    return $id;
+}
+
+/** @return list<array<string, mixed>> */
+function afinaShopRefunds(): array
+{
+    return DB::table('afina_events')->where('event_type', 'PaymentRefunded')->orderBy('stream_seq')->pluck('payload')
+        ->map(static fn ($p) => json_decode($p, true))->filter(static fn ($p) => $p['provider'] === ShopPayments::SOURCE)->values()->all();
+}
+
+function afinaShopCash(FakeOrder $order): int
+{
+    return Container::getInstance()->make(Elcreator\aFina\Finance\External\ExternalMoneyLedger::class)
+        ->position(new OrderIdentity('live', 'scommerce', (string) $order->id), 'EUR', 10000)->cashMinor;
+}
+
+/** A cash receipt of 100.00 recorded in the shop and counted in Finance: [order, ledger row]. */
+function afinaShopCashReceipt(bool $report = true): array
+{
+    afinaShopScan();
+    afinaAdvance(60);
+    $order = afinaBridgeOrder(cost: '100.00', extra: ['payment_info' => ['method' => 'cash']]);
+    $row = afinaShopRow($order, ['kind' => 'final', 'amount' => 100.00, 'provider' => 'cash', 'ref' => "receive/{$order->id}/abc"], $report);
+
+    return [$order, $row];
+}
+
+it('counts a partial and then the full refund of a cash receipt recorded in the shop, once, with no second ledger row', function () {
+    [$order, $row] = afinaShopCashReceipt();
+    $partial = afinaShopRefund($order, $row, 30.00, "return/{$order->id}/a", report: false);
+
+    expect(afinaShopScan())->toBe(1);
+    $refunds = afinaShopRefunds();
+    expect($refunds)->toHaveCount(1)
+        ->and($refunds[0])->toMatchArray(['provider_ref' => 'ledger:' . $partial, 'parent_provider_ref' => 'ledger:' . $row, 'amount_minor' => 3000,
+            'currency' => 'EUR', 'method_code' => 'cash', 'reason' => '', 'environment' => 'live'])
+        ->and((int) DB::table('afina_payments')->where('provider', ShopPayments::SOURCE)->value('refunded_minor'))->toBe(3000)
+        ->and(afinaShopCash($order))->toBe(7000);
+
+    // The ledger consumer takes it, and writes nothing: the shop's row is the refund.
+    afinaBridgeWorker()->run(100);
+    expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '100.00', 'cash', "receive/{$order->id}/abc"], ['refund', 'refunded', '30.00', 'cash', "return/{$order->id}/a"]])
+        ->and(DB::table('afina_deliveries')->where('consumer_id', LedgerSubscriber::ID)->pluck('status')->unique()->all())->toBe(['succeeded']);
+
+    // The rest, against the row through the API, reported by sCommerce's event; scans and events again change nothing.
+    afinaShopRefund($order, $row, 70.00, 'ret-2', parented: true);
+    $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $partial]]);
+    afinaShopScan();
+    afinaAdvance(400);
+    afinaShopScan();
+
+    expect(array_column(afinaShopRefunds(), 'amount_minor'))->toBe([3000, 7000])
+        ->and(array_column(afinaShopRefunds(), 'reason'))->toBe(['', 'returned goods'])
+        ->and(DB::table('afina_refunds')->count())->toBe(2)
+        ->and(afinaShopCash($order))->toBe(0)
+        ->and($this->log->records)->toBe([]);
+});
+
+it('skips a PaymentRefunded of the shop in the ledger consumer, which would refund the order twice', function () {
+    $order = afinaBridgeOrder();
+    $event = new IntegrationEvent(IntegrationEvent::newId(), 'PaymentRefunded', 1, 'afina', 'payment', (string) \Illuminate\Support\Str::uuid(), null,
+        '2026-12-06T09:59:00.000Z', '2026-12-06T10:00:00.000Z', AFINA_FINANCE_CORRELATION, null, [
+            'provider' => ShopPayments::SOURCE, 'provider_ref' => 'ledger:9', 'parent_provider_ref' => 'ledger:8', 'amount_minor' => 1000, 'currency' => 'EUR',
+            'environment' => 'live', 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => (string) $order->getKey(), 'amount_minor' => 1000]],
+        ]);
+    $outcome = $this->app->make(LedgerSubscriber::class)->handle($event);
+
+    expect($outcome->kind)->toBe('succeeded')
+        ->and($outcome->receipt)->toBe(['skipped' => 'shop_refund'])
+        ->and(afinaBridgeLedger($order->id))->toBe([]);
+});
+
+it('records a refund the scan meets before its capture after the capture', function (bool $parented) {
+    [$order, $row] = afinaShopCashReceipt(report: false);
+    $refund = afinaShopRefund($order, $row, 30.00, 'ret-1', report: false, parented: $parented);
+    // The capture row was touched after its refund, so the scan reads the refund first.
+    afinaAdvance(5);
+    DB::table('s_order_payments')->where('id', $row)->update(['updated_at' => Carbon::now()->format('Y-m-d H:i:s')]);
+
+    afinaShopScan();
+
+    expect(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $row])
+        ->and(array_column(afinaShopRefunds(), 'provider_ref'))->toBe(['ledger:' . $refund]);
+})->with(['a return' => false, 'a refund of the row' => true]);
+
+it('leaves alone a refund recorded before the baseline, also of a capture it counted', function () {
+    [$order, $row] = afinaShopCashReceipt();
+    $off = afinaShopImport(enabled: false);
+    $refund = afinaShopRefund($order, $row, 30.00, 'ret-1', report: false);
+    // Switched off meanwhile: what the shop has now stays out.
+    $off->scan();
+    afinaAdvance(60);
+    $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $refund]]);
+    afinaShopScan();
+
+    expect(afinaShopCaptures())->toHaveCount(1)
+        ->and(afinaShopRefunds())->toBe([])
+        ->and(afinaShopCash($order))->toBe(10000);
+});
+
+it('leaves a refund of a payment aFina did not count to the shop', function () {
+    afinaShopScan();
+    afinaAdvance(60);
+    $order = afinaBridgeOrder(cost: '100.00');
+    $row = afinaShopRow($order, ['kind' => 'final', 'amount' => 100.00, 'provider' => 'stripe-live', 'ref' => 'pi_1', 'metadata' => ['afina_payment_id' => 'x']]);
+    afinaShopRefund($order, $row, 30.00, 're_1', parented: true);
+    afinaShopScan();
+
+    expect(afinaShopRefunds())->toBe([]);
+});
+
+it('opens a review for a refund above what the capture still holds, changes nothing in Finance and goes on', function (bool $parented) {
+    [$order, $row] = afinaShopCashReceipt();
+    afinaShopRefund($order, $row, 30.00, 'ret-1');
+    $above = afinaShopRefund($order, $row, 90.00, 'ret-2', report: false, parented: $parented);
+    $next = afinaShopRow(afinaBridgeOrder(), report: false);
+
+    afinaShopScan();
+    afinaShopScan();
+    $open = afinaPaidFlags()->open(1);
+
+    expect(array_column(afinaShopRefunds(), 'amount_minor'))->toBe([3000])
+        ->and(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $row, 'ledger:' . $next])
+        ->and(afinaShopCash($order))->toBe(7000)
+        ->and($open)->toHaveCount(1)
+        ->and($open[0]->code)->toBe(ManualMoney::CODE_REFUND_ABOVE)
+        ->and($open[0]->details)->toMatchArray(['ledger_row' => (string) $above, 'amount' => '90.00 EUR', 'captured' => '100.00 EUR', 'refunded' => '30.00 EUR', 'still_holds' => '70.00 EUR'])
+        ->and(array_column($open[0]->actions, 'key'))->toBe([ManualMoney::HANDLED])
+        ->and(array_column($this->log->records, 'message'))->toBe(['aFina did not record a sCommerce refund above what its payment still holds.']);
+
+    // A person deals with it outside Finance: nothing is recorded, now or by a later scan.
+    afinaPaidFlags()->resolveWith($open[0]->id, ManualMoney::HANDLED, 'manager:5', 'booked by the accountant');
+    afinaAdvance(400);
+    $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $above]]);
+    afinaShopScan();
+
+    expect(afinaPaidFlags()->open(1))->toBe([])
+        ->and(DB::table(ManualMoney::TABLE)->where('ledger_row_id', $above)->value('state'))->toBe(ManualMoney::DECLINED)
+        ->and(afinaShopRefunds())->toHaveCount(1)
+        ->and(afinaShopCash($order))->toBe(7000)
+        ->and(fn () => afinaPaidFlags()->resolveWith($open[0]->id, ManualMoney::NO_MONEY, 'manager:5', ''))->toThrow(Elcreator\aFina\Review\ReviewException::class);
+})->with(['a return' => false, 'a refund of the row' => true]);
+
+it('takes a return of the method from the oldest of its payments that holds all of it, and asks for one spread over two', function () {
+    [$order, $first] = afinaShopCashReceipt();
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);
+    $second = afinaShopRow($order, ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'ref' => "receive/{$order->id}/def"]);
+    afinaShopRefund($order, $first, 80.00, "return/{$order->id}/a");
+    afinaShopRefund($order, $first, 40.00, "return/{$order->id}/b");
+    $spread = afinaShopRefund($order, $first, 25.00, "return/{$order->id}/c");
+
+    expect(array_map(static fn ($r) => [$r['parent_provider_ref'], $r['amount_minor']], afinaShopRefunds()))->toBe([['ledger:' . $first, 8000], ['ledger:' . $second, 4000]])
+        ->and(afinaPaidFlags()->open(1)[0]->details)->toMatchArray(['ledger_row' => (string) $spread, 'amount' => '25.00 EUR', 'still_holds' => '20.00 EUR']);
+});
+
+it('takes a return from the oldest payment in the shop, also when Finance counted a later one first', function () {
+    [$order, $first] = afinaShopCashReceipt(report: false);
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);
+    // Reported at once, while the scan meets the first one only later.
+    $second = afinaShopRow($order, ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'ref' => "receive/{$order->id}/def"]);
+    afinaShopScan();
+    expect(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $second, 'ledger:' . $first]);
+
+    afinaShopRefund($order, $first, 40.00, "return/{$order->id}/a");
+
+    expect(array_column(afinaShopRefunds(), 'parent_provider_ref'))->toBe(['ledger:' . $first]);
+});
+
+it('opens a review for a return the counted payment cannot hold when the other payment of the method will never be counted for it', function (string $other) {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    [$order, $first] = afinaShopCashReceipt();
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);
+    $flag = ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'metadata' => ['admin_override' => ['manager_user_id' => 5, 'from' => 'pending', 'to' => 'captured']]];
+    $second = afinaShopRow($order, $other === 'other currency' ? ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'ref' => 'usd'] : $flag,
+        report: !in_array($other, ['paid status the scan has not met', 'other currency'], true));
+
+    if ($other === 'declined paid status') {
+        afinaPaidFlags()->resolveWith(afinaPaidFlags()->open(1)[0]->id, ManualMoney::NO_MONEY, 'manager:5', '');
+    }
+
+    if ($other === 'other currency') {
+        DB::table('s_order_payments')->where('id', $second)->update(['currency' => 'USD']);
+        afinaShopScan();
+        expect(afinaShopCaptures())->toHaveCount(2);
+    }
+
+    $return = afinaShopRefund($order, $first, 120.00, "return/{$order->id}/a");
+    $open = collect(afinaPaidFlags()->open(1))->firstWhere('code', ManualMoney::CODE_REFUND_ABOVE);
+
+    expect(afinaShopRefunds())->toBe([])
+        ->and($open?->details)->toMatchArray(['ledger_row' => (string) $return, 'amount' => '120.00 EUR', 'still_holds' => '100.00 EUR'])
+        ->and(afinaShopCash($order))->toBe(10000);
+
+    // Received later: the return stays with the person who opened its review, never recorded besides.
+    if ($other === 'held paid status') {
+        $flag = collect(afinaPaidFlags()->open(1))->firstWhere('code', '!==', ManualMoney::CODE_REFUND_ABOVE);
+        afinaPaidFlags()->resolveWithInputs($flag->id, ManualMoney::RECEIVED, 'manager:5', '', ['method' => 'cash', 'paid_on' => afinaDaysAgo(1)]);
+        afinaShopScan();
+
+        expect(afinaShopCaptures())->toHaveCount(2)
+            ->and(afinaShopRefunds())->toBe([])
+            ->and(array_column(afinaPaidFlags()->open(1), 'code'))->toBe([ManualMoney::CODE_REFUND_ABOVE]);
+    }
+})->with(['held paid status', 'paid status the scan has not met', 'declined paid status', 'other currency']);
+
+it('chooses the payment of a return against what its payments hold once a concurrent refund is recorded', function () {
+    [$order, $first] = afinaShopCashReceipt();
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);
+    $second = afinaShopRow($order, ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'ref' => "receive/{$order->id}/def"]);
+    $armed = true;
+    // Another process returns 80.00 of the first payment right when this one reaches the order's lock.
+    DB::listen(function ($query) use (&$armed, $first) {
+        if ($armed && preg_match('/afina_order_money/', $query->sql)) {
+            $armed = false;
+            DB::transaction(fn () => $this->app->make(InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+                ShopPayments::SOURCE, 'other-process', 'ledger:' . $first, new Money(8000, 'EUR'))));
+        }
+    });
+    $return = afinaShopRefund($order, $first, 40.00, "return/{$order->id}/a");
+
+    expect(array_map(static fn ($r) => [$r['provider_ref'], $r['parent_provider_ref'], $r['amount_minor']], afinaShopRefunds()))
+        ->toBe([['other-process', 'ledger:' . $first, 8000], ['ledger:' . $return, 'ledger:' . $second, 4000]])
+        ->and(afinaPaidFlags()->open(1))->toBe([]);
+});
+
+it('records a return once when another process records it before this one holds the order lock', function (string $when, float $second, float $amount) {
+    [$order, $first] = afinaShopCashReceipt();
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => (string) (100 + $second)]);
+    afinaShopRow($order, ['kind' => 'final', 'amount' => $second, 'provider' => 'cash', 'ref' => "receive/{$order->id}/def"]);
+    $armed = true;
+    $sql = [];
+    // A scan records this very return from the first payment after the event checked it was not recorded yet.
+    DB::listen(function ($query) use (&$armed, &$sql, $first, $when, $amount) {
+        $sql[] = $query->sql;
+        $hit = $when === 'lock' ? preg_match('/afina_order_money/', $query->sql)
+            : preg_match('/^select exists.*afina_refunds.*idempotency_key/', $query->sql) && DB::transactionLevel() === 0;
+
+        if ($armed && $hit) {
+            $armed = false;
+            $sql = [];
+            $id = DB::table('s_order_payments')->where('kind', 'refund')->max('id');
+            DB::transaction(fn () => $this->app->make(InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+                ShopPayments::SOURCE, 'ledger:' . $id, 'ledger:' . $first, new Money((int) round($amount * 100), 'EUR'))));
+        }
+    });
+    $return = afinaShopRefund($order, $first, $amount, "return/{$order->id}/a");
+
+    expect($armed)->toBeFalse()
+        ->and(array_map(static fn ($r) => [$r['provider_ref'], $r['parent_provider_ref'], $r['amount_minor']], afinaShopRefunds()))
+        ->toBe([['ledger:' . $return, 'ledger:' . $first, (int) round($amount * 100)]])
+        ->and(afinaPaidFlags()->open(1))->toBe([])
+        ->and(array_column($this->log->records, 'message'))->toBe([])
+        // A balance moved under the lock: read by key with a lock, past a snapshot of MySQL (SQLite drops the "for update").
+        ->and(count(preg_grep('/^select \* from [`"]?afina_refunds[`"]? where [`"]?idempotency_key[`"]? = \? limit 1( for update)?$/', $sql)) > 0)->toBe($when === 'lock');
+})->with([
+    'before it reads the payments' => 'read',
+    'while it waits for the lock' => 'lock',
+])->with([
+    'no other payment holds it' => [50.00, 100.00],
+    'another payment holds it' => [100.00, 60.00],
+]);
+
+it('records a return of a paid status once a person says the money was received', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    afinaShopScan();
+    afinaAdvance(60);
+    $order = afinaBridgeOrder();
+    $row = afinaPaidFlagRow($order, 'turned');
+    $return = afinaShopRefund($order, $row, 10.00, "return/{$order->id}/a");
+    afinaShopScan();
+    expect(afinaShopRefunds())->toBe([]);
+
+    afinaPaidFlags()->resolveWithInputs(afinaPaidFlags()->open(1)[0]->id, ManualMoney::RECEIVED, 'manager:5', '', ['method' => 'cash', 'paid_on' => afinaDaysAgo(1)]);
+
+    expect(array_column(afinaShopRefunds(), 'provider_ref'))->toBe(['ledger:' . $return])
+        ->and(afinaShopCaptures())->toHaveCount(1);
+});
+
+it('closes reviews of rows the shop took back in the scan when their event was missed', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    [$order, $row] = afinaShopCashReceipt();
+    $above = afinaShopRefund($order, $row, 120.00, 'ret-1');
+    $flag = afinaPaidFlagRow(afinaBridgeOrder());
+    expect(afinaPaidFlags()->open(1))->toHaveCount(2);
+
+    afinaAdvance(5);
+    $now = Carbon::now()->format('Y-m-d H:i:s');
+    DB::table('s_order_payments')->where('id', $above)->update(['status' => 'canceled', 'updated_at' => $now]);
+    DB::table('s_order_payments')->where('id', $flag)->update(['status' => 'pending', 'updated_at' => $now]);
+    afinaShopScan();
+
+    expect(afinaPaidFlags()->open(1))->toBe([])
+        ->and(DB::table(ManualMoney::TABLE)->whereIn('ledger_row_id', [$above, $flag])->pluck('state')->unique()->all())->toBe([ManualMoney::WITHDRAWN])
+        ->and(afinaShopRefunds())->toBe([])
+        ->and(afinaShopCaptures())->toHaveCount(1);
+});
+
+it('counts a paid status only with the refunds the shop recorded of it, so a failure leaves the review open', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    afinaShopScan();
+    afinaAdvance(60);
+    $order = afinaBridgeOrder();
+    $row = afinaPaidFlagRow($order, 'turned');
+    $return = afinaShopRefund($order, $row, 10.00, "return/{$order->id}/a", report: false);
+    // The scan goes past both rows long before anyone decides.
+    afinaShopScan();
+    afinaAdvance(400);
+    afinaShopScan();
+    $armed = true;
+    DB::listen(static function ($query) use (&$armed) {
+        if ($armed && preg_match('/^insert into [`"]?afina_refunds/i', $query->sql)) {
+            $armed = false;
+
+            throw new RuntimeException('connection lost');
+        }
+    });
+    $decide = fn () => afinaPaidFlags()->resolveWithInputs(afinaPaidFlags()->open(1)[0]->id, ManualMoney::RECEIVED, 'manager:5', '', ['method' => 'cash', 'paid_on' => afinaDaysAgo(1)]);
+
+    expect($decide)->toThrow(Elcreator\aFina\Review\ReviewException::class, 'nothing was recorded')
+        ->and(afinaShopCaptures())->toBe([])
+        ->and(afinaPaidFlags()->open(1))->toHaveCount(1);
+
+    $decide();
+    afinaShopScan();
+
+    expect(array_column(afinaShopRefunds(), 'provider_ref'))->toBe(['ledger:' . $return])
+        ->and(afinaShopCaptures())->toHaveCount(1)
+        ->and(afinaShopCash($order))->toBe(3990);
+});
+
+it('closes the review of a refund above the capture by itself when the shop takes the refund back', function () {
+    [$order, $row] = afinaShopCashReceipt();
+    $above = afinaShopRefund($order, $row, 120.00, 'ret-1');
+    expect(afinaPaidFlags()->open(1))->toHaveCount(1);
+
+    DB::table('s_order_payments')->where('id', $above)->update(['status' => 'canceled']);
+    $this->app->make('events')->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => $above]]);
+
+    expect(afinaPaidFlags()->open(1))->toBe([])
+        ->and(DB::table(ManualMoney::TABLE)->where('ledger_row_id', $above)->value('state'))->toBe(ManualMoney::WITHDRAWN)
+        ->and(afinaShopRefunds())->toBe([]);
+});

@@ -558,8 +558,9 @@ connectors see every paid order. It needs no setup; `scommerce.shop_payments` in
 | A gateway of sCommerce | provider is the gateway's key |
 
 It is an [internal payment](finance.md#internal-payment-sources) of the source `scommerce` with the reference
-`ledger:<row id>`. The sCommerce ledger gets no second row. A refund, a payment marked unpaid again and returned
-packaging (`container_deposit`) make no event; the order's new payment status still arrives as `OrderUpdated`.
+`ledger:<row id>`. The sCommerce ledger gets no second row. A payment marked unpaid again and returned packaging
+(`container_deposit`) make no event; the order's new payment status still arrives as `OrderUpdated`. A refund of such
+a payment is counted, see [Refunds of shop payments](#refunds-of-shop-payments).
 
 **How it was paid.** `method_code` is the checkout key sCommerce has, the same as `payment_method.code` of the order
 snapshot, so one mapping serves both:
@@ -589,7 +590,7 @@ as its provider. Known limits: how money already recorded was paid cannot be cha
 
 A payment status set to Paid by hand, on the order or for several orders, says nothing of how, when or whether the money
 came. sCommerce marks such a row with `admin_override` or `source: manager_bulk_paid`. aFina does not count it as money:
-it waits in the Reviews tab under *Orders marked paid in the shop* (`shop_manual_money`, code
+it waits in the Reviews tab under *Money recorded by hand in the shop* (`shop_manual_money`, code
 `SHOP_PAID_WITHOUT_RECEIPT`) and nothing reaches the connectors until someone decides:
 
 - *Money received* asks how it was paid, the day and an optional reference, needs `afina_capture` and a confirmation,
@@ -599,11 +600,44 @@ it waits in the Reviews tab under *Orders marked paid in the shop* (`shop_manual
 *Money received* is refused when aFina counts other money for the order since, such as the same transfer adopted from
 the accounting service, and the total would be more than the order costs. It is refused as well when the shop changed
 the payment's amount or currency since the review was shown: the review then shows the new amount to decide on. Resolve and Dismiss are refused. The review id carries a revision, so a page shown before a decision is refused. When the
-shop takes the status back, the review closes by itself and nothing was counted. `scommerce.paid_status` set to
+shop takes the status back, the review closes by itself (sCommerce's event or the next scan) and nothing was counted. `scommerce.paid_status` set to
 `capture` in `config/aFina.php` counts a paid status at once with the order's method, as earlier versions did. Captures
 made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,
 oldest first, a page of up to 200 at a time (`--after` takes the cursor it prints), so an accountant can compare them
 with the bank. It changes nothing.
+
+### Refunds of shop payments
+
+Money of a shop payment that a person gives back and records in the shop is counted in Finance as well, cash and
+transfers alike, also in parts. sCommerce writes it as a `refund` row: "Record return" on the order names no payment,
+only the order's method; "record external refund" (its PHP API) names the payment's row as the parent.
+
+- Each refund row of a payment counted here becomes one [internal refund](finance.md#refunds-of-internal-payments) of
+  its capture, with the reference `ledger:<refund row id>`, the row's time and the reason the API stored (cut to 255
+  bytes; a return's note stays in the shop). A return goes against the oldest payment of the order with the same
+  method that still holds all of it (oldest by its ledger row, whichever Finance counted first), chosen under the order's lock, so two returns at once never pick the same
+  payment from one stale balance. Finance lowers what the order holds at once (`ExternalMoneyLedger::position()`, the connectors), and consumers
+  get one `PaymentRefunded` of the source `scommerce`. The sCommerce ledger gets no second row. A repeat of the scan or
+  of sCommerce's event changes nothing.
+- The scan reads refund rows in the same pass and checkpoint as captures. A refund met before its capture is recorded
+  right after the capture, also when a person counts a paid status as received later: then in the same transaction,
+  so a refund that cannot be recorded leaves the review open and nothing counted; the person tries again.
+- A refund row from before the first scan, or written while the import was off, is left alone, as payments are.
+- A refund of a row aFina wrote (a gateway payment) is not a refund of a shop payment: it is still only taken off what
+  aFina lets refund of that capture, see **Refunds** above.
+- A refund above what the payment still holds in Finance, or a return no single payment of the method holds (money
+  paid in two parts), is not recorded and Finance stays as it is. It waits in the
+  Reviews tab under *Money recorded by hand in the shop*, code `SHOP_REFUND_ABOVE_CAPTURE`, with the ledger row, the
+  refund, what was captured, what was refunded and what the payment still holds; the scan goes on. If the money
+  really went back, the accountant records it in the accounting service; *Dealt with outside aFina* closes the review
+  and records nothing. When the shop takes the refund back, the review closes by itself, through sCommerce's event or
+  the next scan.
+- A return waits for another payment of its method only while the scan will count that payment by itself. It does not
+  wait for one in another currency, nor for a paid status waiting for a person's decision or decided not to be money:
+  it opens the review at once, and stays there if that paid status is counted later.
+
+Known limit: a payment row a manager sets to Refunded as a whole, instead of recording a return, is not taken back in
+Finance.
 
 **When.** Right after sCommerce stored the payment. `afina:scommerce:scan` finds rows no event reported. Its first
 run marks where to start: payments from before it are never sent. Run the command once after updating aFina, so a

@@ -82,7 +82,8 @@ final class InternalPayments
 
     /**
      * Records money of an internal capture that went back to its source or that the source took back. A repeat with the
-     * same arguments returns the first refund; other arguments, an unknown capture and more than it still holds throw.
+     * same arguments returns the first refund; other arguments and an unknown capture throw, more than it still holds throws
+     * InternalRefundExceedsCapture.
      *
      * @throws FinanceException
      */
@@ -100,7 +101,7 @@ final class InternalPayments
             throw new FinanceException('The outbox uses another database connection, so the refund could not commit with the caller.');
         }
 
-        $key = 'afina.internal.refund:' . $refund->source . ':' . hash('sha256', $refund->reference);
+        $key = self::refundKey($refund->source, $refund->reference);
 
         // A plain read first, as for a capture.
         if (DB::table('afina_refunds')->where('idempotency_key', $key)->exists()) {
@@ -114,6 +115,12 @@ final class InternalPayments
 
             return $existing !== null ? $this->existingRefund($existing, $refund) : throw $e;
         }
+    }
+
+    /** The `afina_refunds.idempotency_key` of a source's refund reference, whichever capture it refunds. */
+    public static function refundKey(string $source, string $reference): string
+    {
+        return 'afina.internal.refund:' . $source . ':' . hash('sha256', $reference);
     }
 
     /** Payment intent key: source and reference only, so a reference never captures twice, whatever the environment. */
@@ -303,7 +310,7 @@ final class InternalPayments
             $existing = DB::table('afina_refunds')->where('idempotency_key', $key)->lockForUpdate()->first();
 
             return $existing !== null ? $this->existingRefund($existing, $refund)
-                : throw new FinanceException("The internal refund {$refund->source}/{$refund->reference} is more than its capture still holds.");
+                : throw new InternalRefundExceedsCapture("The internal refund {$refund->source}/{$refund->reference} is more than its capture still holds.");
         }
 
         $now = Carbon::now();
