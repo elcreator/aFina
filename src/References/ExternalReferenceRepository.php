@@ -354,7 +354,8 @@ final class ExternalReferenceRepository
      * The id of the live row a unique violation reported. On MySQL inside a transaction it is read with a shared lock (the
      * violation already holds one on the unique index record), selecting the id alone so the read stays in that index and
      * leaves the row itself free for current(): two losers holding a shared lock on the row would deadlock on the update.
-     * Other drivers' locking reads show no newer rows, so they read plainly.
+     * Other drivers hold no lock after the violation, and a shared read followed by the exclusive one would itself be an
+     * upgrade, so they read plainly.
      */
     private function liveId(ReferenceQuery $local): ?string
     {

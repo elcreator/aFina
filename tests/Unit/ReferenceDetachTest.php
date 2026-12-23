@@ -430,12 +430,17 @@ it('answers the row of an attach that won the binding inside a caller transactio
     $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
     $locking = array_values(array_filter($sql, 'afinaLocks'));
 
-    // The binding is read for the winner's id alone (a shared lock on the server, which keeps to the unique index), the row by id.
+    // The binding is read for the winner's id alone (with a shared lock on MySQL, which keeps to the unique index), then
+    // the row by id with an exclusive lock.
+    $mysql = in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
+    $last = end($locking) ?: '';
+
     expect($raced)->toBeTrue()
         ->and($attached->id)->toBe($other)
         ->and(DB::table('afina_external_refs')->count())->toBe(1)
-        ->and(count($locking))->toBe(afinaOnServer() ? 2 : 0)
-        ->and(afinaOnServer() ? afinaLocksForUpdate($locking[0]) || !afinaReadsById($locking[1]) || !afinaLocksForUpdate($locking[1]) : false)->toBeFalse();
+        ->and(count($locking))->toBe(afinaOnServer() ? ($mysql ? 2 : 1) : 0)
+        ->and(afinaOnServer() ? afinaReadsById($last) && afinaLocksForUpdate($last) : true)->toBeTrue()
+        ->and($mysql ? afinaLocksForUpdate($locking[0]) : false)->toBeFalse();
 });
 
 it('updates the metadata of an attach that won the binding inside a caller transaction, reading only its id from the binding', function () {
