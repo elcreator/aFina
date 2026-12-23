@@ -41,6 +41,8 @@ final class AfinaFakeSettlements implements SettlementSource
     /** @var list<int> the pages asked for, in order */
     public array $asked = [];
     public bool $loop = false;
+    /** The page the last one leads back to, a circle that takes more than one page. */
+    public ?int $backTo = null;
     public int $calls = 0;
 
     public function __construct(private string $name = 'fakepay')
@@ -93,6 +95,7 @@ final class AfinaFakeSettlements implements SettlementSource
             $this->loop => ['page' => 1],
             $page === $this->repeatPage && !$again => ['page' => $page, 'again' => true],
             $page * $this->perPage < count($all) => ['page' => $page + 1],
+            $this->backTo !== null => ['page' => $this->backTo],
             default => null,
         };
 

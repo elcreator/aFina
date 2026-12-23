@@ -50,6 +50,9 @@ final class SettlementImporter
             foreach ($at['balances'] as $known) {
                 $balances["{$known['balance']} {$known['currency']}"] = $known;
             }
+
+            // A circle may take more pages than one call reads.
+            $read = $at['read'];
         }
 
         try {
@@ -62,8 +65,9 @@ final class SettlementImporter
                 }
 
                 // An incomplete page is read again; the last one, and one that leads back to a page read already, leave nothing to go on with.
-                $loops = $page->complete && $page->next !== null && in_array($page->next, [...$read, $request->cursor], true);
-                $this->ledger->store($import, $page, $loops ? null : ($page->complete ? $page->next : $request->cursor), array_values($told));
+                $here = self::key($request->cursor);
+                $loops = $page->complete && $page->next !== null && in_array(self::key($page->next), [...$read, $here], true);
+                $this->ledger->store($import, $page, $loops ? null : ($page->complete ? $page->next : $request->cursor), array_values($told), $here);
                 $balances = $told;
 
                 if (!$page->complete || $page->next === null) {
@@ -72,9 +76,9 @@ final class SettlementImporter
                     break;
                 }
 
-                $read[] = $request->cursor;
+                $read[] = $here;
 
-                if ($pages >= $maxPages || in_array($page->next, $read, true)) {
+                if ($pages >= $maxPages || $loops) {
                     $problem = self::ENDLESS;
                     break;
                 }
@@ -86,6 +90,16 @@ final class SettlementImporter
         }
 
         return $this->queries->statement($request) ?? throw new SettlementException('The period is not recorded.');
+    }
+
+    /**
+     * A short key of a cursor: two cursors that are the same after a round trip through JSON have the same one.
+     *
+     * @param array<string, mixed> $cursor
+     */
+    private static function key(array $cursor): string
+    {
+        return substr(hash('sha256', json_encode($cursor, JSON_THROW_ON_ERROR)), 0, 16);
     }
 
     /**

@@ -108,7 +108,8 @@ told is taken from it when it is read again. The stopped reading stays recorded 
 complete, went round in circles or stopped before its first page is read from the start, as without `resume`.
 
 `maxPages` counts the pages of one call, and a reading it stopped can be resumed, so a long period can be read in
-parts. A killed reading cannot be told from one still running: resuming
+parts. The cursors of its complete pages go on with it, so a page that leads back to one read by an earlier call ends
+it as `endless`, and the next resume reads the period from the start. A killed reading cannot be told from one still running: resuming
 one that still runs reads the rest of the period twice, which changes nothing recorded. Before the migration
 `2027_01_12_000001_add_afina_settlement_import_resume` a reading is never resumed and keeps no reason.
 

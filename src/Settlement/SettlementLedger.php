@@ -73,16 +73,18 @@ final class SettlementLedger
     }
 
     /**
-     * Where a reading goes on: the cursor of its next page, [] for the first one, and the balances told so far.
+     * Where a reading goes on: the cursor of its next page, [] for the first one, the balances told so far, and the keys of
+     * the cursors of its complete pages, as store() took them.
      *
-     * @return array{cursor: array<string, mixed>, balances: list<array<string, int|string>>}
+     * @return array{cursor: array<string, mixed>, balances: list<array<string, int|string>>, read: list<string>}
      * @internal for SettlementImporter
      */
     public function position(int $importId): array
     {
         $import = $this->db()->table(SettlementQueries::IMPORTS)->where('id', $importId)->first() ?? throw new SettlementException("The settlement reading {$importId} is unknown.");
 
-        return ['cursor' => SettlementQueries::decode($import->resume_cursor ?? null), 'balances' => array_values(SettlementQueries::decode($import->balances))];
+        return ['cursor' => SettlementQueries::decode($import->resume_cursor ?? null), 'balances' => array_values(SettlementQueries::decode($import->balances)),
+            'read' => $this->resumable() ? self::state($import)['read'] : []];
     }
 
     /**
@@ -90,11 +92,12 @@ final class SettlementLedger
      *
      * @param array<string, mixed>|null $resumeAt the cursor to go on from should the reading stop now; null when nothing is left
      * @param list<array<string, int|string>>|null $balances all told so far, as for finish(); null keeps those recorded
+     * @param string|null $cursor a key of the cursor the page was asked with, which position() lists once the page is complete
      * @internal for SettlementImporter
      */
-    public function store(int $importId, SettlementPage $page, ?array $resumeAt = null, ?array $balances = null): void
+    public function store(int $importId, SettlementPage $page, ?array $resumeAt = null, ?array $balances = null, ?string $cursor = null): void
     {
-        $this->db()->transaction(function (DbConnection $db) use ($importId, $page, $resumeAt, $balances) {
+        $this->db()->transaction(function (DbConnection $db) use ($importId, $page, $resumeAt, $balances, $cursor) {
             [$import, $period] = $this->running($db, $importId);
             $scope = SettlementScope::ofRow($period)->toArray();
             $ids = array_values(array_unique(array_map(static fn (SettlementEntry $e) => $e->sourceId, $page->entries)));
@@ -145,7 +148,8 @@ final class SettlementLedger
             $db->table(SettlementQueries::IMPORTS)->where('id', $importId)->update(['pages' => (int) $import->pages + 1, 'as_of' => $asOf]
                 + (!$this->resumable() ? [] : ['resume_cursor' => $resumeAt === null ? null : json_encode($resumeAt, JSON_THROW_ON_ERROR)]
                     + (!$page->complete ? [] : ['resume_state' => json_encode(['pages' => (int) $import->pages + 1, 'as_of' => $asOf,
-                        'balances' => $balances ?? array_values(SettlementQueries::decode($import->balances))] + self::state($import), JSON_THROW_ON_ERROR)]))
+                        'balances' => $balances ?? array_values(SettlementQueries::decode($import->balances)),
+                        'read' => [...self::state($import)['read'], ...($cursor === null ? [] : [$cursor])]], JSON_THROW_ON_ERROR)]))
                 + ($balances === null ? [] : ['balances' => json_encode($balances, JSON_THROW_ON_ERROR)]));
         }, self::ATTEMPTS);
     }
@@ -475,13 +479,13 @@ final class SettlementLedger
     /**
      * What a reading had after its last complete page.
      *
-     * @return array{pages: int, as_of: string|null, balances: list<array<string, int|string>>}
+     * @return array{pages: int, as_of: string|null, balances: list<array<string, int|string>>, read: list<string>}
      */
     private static function state(object $import): array
     {
         $state = SettlementQueries::decode($import->resume_state ?? null);
 
-        return ['pages' => (int) ($state['pages'] ?? 0), 'as_of' => $state['as_of'] ?? null, 'balances' => $state['balances'] ?? []];
+        return ['pages' => (int) ($state['pages'] ?? 0), 'as_of' => $state['as_of'] ?? null, 'balances' => $state['balances'] ?? [], 'read' => $state['read'] ?? []];
     }
 
     private function db(): DbConnection

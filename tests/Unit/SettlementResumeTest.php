@@ -153,6 +153,24 @@ it('counts only the complete pages of a killed reading whose last page was incom
     expect($this->source->asked)->toBe([1, 2, 2, 3, 4, 5])->and($statement->complete)->toBeTrue()->and((int) ($this->imports)()->last()->pages)->toBe(5);
 });
 
+it('finds a circle of more pages than one call reads, and reads the period from the start then', function () {
+    $this->source->backTo = 2;
+    $request = afinaMonth('2027-01');
+    $read = fn () => $this->importer->import($request->scope, $request->from, $request->to, 2, true);
+
+    // Pages 1-2, 3-4, then 5 leads back to page 2.
+    foreach (range(1, 3) as $call) {
+        expect($read()->problem)->toBe(SettlementImporter::ENDLESS);
+    }
+
+    expect($this->source->asked)->toBe([1, 2, 3, 4, 5])->and(($this->imports)()->last()->resume_cursor)->toBeNull();
+
+    $this->source->asked = [];
+    $read();
+
+    expect($this->source->asked)->toBe([1, 2])->and(($this->imports)()->last()->resumed_from)->toBeNull();
+});
+
 it('keeps the review of a source that gives no reason as it was', function () {
     $this->source->cutAt = 2;
     $statement = afinaReadMonth($this->importer, '2027-01');
