@@ -42,7 +42,8 @@ final readonly class ExternalMovement
      * @param list<AdoptionTarget> $candidates the invoices or orders it may belong to, as the package found them
      * @param bool $partialAllowed a payment below what is open is adopted by itself (customers pay in parts there);
      *        otherwise a person decides
-     * @param string|null $occurredAt RFC 3339 UTC with milliseconds; null means unknown and the time of adoption is used
+     * @param string|null $occurredAt RFC 3339 UTC with milliseconds; null means unknown and the time of adoption is used.
+     *        Another UTC day in a later report of an adopted payment opens a review, so report the day the service shows
      * @param string|null $evidence where the proof is, such as a bank statement line; needed for the evidence basis
      * @param string|null $reference the payer's or bank's reference the service shows, such as a statement line or a
      *        variable symbol: it recognises a payment a person already recorded in the shop with the same reference

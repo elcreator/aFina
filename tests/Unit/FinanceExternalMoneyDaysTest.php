@@ -1,0 +1,281 @@
+<?php
+
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\External\AdoptionResult;
+use Elcreator\aFina\Finance\External\AdoptionTarget;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalMoneyReviews;
+use Elcreator\aFina\Finance\External\ExternalMovement;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\References\ExternalIdentity;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aFina\Review\ReviewSources;
+use Illuminate\Support\Facades\DB;
+
+require_once __DIR__ . '/../finance.php';
+
+/** A payment of the service for order 813 with the day it shows; null when it shows none. */
+function afinaDayMovement(?string $day = '2026-12-05', int $amount = 10000, array $overrides = []): ExternalMovement
+{
+    app(ExternalReferenceRepository::class)->attach(new ReferenceBinding(
+        new ReferenceQuery('zoho', 'invoice', 'order', '813', 'zoho-day', 'test', 'scommerce'), 'inv-813'));
+
+    return new ExternalMovement(...array_replace(['source' => 'zoho', 'connectionId' => 'zoho-day', 'environment' => 'test', 'organization' => 'org-1',
+        'kind' => ExternalMovement::PAYMENT, 'remoteId' => 'pay-1', 'money' => new Money($amount, 'EUR'),
+        'candidates' => [new AdoptionTarget(new OrderIdentity('test', 'scommerce', '813'), 'org-1', 'EUR', 10000,
+            new ExternalIdentity('zoho', 'invoice', 'inv-813', 'zoho-day', 'test'), 'INV-813')],
+        'occurredAt' => $day === null ? null : $day . 'T12:00:00.000Z'], $overrides));
+}
+
+function afinaDayObserve(?string $day = '2026-12-05', int $amount = 10000, array $overrides = []): AdoptionResult
+{
+    return app(ExternalMoneyLedger::class)->observe(afinaDayMovement($day, $amount, $overrides));
+}
+
+function afinaDayWithdraw(string $how = ExternalMoneyLedger::REVERSED): AdoptionResult
+{
+    return app(ExternalMoneyLedger::class)->withdraw('test', 'zoho-day', 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', $how);
+}
+
+function afinaDayReview(): ?ReviewItem
+{
+    return app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->open(1)[0] ?? null;
+}
+
+function afinaDayDecide(string $action = ExternalMoneyLedger::SETTLED): void
+{
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaDayReview()->id, $action, 'manager:7', '');
+}
+
+function afinaDayRow(): object
+{
+    return DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-1')->first();
+}
+
+/** @return list<string> each event with the day it left the movement at */
+function afinaDayEvents(): array
+{
+    return DB::table(ExternalMoneyLedger::EVENTS)->orderBy('id')->get(['kind', 'occurred_at'])
+        ->map(static fn (object $e) => $e->kind . ' ' . substr((string) $e->occurred_at, 0, 10))->all();
+}
+
+/** Everything Finance holds or sent, to show that a day changes none of it. */
+function afinaDayFinance(): string
+{
+    return json_encode(array_map(static fn (string $table) => DB::table($table)->orderBy('id')->get()->all(),
+        ['afina_payments', 'afina_transactions', 'afina_refunds', 'afina_events', 'afina_deliveries']));
+}
+
+beforeEach(function () {
+    $this->app = afinaFinanceBoot();
+    $this->app->instance('app', $this->app);
+    $this->app->singleton(ReviewSources::class);
+    $this->app->singleton(ExternalMoneyLedger::class);
+    $this->app->make(ReviewSources::class)->add(new ExternalMoneyReviews($this->app->make(ExternalMoneyLedger::class)));
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('zoho');
+    $this->app->make(SubscriptionRegistry::class)->subscribe('tests/payments', ['PaymentCaptured', 'PaymentRefunded'], '', SubscriptionRegistry::ALL);
+});
+
+it('asks a person about another day of an adopted payment and leaves Finance as it was', function () {
+    afinaDayObserve();
+    $finance = afinaDayFinance();
+    $moved = afinaDayObserve('2027-01-02');
+    $review = afinaDayReview();
+
+    expect([$moved->status, $moved->state, $moved->code])->toBe([AdoptionResult::REVIEW, ExternalMoneyLedger::ADOPTED, 'EXTERNAL_MONEY_CASH_REDATED'])
+        ->and(afinaDayFinance())->toBe($finance)
+        ->and([$review->details['day_adopted'], $review->details['day_now']])->toBe(['2026-12-05', '2027-01-02'])
+        ->and(array_map(static fn ($a) => $a->key, $review->actions))->toBe([ExternalMoneyLedger::SETTLED])
+        ->and(fn () => afinaDayDecide(ExternalMoneyLedger::TAKE_OUT))->toThrow(ReviewException::class)
+        ->and(afinaDayEvents())->toBe(['adopted 2026-12-05', 'redated 2027-01-02']);
+});
+
+it('offers no way to take a payment out for its day, and names both days in the text of the review', function () {
+    $lang = require dirname(__DIR__, 2) . '/lang/en/global.php';
+
+    expect(ExternalMoneyLedger::actionsOf(ExternalMoneyLedger::CASH_REDATED, false, true))->toBe([ExternalMoneyLedger::SETTLED])
+        ->and($lang['review_external_money_cash_redated'])->toContain(':day')->toContain(':adopted')
+        ->and($lang)->toHaveKey('review_external_money_cash_redated_remedy');
+});
+
+it('changes nothing when the same changed day, another hour of it or no day is reported again', function () {
+    afinaDayObserve();
+    afinaDayObserve('2027-01-02');
+    $row = afinaDayRow();
+    $again = afinaDayObserve('2027-01-02');
+    $hour = afinaDayObserve(null, 10000, ['occurredAt' => '2027-01-02T08:30:00.000Z']);
+    $none = afinaDayObserve(null);
+
+    expect([$again->status, $hour->status, $none->status])->toBe(array_fill(0, 3, AdoptionResult::UNCHANGED))
+        ->and($none->code)->toBe(ExternalMoneyLedger::CASH_REDATED)
+        ->and(afinaDayRow())->toEqual($row)
+        ->and(afinaDayEvents())->toHaveCount(2);
+});
+
+it('closes the review by itself when the day is back at the adopted one', function () {
+    afinaDayObserve();
+    afinaDayObserve('2027-01-02');
+    $back = afinaDayObserve();
+
+    expect([$back->status, $back->code])->toBe([AdoptionResult::ADOPTED, null])
+        ->and(afinaDayReview())->toBeNull()
+        ->and(afinaDayObserve()->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaDayObserve('2027-01-02')->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+});
+
+it('asks about the amount first when both changed, naming both days, and about the day once the amount is back', function () {
+    afinaDayObserve();
+    $both = afinaDayObserve('2027-01-02', 9000);
+    $details = afinaDayReview()->details;
+    $amountBack = afinaDayObserve('2027-01-02');
+    $allBack = afinaDayObserve();
+
+    expect($both->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and([$details['day_adopted'], $details['day_now']])->toBe(['2026-12-05', '2027-01-02'])
+        ->and([$amountBack->status, $amountBack->code])->toBe([AdoptionResult::REVIEW, ExternalMoneyLedger::CASH_REDATED])
+        ->and([$allBack->status, $allBack->code])->toBe([AdoptionResult::ADOPTED, null])
+        ->and(afinaDayEvents())->toBe(['adopted 2026-12-05', 'corrected 2027-01-02', 'corrected 2027-01-02', 'redated 2026-12-05']);
+});
+
+it('keeps the open question about the amount when only the day changes then, as a new revision', function () {
+    afinaDayObserve();
+    afinaDayObserve('2026-12-05', 9000);
+    $seen = afinaDayReview();
+    $moved = afinaDayObserve('2027-01-02', 9000);
+
+    expect($moved->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(afinaDayReview()->id)->not->toBe($seen->id)
+        ->and(fn () => app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($seen->id, ExternalMoneyLedger::SETTLED, 'manager:7', ''))
+        ->toThrow(ReviewException::class);
+});
+
+it('stays quiet about a settled day and asks again about yet another one', function () {
+    afinaDayObserve();
+    afinaDayObserve('2027-01-02');
+    $finance = afinaDayFinance();
+    afinaDayDecide();
+    $quiet = afinaDayObserve('2027-01-02');
+    $other = afinaDayObserve('2027-01-03');
+
+    expect([$quiet->status, $quiet->code])->toBe([AdoptionResult::UNCHANGED, null])
+        ->and([$other->status, $other->code])->toBe([AdoptionResult::REVIEW, ExternalMoneyLedger::CASH_REDATED])
+        ->and(afinaDayFinance())->toBe($finance);
+
+    // As with an amount: the settled day was left, so its return is a change again.
+    expect(afinaDayObserve('2027-01-02')->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+});
+
+it('asks about each of the amount and the day only until it is settled', function () {
+    afinaDayObserve();
+    afinaDayObserve('2027-01-02');
+    afinaDayDecide();
+    $amount = afinaDayObserve('2027-01-02', 9000);
+    $amountBack = afinaDayObserve('2027-01-02');
+    afinaDayObserve('2027-01-02', 9000);
+    afinaDayDecide();
+    $settled = afinaDayObserve('2027-01-02', 9000);
+    $day = afinaDayObserve('2027-01-03', 9000);
+
+    expect($amount->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and([$amountBack->status, $amountBack->code])->toBe([AdoptionResult::ADOPTED, null])
+        ->and([$settled->status, $settled->code])->toBe([AdoptionResult::UNCHANGED, null])
+        ->and($day->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+});
+
+it('asks about the day of a payment that comes back on its invoice with another one', function () {
+    afinaDayObserve();
+    afinaDayWithdraw();
+    $moved = afinaDayObserve('2027-01-02');
+    afinaDayWithdraw();
+    // The reversal is settled, not the day.
+    afinaDayDecide();
+    $still = afinaDayObserve('2027-01-02');
+    afinaDayDecide();
+    afinaDayWithdraw();
+    $settled = afinaDayObserve('2027-01-02');
+
+    expect([$moved->state, $moved->code])->toBe([ExternalMoneyLedger::ADOPTED, ExternalMoneyLedger::CASH_REDATED])
+        ->and($still->code)->toBe(ExternalMoneyLedger::CASH_REDATED)
+        ->and([$settled->status, $settled->code])->toBe([AdoptionResult::ADOPTED, null]);
+});
+
+it('takes the first day of a row without one as its own, quietly', function () {
+    afinaDayObserve(null);
+    $row = afinaDayRow();
+    $finance = afinaDayFinance();
+    $first = afinaDayObserve('2026-12-05');
+    $filled = afinaDayRow();
+    $events = afinaDayEvents();
+    $moved = afinaDayObserve('2027-01-02');
+
+    expect($row->occurred_at)->toBeNull()
+        ->and([$first->status, $first->code])->toBe([AdoptionResult::UNCHANGED, null])
+        ->and((int) $filled->revision)->toBe((int) $row->revision)
+        ->and($events)->toHaveCount(1)
+        ->and($moved->code)->toBe(ExternalMoneyLedger::CASH_REDATED)
+        ->and(afinaDayObserve('2026-12-05')->code)->toBeNull()
+        ->and(afinaDayFinance())->toBe($finance);
+});
+
+it('records a new day of a credit or write-off without a review', function (string $kind) {
+    afinaDayObserve('2026-12-05', 2500, ['kind' => $kind, 'partialAllowed' => true]);
+    $moved = afinaDayObserve('2027-01-02', 2500, ['kind' => $kind]);
+    $again = afinaDayObserve('2027-01-02', 2500, ['kind' => $kind]);
+    $position = app(ExternalMoneyLedger::class)->position(new OrderIdentity('test', 'scommerce', '813'), 'EUR', 10000);
+
+    expect([$moved->status, $moved->state, $moved->code])->toBe([AdoptionResult::CHANGED, ExternalMoneyLedger::ADOPTED, null])
+        ->and($again->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(substr((string) afinaDayRow()->reported_occurred_at, 0, 10))->toBe('2027-01-02')
+        ->and($position->openMinor)->toBe(7500)
+        ->and(afinaDayEvents())->toBe(['adopted 2026-12-05', 'redated 2027-01-02'])
+        ->and(afinaDayReview())->toBeNull();
+})->with([ExternalMovement::CREDIT, ExternalMovement::WRITE_OFF]);
+
+it('adopts money that waited with the day the service shows by then', function () {
+    $held = afinaDayObserve('2026-12-05', 4000);
+    $moved = afinaDayObserve('2026-12-03', 4000);
+    $review = afinaDayReview();
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)
+        ->resolveWithInputs($review->id, ExternalMoneyLedger::ADOPT, 'manager:7', '', ['target' => $review->actions[0]->inputs[0]->options[0]]);
+    $repeat = afinaDayObserve('2026-12-03', 4000);
+
+    expect([$held->code, $moved->code])->toBe([ExternalMoneyLedger::PARTIAL, ExternalMoneyLedger::PARTIAL])
+        ->and(substr((string) DB::table('afina_transactions')->value('occurred_at'), 0, 10))->toBe('2026-12-03')
+        ->and([$repeat->status, $repeat->code])->toBe([AdoptionResult::UNCHANGED, null]);
+});
+
+it('adopts a payment taken out of Finance again with its new day and asks nothing', function () {
+    afinaDayObserve();
+    afinaDayObserve('2026-12-03');
+    afinaDayWithdraw();
+    afinaDayDecide(ExternalMoneyLedger::TAKE_OUT);
+    $new = afinaDayObserve('2026-12-03');
+
+    expect([$new->status, $new->code])->toBe([AdoptionResult::ADOPTED, null])
+        ->and(substr((string) afinaDayRow()->occurred_at, 0, 10))->toBe('2026-12-03')
+        ->and(substr((string) DB::table('afina_transactions')->orderByDesc('id')->value('occurred_at'), 0, 10))->toBe('2026-12-03')
+        ->and(afinaDayObserve('2026-12-03')->status)->toBe(AdoptionResult::UNCHANGED);
+});
+
+it('ignores days until its migration ran, and compares a row adopted before with its own day', function () {
+    $migration = require dirname(__DIR__, 2) . '/database/migrations/2027_01_13_000001_add_afina_finance_external_money_days.php';
+    $migration->down();
+    afinaDayObserve();
+    $before = afinaDayObserve('2027-01-02');
+    afinaDayObserve('2026-12-05', 9000);
+    $review = afinaDayReview();
+    afinaDayDecide();
+    $migration->up();
+    $migration->up();
+
+    expect($before->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and($review->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(afinaDayObserve('2026-12-05', 9000)->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaDayObserve('2027-01-02', 9000)->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+});

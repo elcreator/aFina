@@ -112,6 +112,12 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             'allocation_id' => $row->allocation_id, 'organization' => $row->organization, 'amount' => $amount, 'basis' => $row->basis, 'evidence' => $row->evidence,
             'order' => $row->order_local_id === null ? null : "{$row->commerce_source}:{$row->order_local_type}:{$row->order_local_id}", 'payment' => $row->payment_uuid];
 
+        $days = $this->ledger->daysOf($row);
+
+        if ($days !== null) {
+            [$details['day_adopted'], $details['day_now']] = $days;
+        }
+
         $open = $this->ledger->openShown($row);
 
         foreach ($candidates as $i => $candidate) {
@@ -128,7 +134,8 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             $code,
             "external_money:{$row->uuid}",
             Carbon::parse((string) $row->opened_at),
-            $this->text('review_' . strtolower($code), ['source' => (string) $row->source, 'amount' => $amount, 'count' => (string) count($candidates)]),
+            $this->text('review_' . strtolower($code), ['source' => (string) $row->source, 'amount' => $amount, 'count' => (string) count($candidates),
+                'day' => $days[1] ?? '', 'adopted' => $days[0] ?? '']),
             $this->text('review_' . strtolower($code) . '_remedy'),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
             $actions,
