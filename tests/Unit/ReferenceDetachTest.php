@@ -56,6 +56,12 @@ function afinaDetachRow(string $id, string $externalId, string $detachedKey = ''
     ];
 }
 
+/** Whether $sql is an exclusive locking read. */
+function afinaLocksForUpdate(string $sql): bool
+{
+    return str_contains(strtolower($sql), ' for update');
+}
+
 /** Whether $sql is a locking read (SQLite's grammar leaves the lock clause out). */
 function afinaLocks(string $sql): bool
 {
@@ -424,12 +430,51 @@ it('answers the row of an attach that won the binding inside a caller transactio
     $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
     $locking = array_values(array_filter($sql, 'afinaLocks'));
 
-    // The winner's row is read with a shared lock, as the unique violation left it, never an exclusive one.
+    // The binding is read for the winner's id alone (with a shared lock on MySQL, which keeps to the unique index), then
+    // the row by id with an exclusive lock.
+    $mysql = in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
+    $last = end($locking) ?: '';
+
     expect($raced)->toBeTrue()
         ->and($attached->id)->toBe($other)
         ->and(DB::table('afina_external_refs')->count())->toBe(1)
-        ->and(count($locking))->toBe(afinaOnServer() ? 1 : 0)
-        ->and(array_filter($locking, fn ($q) => str_contains(strtolower($q), 'for update')))->toBe([]);
+        ->and(count($locking))->toBe(afinaOnServer() ? ($mysql ? 2 : 1) : 0)
+        ->and(afinaOnServer() ? afinaReadsById($last) && afinaLocksForUpdate($last) : true)->toBeTrue()
+        ->and($mysql ? afinaLocksForUpdate($locking[0]) : false)->toBeFalse();
+});
+
+it('updates the metadata of an attach that won the binding inside a caller transaction, reading only its id from the binding', function () {
+    $raced = false;
+    $other = (string) Str::uuid();
+
+    DB::listen(function ($query) use (&$raced, $other) {
+        if ($raced || !afinaReadsDetachKey($query->sql, '=')) {
+            return;
+        }
+
+        $raced = true;
+        DB::table('afina_external_refs')->insert(['metadata' => json_encode(['a' => 1])] + afinaDetachRow($other, '7'));
+    });
+
+    $sql = [];
+    DB::listen(function ($query) use (&$sql) {
+        $sql[] = $query->sql;
+    });
+
+    $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2])));
+    // Reads of the live binding: the first plain one, then the retry's after the lost insert (a failed query is not logged).
+    $scope = array_keys(array_filter($sql, fn ($q) => afinaReadsDetachKey($q, '=')));
+    $scopeRead = $sql[$scope[1]];
+    $rowRead = $sql[$scope[1] + 1] ?? '';
+
+    // Two losers holding a shared lock on the winner's row would deadlock on the update: the binding read selects the id
+    // alone, which InnoDB serves from the unique index, and the row is locked for the update by id.
+    expect($raced)->toBeTrue()
+        ->and($attached->id)->toBe($other)
+        ->and($attached->metadata)->toBe(['a' => 2])
+        ->and($scopeRead)->toStartWith('select ' . DB::getQueryGrammar()->wrap('id') . ' from')
+        ->and(afinaReadsById($rowRead))->toBeTrue()
+        ->and(afinaOnServer() ? !afinaLocksForUpdate($scopeRead) && afinaLocksForUpdate($rowRead) : true)->toBeTrue();
 });
 
 it('revives the current version of a row detached during the metadata update, without locking the binding range', function () {

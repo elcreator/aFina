@@ -49,7 +49,7 @@ final class ExternalReferenceRepository
      * Writes name the row version they read: when another worker changed the binding meanwhile, the attach starts again from a
      * fresh read, and throws ReferenceException after ATTACH_ATTEMPTS lost races. Inside a caller's transaction the retry reads
      * with a lock (a MySQL repeatable-read snapshot would show the old version again), but only rows known to exist: the row it
-     * lost on, or the live row a unique violation reported, so no empty range is ever locked.
+     * lost on, or the live row a unique violation reported (its id first, then the row by id), so no empty range is ever locked.
      */
     public function attach(ReferenceBinding $binding): ExternalReference
     {
@@ -79,11 +79,8 @@ final class ExternalReferenceRepository
             if ($retry === null) {
                 $existing = $this->find($local);
             } else {
-                // A shared lock on the winner's row: InnoDB already holds one from the unique violation, and two losers
-                // asking for an exclusive one would deadlock.
-                $existing = $retry === self::RETRY_LIVE
-                    ? $this->current($this->localScope($local)->where('detached_key', ''), true)
-                    : $this->current($this->db()->table(self::TABLE)->where('id', $retry), false);
+                $id = $retry === self::RETRY_LIVE ? $this->liveId($local) : $retry;
+                $existing = $id === null ? null : $this->current($this->db()->table(self::TABLE)->where('id', $id));
                 $retry = null;
 
                 if ($existing !== null && !$existing->isLive()) {
@@ -354,13 +351,33 @@ final class ExternalReferenceRepository
     }
 
     /**
-     * The row $query selects, read with a lock inside a transaction so it is current even under a repeatable-read
-     * snapshot. Only for rows known to exist: a locking read of an empty range takes an InnoDB gap lock.
+     * The id of the live row a unique violation reported. On MySQL inside a transaction it is read with a shared lock (the
+     * violation already holds one on the unique index record), selecting the id alone so the read stays in that index and
+     * leaves the row itself free for current(): two losers holding a shared lock on the row would deadlock on the update.
+     * Other drivers hold no lock after the violation, and a shared read followed by the exclusive one would itself be an
+     * upgrade, so they read plainly.
      */
-    private function current(\Illuminate\Database\Query\Builder $query, bool $shared): ?ExternalReference
+    private function liveId(ReferenceQuery $local): ?string
+    {
+        $query = $this->localScope($local)->where('detached_key', '');
+
+        if ($this->db()->transactionLevel() > 0 && in_array($this->db()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $query->sharedLock();
+        }
+
+        $id = $query->value('id');
+
+        return $id === null ? null : (string) $id;
+    }
+
+    /**
+     * The row $query selects, read with an exclusive lock inside a transaction so it is current even under a
+     * repeatable-read snapshot. Only for rows known to exist: a locking read of an empty range takes an InnoDB gap lock.
+     */
+    private function current(\Illuminate\Database\Query\Builder $query): ?ExternalReference
     {
         if ($this->db()->transactionLevel() > 0) {
-            $shared ? $query->sharedLock() : $query->lockForUpdate();
+            $query->lockForUpdate();
         }
 
         $row = $query->first();
