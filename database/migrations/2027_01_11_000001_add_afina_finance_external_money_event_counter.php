@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Schema;
 /**
  * The last event of each external money movement, kept on the movement's row (ExternalMoneyLedger::event()): the next
  * event takes its number from the locked row instead of reading the events, whose locking read of an empty range takes
- * a gap lock on InnoDB. Existing rows get the number and id of their last event.
+ * a gap lock on InnoDB. Existing rows get the number and id of their last event; afina_payments is not touched.
  *
  * Every step is checked on its own, so a run that stopped halfway continues.
  */
