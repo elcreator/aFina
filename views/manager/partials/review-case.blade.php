@@ -11,7 +11,7 @@
 <section class="af-card" style="margin-bottom:.75rem">
     <h3>{{ $item['title'] }} <span class="af-small af-muted">{{ $item['subject'] }}</span></h3>
     <p class="af-small">{{ $item['remedy'] }}</p>
-    <p class="af-small af-muted"><code>{{ $item['code'] }}</code> {{ $ui->time($item['created_at']) }}@foreach(['external', 'organization', 'environment', 'checked_at', 'failure'] as $name)@isset($item['details'][$name]) {{ $name }}: {{ $item['details'][$name] }}@endisset @endforeach</p>
+    <p class="af-small af-muted"><code>{{ $item['code'] }}</code> {{ $ui->time($item['created_at']) }}@foreach(['external', 'organization', 'environment', 'checked_at', 'failure', 'note'] as $name)@isset($item['details'][$name]) {{ $name }}: {{ $item['details'][$name] }}@endisset @endforeach</p>
     @include('aFina::manager.partials.review-extras')
     @include('aFina::manager.partials.review-actions', ['source' => $case['source'], 'confirmAll' => $case['confirm_all_actions']])
 </section>

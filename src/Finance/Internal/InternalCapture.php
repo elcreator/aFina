@@ -22,6 +22,8 @@ final readonly class InternalCapture
      * @param string|null $correlationId lowercase UUID; null starts a new correlation
      * @param bool $shopRecorded the capture is made from the order source's own ledger, which shows the money already:
      *        it takes no lock on the order's money (PaymentQueries::onItsWay())
+     * @param CaptureTreatment|null $treatment how the source treats this money, published as `PaymentCaptured.treatment`;
+     *        null publishes the capture as before treatments existed
      */
     public function __construct(
         public string $source,
@@ -38,6 +40,7 @@ final readonly class InternalCapture
         public ?string $actorId = null,
         public ?string $causationId = null,
         public bool $shopRecorded = false,
+        public ?CaptureTreatment $treatment = null,
     ) {
         if ($reference === '' || strlen($reference) > 191) {
             throw new FinanceException('An internal capture reference is 1 to 191 bytes.');

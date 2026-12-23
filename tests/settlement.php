@@ -35,7 +35,16 @@ final class AfinaFakeSettlements implements SettlementSource
     public ?int $repeatPage = null;
     public ?int $failAt = null;
     public ?int $cutAt = null;
+    /** What the page at cutAt says of itself. */
+    public ?string $cutReason = null;
+    public ?string $cutNote = null;
+    /** @var array{0: string, 1: string}|null opening and closing in EUR the page at cutAt tells besides the first page's balances */
+    public ?array $cutBalance = null;
+    /** @var list<int> the pages asked for, in order */
+    public array $asked = [];
     public bool $loop = false;
+    /** The page the last one leads back to, a circle that takes more than one page. */
+    public ?int $backTo = null;
     public int $calls = 0;
 
     public function __construct(private string $name = 'fakepay')
@@ -68,6 +77,7 @@ final class AfinaFakeSettlements implements SettlementSource
         $this->calls++;
         $page = $request->cursor['page'] ?? 1;
         $again = $request->cursor['again'] ?? false;
+        $this->asked[] = $page;
 
         if ($page === $this->failAt) {
             throw new RuntimeException('503 from the provider');
@@ -83,14 +93,22 @@ final class AfinaFakeSettlements implements SettlementSource
             $balances[] = new SettlementBalance($money($opening), $money($closing), $currency, $balance);
         }
 
+        if ($page === $this->cutAt && $this->cutBalance !== null) {
+            $balances[] = new SettlementBalance(afinaSettleMoney($this->cutBalance[0]), afinaSettleMoney($this->cutBalance[1]), 'EUR', SettlementEntry::MAIN);
+        }
+
         $next = match (true) {
             $this->loop => ['page' => 1],
             $page === $this->repeatPage && !$again => ['page' => $page, 'again' => true],
             $page * $this->perPage < count($all) => ['page' => $page + 1],
+            $this->backTo !== null => ['page' => $this->backTo],
             default => null,
         };
 
-        return new SettlementPage(array_slice($all, ($page - 1) * $this->perPage, $this->perPage), $this->asOf, $balances, $next, $page !== $this->cutAt);
+        $cut = $page === $this->cutAt;
+
+        return new SettlementPage(array_slice($all, ($page - 1) * $this->perPage, $this->perPage), $this->asOf, $balances, $next, !$cut,
+            $cut ? $this->cutReason : null, $cut ? $this->cutNote : null);
     }
 }
 

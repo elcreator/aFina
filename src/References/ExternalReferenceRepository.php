@@ -31,6 +31,9 @@ final class ExternalReferenceRepository
     /** How often attach() re-reads a binding that other workers keep changing. */
     private const ATTACH_ATTEMPTS = 5;
 
+    /** attach() retry hint: another worker's live row of the binding exists (a unique violation said so). */
+    private const RETRY_LIVE = '';
+
     /** The live binding, or null. */
     public function find(ReferenceQuery $query): ?ExternalReference
     {
@@ -44,7 +47,9 @@ final class ExternalReferenceRepository
      * conflict that needs explicit resolution. A detached binding attached to the same
      * remote id again is revived (one row); to another remote id it is a new row.
      * Writes name the row version they read: when another worker changed the binding meanwhile, the attach starts again from a
-     * fresh read, and throws ReferenceException after ATTACH_ATTEMPTS lost races.
+     * fresh read, and throws ReferenceException after ATTACH_ATTEMPTS lost races. Inside a caller's transaction the retry reads
+     * with a lock (a MySQL repeatable-read snapshot would show the old version again), but only rows known to exist: the row it
+     * lost on, or the live row a unique violation reported (its id first, then the row by id), so no empty range is ever locked.
      */
     public function attach(ReferenceBinding $binding): ExternalReference
     {
@@ -65,11 +70,28 @@ final class ExternalReferenceRepository
 
         // Another worker may detach, revive or attach between the reads and writes below: every
         // write names the row version it read, and a lost race starts again from a fresh read.
+        // $retry: null for a plain read, RETRY_LIVE or the id of the row the last attempt lost on.
+        $retry = null;
+
         for ($attempt = 0; $attempt < self::ATTACH_ATTEMPTS; $attempt++) {
-            $existing = $this->find($local);
+            $candidate = null;
+
+            if ($retry === null) {
+                $existing = $this->find($local);
+            } else {
+                $id = $retry === self::RETRY_LIVE ? $this->liveId($local) : $retry;
+                $existing = $id === null ? null : $this->current($this->db()->table(self::TABLE)->where('id', $id));
+                $retry = null;
+
+                if ($existing !== null && !$existing->isLive()) {
+                    // The lost row was detached meanwhile: revive this version of it, not the snapshot's.
+                    $candidate = $existing->externalId === $binding->externalId ? $existing : null;
+                    $existing = $candidate === null ? $this->find($local) : null;
+                }
+            }
 
             if ($existing === null) {
-                $existing = $this->revive($binding);
+                $existing = $this->revive($binding, $candidate, $retry);
 
                 if ($existing === false) {
                     continue;
@@ -104,8 +126,13 @@ final class ExternalReferenceRepository
                             throw new \DomainException('A detached row of the remote id appeared.');
                         }
                     });
-                } catch (UniqueConstraintViolationException|\DomainException) {
-                    // A concurrent attach won the binding, or a detached row of the remote id appeared: judge again.
+                } catch (UniqueConstraintViolationException) {
+                    // A concurrent attach won the binding: judge its row.
+                    $retry = self::RETRY_LIVE;
+
+                    continue;
+                } catch (\DomainException) {
+                    // A detached row of the remote id appeared: judge again.
                     continue;
                 }
 
@@ -132,6 +159,8 @@ final class ExternalReferenceRepository
             if ($changed > 0) {
                 return $this->byId($existing->id);
             }
+
+            $retry = $existing->id;
         }
 
         throw new ReferenceException("Binding {$local->localType}:{$local->localId} keeps changing; try again.");
@@ -278,13 +307,16 @@ final class ExternalReferenceRepository
     }
 
     /**
-     * The detached row of the binding with the same remote id made live again; null when there is none;
-     * false when another worker changed the binding meanwhile, so the caller must read it again.
+     * The detached row of the binding with the same remote id made live again ($candidate, a current read of one, or
+     * the latest); null when there is none; false when another worker changed the binding meanwhile, so the caller must
+     * read it again as $retry says.
      */
-    private function revive(ReferenceBinding $binding): ExternalReference|null|false
+    private function revive(ReferenceBinding $binding, ?ExternalReference $candidate, ?string &$retry): ExternalReference|null|false
     {
-        $row = $this->localScope($binding->local)->where('detached_key', '<>', '')->where('external_id', $binding->externalId)
-            ->orderByDesc('detached_at')->orderByDesc('id')->first();
+        $row = $candidate !== null
+            ? (object) ['id' => $candidate->id, 'revision' => $candidate->revision]
+            : $this->localScope($binding->local)->where('detached_key', '<>', '')->where('external_id', $binding->externalId)
+                ->orderByDesc('detached_at')->orderByDesc('id')->first();
 
         if ($row === null) {
             return null;
@@ -304,10 +336,53 @@ final class ExternalReferenceRepository
                 ]));
         } catch (UniqueConstraintViolationException) {
             // A concurrent attach made another row live first.
+            $retry = self::RETRY_LIVE;
+
             return false;
         }
 
-        return $revived > 0 ? $this->byId($row->id) : false;
+        if ($revived > 0) {
+            return $this->byId($row->id);
+        }
+
+        $retry = $row->id;
+
+        return false;
+    }
+
+    /**
+     * The id of the live row a unique violation reported. On MySQL inside a transaction it is read with a shared lock (the
+     * violation already holds one on the unique index record), selecting the id alone so the read stays in that index and
+     * leaves the row itself free for current(): two losers holding a shared lock on the row would deadlock on the update.
+     * Other drivers hold no lock after the violation, and a shared read followed by the exclusive one would itself be an
+     * upgrade, so they read plainly.
+     */
+    private function liveId(ReferenceQuery $local): ?string
+    {
+        $query = $this->localScope($local)->where('detached_key', '');
+
+        if ($this->db()->transactionLevel() > 0 && in_array($this->db()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $query->sharedLock();
+        }
+
+        $id = $query->value('id');
+
+        return $id === null ? null : (string) $id;
+    }
+
+    /**
+     * The row $query selects, read with an exclusive lock inside a transaction so it is current even under a
+     * repeatable-read snapshot. Only for rows known to exist: a locking read of an empty range takes an InnoDB gap lock.
+     */
+    private function current(\Illuminate\Database\Query\Builder $query): ?ExternalReference
+    {
+        if ($this->db()->transactionLevel() > 0) {
+            $query->lockForUpdate();
+        }
+
+        $row = $query->first();
+
+        return $row ? $this->hydrate($row) : null;
     }
 
     /** The row as it stands, live or detached: a detach right after the write must not turn an attach into an error. */
