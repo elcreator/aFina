@@ -1599,15 +1599,23 @@ it('fills the event counter of existing movements from their last events, and go
     expect([(int) $next->seq, (int) $next->follows_id])->toBe([3, (int) $last->id]);
 });
 
-it('adds the event counter columns again after a rollback', function () {
+it('numbers events from the events before the counter migration, and from the counter once it ran', function () {
     $migration = require dirname(__DIR__, 2) . '/database/migrations/2027_01_11_000001_add_afina_finance_external_money_event_counter.php';
     $schema = DB::connection()->getSchemaBuilder();
 
     $migration->down();
     $dropped = [$schema->hasColumn(ExternalMoneyLedger::TABLE, 'last_event_seq'), $schema->hasColumn(ExternalMoneyLedger::TABLE, 'last_event_id')];
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
     $migration->up();
+    $filled = afinaExtCounter($adopted->movementId);
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq', 'follows_id'])->all();
 
     expect($dropped)->toBe([false, false])
-        ->and(afinaExtLedger()->observe(afinaExtMovement())->status)->toBe(AdoptionResult::ADOPTED)
-        ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('seq')->map(static fn ($s) => (int) $s)->all())->toBe([1]);
+        ->and($adopted->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2, 3])
+        ->and([(int) $events[1]->follows_id, (int) $events[2]->follows_id])->toBe([(int) $events[0]->id, (int) $events[1]->id])
+        ->and($filled)->toBe([2, (int) $events[1]->id])
+        ->and(afinaExtCounter($adopted->movementId))->toBe([3, (int) $events[2]->id]);
 });

@@ -88,7 +88,7 @@ A payment is then recorded with `InternalPayments` as one capture and one `Payme
 transaction and under the lock of the order's money. A credit or a write-off is recorded only here. Reported again, the
 same movement is nothing; with another amount it is a correction (see [Later changes](#later-changes)).
 
-Each change of a movement is an event in `afina_finance_external_money_events`, numbered 1, 2, … per movement, and
+Each change of a movement is an event in `afina_finance_external_money_events`, numbered 1, 2, ... per movement, and
 each event names the one it follows. The movement's row keeps the number and id of its last event
 (`last_event_seq`, `last_event_id`). The next event takes them from that row while it is locked, so writing an event
 never reads the events table. On InnoDB, two people deciding two held movements at once never wait for each other.

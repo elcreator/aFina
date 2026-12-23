@@ -99,6 +99,9 @@ final class ExternalMoneyLedger
     /** @var list<\Closure(string): ?string> */
     private array $recognisers = [];
 
+    /** Whether the movement rows keep their last event (migration 2027_01_11_000001); only a yes is remembered. */
+    private bool $counted = false;
+
     /**
      * A package recognises a Finance payment (by its uuid) a person recorded, such as a receipt of the shop, and tells the
      * reference they entered: '' when they entered none, null when the payment is not such a one. A movement with the same
@@ -1022,12 +1025,16 @@ final class ExternalMoneyLedger
         // The counter on the movement's row, which every caller holds locked, numbers the events: a read of the events
         // themselves would take a gap lock on an empty range that deadlocks two first events on InnoDB. Read again with
         // the lock, as $row may come from a snapshot taken before this call waited for it (MySQL repeatable read).
-        $last = DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq', 'last_event_id']);
-        $seq = (int) $last->last_event_seq + 1;
+        $this->counted = $this->counted || DB::getSchemaBuilder()->hasColumn(self::TABLE, 'last_event_seq');
+        $last = $this->counted
+            ? DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq as seq', 'last_event_id as id'])
+            // Before the migration: the last event itself, with a current read.
+            : DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->lockForUpdate()->first(['seq', 'id']);
+        $seq = (int) ($last?->seq ?? 0) + 1;
         $id = DB::table(self::EVENTS)->insertGetId([
             'money_id' => $row->id,
             'seq' => $seq,
-            'follows_id' => $last->last_event_id,
+            'follows_id' => $last?->id,
             'kind' => $kind,
             'amount_minor' => $amount,
             'applied_delta_minor' => $delta,
@@ -1036,9 +1043,12 @@ final class ExternalMoneyLedger
             'reason' => $reason,
             'created_at' => Carbon::now(),
         ]);
-        DB::table(self::TABLE)->where('id', $row->id)->update(['last_event_seq' => $seq, 'last_event_id' => $id]);
-        $row->last_event_seq = $seq;
-        $row->last_event_id = $id;
+
+        if ($this->counted) {
+            DB::table(self::TABLE)->where('id', $row->id)->update(['last_event_seq' => $seq, 'last_event_id' => $id]);
+            $row->last_event_seq = $seq;
+            $row->last_event_id = $id;
+        }
     }
 
     private function result(string $status, object $row, ?string $code = null): AdoptionResult
