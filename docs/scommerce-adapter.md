@@ -558,8 +558,9 @@ connectors see every paid order. It needs no setup; `scommerce.shop_payments` in
 | A gateway of sCommerce | provider is the gateway's key |
 
 It is an [internal payment](finance.md#internal-payment-sources) of the source `scommerce` with the reference
-`ledger:<row id>`. The sCommerce ledger gets no second row. A refund, a payment marked unpaid again and returned
-packaging (`container_deposit`) make no event; the order's new payment status still arrives as `OrderUpdated`.
+`ledger:<row id>`. The sCommerce ledger gets no second row. A payment marked unpaid again and returned packaging
+(`container_deposit`) make no event; the order's new payment status still arrives as `OrderUpdated`. A refund of such
+a payment is counted, see [Refunds of shop payments](#refunds-of-shop-payments).
 
 **How it was paid.** `method_code` is the checkout key sCommerce has, the same as `payment_method.code` of the order
 snapshot, so one mapping serves both:
@@ -589,7 +590,7 @@ as its provider. Known limits: how money already recorded was paid cannot be cha
 
 A payment status set to Paid by hand, on the order or for several orders, says nothing of how, when or whether the money
 came. sCommerce marks such a row with `admin_override` or `source: manager_bulk_paid`. aFina does not count it as money:
-it waits in the Reviews tab under *Orders marked paid in the shop* (`shop_manual_money`, code
+it waits in the Reviews tab under *Money recorded by hand in the shop* (`shop_manual_money`, code
 `SHOP_PAID_WITHOUT_RECEIPT`) and nothing reaches the connectors until someone decides:
 
 - *Money received* asks how it was paid, the day and an optional reference, needs `afina_capture` and a confirmation,
@@ -604,6 +605,32 @@ shop takes the status back, the review closes by itself and nothing was counted.
 made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,
 oldest first, a page of up to 200 at a time (`--after` takes the cursor it prints), so an accountant can compare them
 with the bank. It changes nothing.
+
+### Refunds of shop payments
+
+Money of a shop payment that a person gives back and records in the shop (sCommerce's "record external refund", a
+`refund` row whose parent is the payment's row) is counted in Finance as well. Cash and transfers alike, also in parts:
+
+- Each refund row of a payment counted here becomes one [internal refund](finance.md#refunds-of-internal-payments) of
+  its capture, with the reference `ledger:<refund row id>`, the row's time and the reason typed in the shop (cut to 255
+  bytes). Finance lowers what the order holds at once (`ExternalMoneyLedger::position()`, the connectors), and consumers
+  get one `PaymentRefunded` of the source `scommerce`. The sCommerce ledger gets no second row. A repeat of the scan or
+  of sCommerce's event changes nothing.
+- The scan reads refund rows in the same pass and checkpoint as captures. A refund met before its capture is recorded
+  right after the capture.
+- A refund row from before the first scan, or written while the import was off, is left alone, as payments are.
+- A refund of a row aFina wrote (a gateway payment) is not a refund of a shop payment: it is still only taken off what
+  aFina lets refund of that capture, see **Refunds** above.
+- A refund above what the payment still holds in Finance is not recorded and Finance stays as it is. It waits in the
+  Reviews tab under *Money recorded by hand in the shop*, code `SHOP_REFUND_ABOVE_CAPTURE`, with the ledger row, the
+  refund, what was captured, what was refunded and what the payment still holds; the scan goes on. Correct the refund
+  in the shop if it was entered wrongly. If the money really went back, the accountant records it in the accounting
+  service; *Dealt with outside aFina* closes the review and records nothing. When the shop takes the refund back, the
+  review closes by itself.
+
+Known limits: sCommerce records a refund only against a payment with a reference, so a payment made by setting the
+paid status has none to refund. A payment row a manager sets to Refunded as a whole, instead of recording a refund, is
+not taken back in Finance.
 
 **When.** Right after sCommerce stored the payment. `afina:scommerce:scan` finds rows no event reported. Its first
 run marks where to start: payments from before it are never sent. Run the command once after updating aFina, so a
