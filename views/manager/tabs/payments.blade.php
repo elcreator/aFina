@@ -19,6 +19,46 @@
     </form>
     <p class="af-note">{{ $ui->t('ui_payments_intro') }}</p>
 
+    @if($canCapture ?? false)
+        @php
+            // Sent once without confirm: only that refusal brings the values back to confirm; any other one to correct them.
+            $report = isset($old['remote_id']) ? $old : [];
+            $confirming = $report !== [] && ($failure ?? null) instanceof \Elcreator\aFina\Admin\AdminFailure
+                && array_key_exists('confirm', $failure->extra['errors'] ?? []);
+            $fixed = $confirming ? 'readonly' : '';
+        @endphp
+        <details class="af-card af-act" style="margin-bottom:.75rem" @if($report !== []) open @endif>
+            <summary>{{ $ui->t('ui_external_money_report') }}</summary>
+            <form class="af-form" method="post" action="{{ $ui->action('payments/external-money/report') }}">
+                @include('aFina::manager.partials.form')
+                <p class="af-small">{{ $ui->t('ui_external_money_report_hint') }}</p>
+                <label>{{ $ui->t('ui_external_money_connection') }}<input type="text" name="connection" maxlength="64" value="{{ $report['connection'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_external_money_service') }}<input type="text" name="service" maxlength="56" placeholder="efaktura.sk" value="{{ $report['service'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_external_money_organization') }}<input type="text" name="organization" maxlength="191" value="{{ $report['organization'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_external_money_kind') }}
+                    <select name="kind" required>
+                        @foreach(['payment', 'credit', 'write_off'] as $kind)
+                            <option value="{{ $kind }}" @selected(($report['kind'] ?? 'payment') === $kind) @disabled($confirming && ($report['kind'] ?? '') !== $kind)>{{ $ui->t('ui_external_money_kind_' . $kind) }}</option>
+                        @endforeach
+                    </select>
+                </label>
+                <label>{{ $ui->t('ui_external_money_remote_id') }}<input type="text" name="remote_id" required maxlength="191" value="{{ $report['remote_id'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_amount') }}<input type="text" name="amount" required maxlength="24" inputmode="decimal" placeholder="50.00" value="{{ $report['amount'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_external_money_currency') }}<input type="text" name="currency" required maxlength="3" placeholder="EUR" value="{{ $report['currency'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_external_money_day') }}<input type="date" name="occurred_on" required value="{{ $report['occurred_on'] ?? '' }}"></label>
+                <label>{{ $ui->t('ui_external_money_evidence') }}<input type="text" name="evidence" required maxlength="191" value="{{ $report['evidence'] ?? '' }}"></label>
+                <label>{{ $ui->t('ui_external_money_reference') }}<input type="text" name="reference" maxlength="191" value="{{ $report['reference'] ?? '' }}"></label>
+                <label>{{ $ui->t('ui_order') }}<input type="text" name="order" required maxlength="64" value="{{ $report['order'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_reason_optional') }}<input type="text" name="reason" maxlength="500" value="{{ $report['reason'] ?? '' }}"></label>
+                @if($confirming)
+                    <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_external_money_report_confirm', ['amount' => $report['amount'], 'currency' => strtoupper($report['currency'] ?? ''), 'order' => $report['order']]) }}</label>
+                    <a href="{{ $ui->url(['tab' => 'payments']) }}">{{ $ui->t('ui_external_money_report_change') }}</a>
+                @endif
+                <button type="submit" class="af-btn">{{ $ui->t($confirming ? 'ui_external_money_report_send' : 'ui_external_money_report_check') }}</button>
+            </form>
+        </details>
+    @endif
+
     @if(($data['receipts']['receipts'] ?? []) !== [])
         <section class="af-card" style="margin-bottom:.75rem">
             <h3>{{ $ui->t('ui_receipts_quarantine') }} <span class="af-badge is-bad">{{ $data['receipts']['total'] }}</span></h3>

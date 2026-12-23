@@ -297,6 +297,24 @@ final class ExternalReferenceRepository
         return array_map(fn (object $row) => $this->hydrate($row), $found);
     }
 
+    /**
+     * Every live binding of one local entity on a connection, whatever the remote type, oldest first. The local type
+     * may be named with the source (`scommerce.order`), and a binding without a source counts for every source.
+     *
+     * @return list<ExternalReference>
+     */
+    public function ofLocal(string $connectionId, string $environment, string $source, string $localType, string $localId): array
+    {
+        return $this->db()->table(self::TABLE)
+            ->where('detached_key', '')
+            ->where('connection_id', $connectionId)
+            ->where('environment', $environment)
+            ->whereIn('source', array_values(array_unique(['', $source])))
+            ->whereIn('local_type', [$localType, $source . '.' . $localType])
+            ->where('local_id', $localId)
+            ->orderBy('created_at')->orderBy('id')->get()->map(fn ($row) => $this->hydrate($row))->all();
+    }
+
     /** Whether any binding, detached ones too, belongs to the connection, such as before deleting it; optionally of one provider only. */
     public function existsForConnection(string $connectionId, ?string $provider = null): bool
     {

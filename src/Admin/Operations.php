@@ -5,6 +5,12 @@ namespace Elcreator\aFina\Admin;
 use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Commerce\NotFoundException;
+use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\MoneyException;
+use Elcreator\aFina\Payments\ExternalMoneyReports;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -2244,6 +2250,131 @@ final class Operations
         }
 
         return ['payment' => $id, 'outcome' => $outcome];
+    }
+
+    /**
+     * Reports a payment, credit or write-off a person saw in an accounting service no package reads, with evidence, for
+     * one order (ExternalMoneyLedger::observe(), the evidence basis, aFina's source `manual_evidence`). The ledger's
+     * rules decide: adopted when the order is bound on the connection and the money fits, otherwise its review. The same
+     * id again changes nothing. Needs afina_capture and a confirmation; the reason may be skipped. Audited.
+     *
+     * @param array<string, mixed> $a connection or service, organization, kind, remote_id, amount, currency, occurred_on,
+     *        evidence, reference, order, reason, confirm
+     */
+    public function externalMoneyReport(array $a): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::CAPTURE);
+
+        $connectionId = $this->text($a, 'connection', 64);
+        $service = trim((string) preg_replace('/\s+/u', ' ', $this->text($a, 'service', 255)));
+
+        if (($connectionId === '') === ($service === '')) {
+            throw AdminFailure::invalid('connection', 'Name either the aFina connection (connection) or, for a service aFina has no connection to, its name (service).');
+        }
+
+        if (strlen($service) > ExternalMoneyReports::SERVICE_MAX) {
+            throw AdminFailure::invalid('service', 'service is at most ' . ExternalMoneyReports::SERVICE_MAX . ' bytes.');
+        }
+
+        $organization = $this->text($a, 'organization', 191);
+        $kind = $this->required($a, 'kind', 16);
+
+        if (!in_array($kind, ExternalMoneyReports::KINDS, true)) {
+            throw AdminFailure::invalid('kind', 'kind is one of ' . implode(', ', ExternalMoneyReports::KINDS) . '.');
+        }
+
+        $remoteId = $this->required($a, 'remote_id', 191);
+        $currency = strtoupper($this->required($a, 'currency', 3));
+        $amount = $this->required($a, 'amount', 24);
+
+        try {
+            $money = Money::fromDecimalString($amount, $currency);
+        } catch (MoneyException) {
+            throw AdminFailure::invalid('amount', 'amount is a decimal string in the currency, such as 50.00, and currency a known ISO 4217 code.');
+        }
+
+        if ($money->amount_minor <= 0) {
+            throw AdminFailure::invalid('amount', 'amount is more than zero.');
+        }
+
+        $day = $this->required($a, 'occurred_on', 10);
+
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $day, $m) !== 1 || !checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+            throw AdminFailure::invalid('occurred_on', 'occurred_on is the day the service shows for it, YYYY-MM-DD.');
+        }
+
+        $evidence = $this->text($a, 'evidence', 191);
+
+        if ($evidence === '') {
+            throw AdminFailure::invalid('evidence', $this->translated('aFina::global.external_money_report_evidence_missing', [],
+                'Say where the proof is, such as the bank statement and its line.'));
+        }
+
+        $reference = $this->text($a, 'reference', 191);
+        $orderId = $this->required($a, 'order', 64);
+        $reason = $this->text($a, 'reason', 500);
+
+        if (!$this->app->bound(ExternalMoneyReports::class)) {
+            throw AdminFailure::refused('aFina Finance is not installed on this site.');
+        }
+
+        if (!$this->app->bound(OrderProviderInterface::class)) {
+            throw AdminFailure::refused('No shop is connected to aFina on this site, so an order cannot be looked up.');
+        }
+
+        try {
+            $order = $this->app->make(OrderProviderInterface::class)->get($orderId);
+        } catch (NotFoundException) {
+            throw AdminFailure::notFound('The shop has no order with the id ' . SecretMask::redact($orderId, 64) . '.');
+        }
+
+        $environment = $order->environment;
+
+        if ($connectionId !== '') {
+            try {
+                $connection = $this->app->make(ConnectionRepository::class)->get($connectionId);
+            } catch (ConnectionException) {
+                throw AdminFailure::notFound('No connection ' . $connectionId . '; see afina.connection.list.');
+            }
+
+            if ($connection->environment() !== $environment) {
+                throw AdminFailure::invalid('order', "The order is a {$environment} order and the connection a {$connection->environment()} one.");
+            }
+        }
+
+        $this->confirmed($a, $this->translated('aFina::global.external_money_report_confirm_' . $kind, [
+            'amount' => $money->toDecimalString() . ' ' . $currency,
+            'order' => $order->localId,
+            'service' => $connectionId !== '' ? $connectionId : $service,
+        ], 'Reports ' . $money->toDecimalString() . " {$currency} ({$kind}) for order {$order->localId}."));
+
+        $outcome = 'error';
+
+        try {
+            $result = $this->app->make(ExternalMoneyReports::class)->report($connectionId, $service, $environment, $organization, $kind, $remoteId, $money,
+                $day, $evidence, $reference === '' ? null : $reference, new OrderIdentity($environment, $order->source, $order->localId),
+                $order->currency, $order->total->amount_minor, $this->access->actorId(), $reason === '' ? null : $reason);
+            $outcome = $result['status'] . ($result['code'] === null ? '' : ':' . $result['code']);
+        } catch (\DomainException $e) {
+            $outcome = 'refused';
+
+            throw AdminFailure::refused($this->translated('aFina::global.external_money_report_refused', ['detail' => $e->getMessage()], $e->getMessage()));
+        } finally {
+            $this->logger()->info('aFina external money report', [
+                'connection' => $connectionId !== '' ? $connectionId : 'service',
+                'order' => $order->localId,
+                'kind' => $kind,
+                'amount_minor' => $money->amount_minor,
+                'currency' => $currency,
+                'actor_id' => $this->access->actorId(),
+                'reason' => $reason === '' ? null : SecretMask::redact($reason, 200),
+                'outcome' => $outcome,
+            ]);
+        }
+
+        return $result + ['basis' => 'evidence', 'environment' => $environment, 'order' => $order->localId, 'amount_minor' => $money->amount_minor,
+            'currency' => $currency];
     }
 
     /**

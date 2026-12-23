@@ -17,6 +17,7 @@ use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\External\ExternalMoneyReviews;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
+use Elcreator\aFina\Finance\External\ManualEvidence;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
@@ -39,6 +40,7 @@ use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Payments\ExternalMoneyReports;
 use Elcreator\aFina\Payments\PaymentCancellations;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Review\ReviewSources;
@@ -116,6 +118,13 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->singleton(InternalPayments::class);
         $this->app->singleton(ExternalOrigins::class);
         $this->app->singleton(ExternalMoneyLedger::class);
+        $this->app->bind(ExternalMoneyReports::class, ManualEvidence::class);
+        // Money a person reports with evidence from a service no package reads (afina.external_money.report).
+        $this->callAfterResolving(ProviderRegistry::class, static function (ProviderRegistry $providers): void {
+            if (!$providers->has(ManualEvidence::SOURCE)) {
+                $providers->registerInternalSource(ManualEvidence::SOURCE);
+            }
+        });
         $this->callAfterResolving(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(ExternalMoneyReviews::KEY) === null
             && $sources->add(new ExternalMoneyReviews($app->make(ExternalMoneyLedger::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(PaymentRefunder::class, static fn ($app) => new PaymentRefunder(

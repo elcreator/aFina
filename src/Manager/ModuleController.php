@@ -59,6 +59,8 @@ final class ModuleController
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
         'deadline_waived', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
+        'external_money_declined', 'external_money_changed',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
@@ -500,6 +502,16 @@ final class ModuleController
         });
     }
 
+    public function externalMoneyReport(Request $request): HttpResponse
+    {
+        return $this->change($request, 'payments', static function (Operations $o, array $in) {
+            $result = $o->externalMoneyReport(self::pick($in, ['connection', 'service', 'organization', 'kind', 'remote_id', 'amount', 'currency',
+                'occurred_on', 'evidence', 'reference', 'order', 'reason', 'confirm']));
+
+            return [$result, 'external_money_' . $result['status']];
+        });
+    }
+
     public function refundRequestReject(Request $request): HttpResponse
     {
         return $this->change($request, 'payments', static fn (Operations $o, array $in) => [
@@ -699,6 +711,7 @@ final class ModuleController
             'badges' => array_filter($badges),
             'canManage' => $access->can(Permissions::MANAGE),
             'canRefund' => $access->can(Permissions::REFUND),
+            'canCapture' => $access->can(Permissions::CAPTURE),
             'notice' => $notice,
             'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,
             'failure' => $failure,
