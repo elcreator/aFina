@@ -1209,6 +1209,17 @@ it('refuses a named document that is not the reservation\'s expected one', funct
         ->and((new CorrectionQueries())->find($this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines))->id)->documentId)->toBe($expected);
 });
 
+it('refuses an expected external id that contradicts the document already attached', function () {
+    $lines = [new CorrectionLine('23', -1000, -230, 'S')];
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 1000, 230);
+    $record = fn (?string $externalId) => new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentId: $note, documentExternalId: $externalId);
+    $this->ledger->record($record(null));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-9'))))->toBe('conflict')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($record('ef-cn-9'))))->toBe('conflict')
+        ->and($this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-1'))->documentExternalId)->toBe('ef-cn-1');
+});
+
 it('tells whether the ledger is installed, and never throws', function () {
     $queries = new CorrectionQueries();
 

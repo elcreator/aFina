@@ -334,6 +334,11 @@ final class CorrectionLedger
             throw new CorrectionException('conflict', "Correction {$c->source}:{$c->key} is recorded with other content.");
         }
 
+        if ($c->documentExternalId !== null && ($row->document_external_id ?? null) === null && $row->document_id !== null) {
+            // An expectation reported late must agree with the document already attached.
+            self::assertExpected($db->table('afina_documents')->where('id', $row->document_id)->first(), $c, $c->documentExternalId);
+        }
+
         if ($document !== null && $row->document_id === null) {
             $this->assertDocumentFree($db, (object) ['id' => $row->original_id], $document, (int) $row->id);
             $this->assertMatches($c, $stored->lines, $stored->netMinor, $document, $db->table('afina_documents')->where('id', $row->original_id)->first());
@@ -506,9 +511,8 @@ final class CorrectionLedger
 
         $expected = $c->documentExternalId ?? $storedExternalId;
 
-        if ($c->documentId !== null && $expected !== null && ($document->provider !== $c->source || $document->external_id !== $expected)) {
-            // Else the expected document, not counted apart while expected, would be counted on its own once recorded.
-            throw new CorrectionException('conflict', "Document {$c->documentId} is not {$c->source}:{$expected}, the correcting document expected.");
+        if ($c->documentId !== null) {
+            self::assertExpected($document, $c, $expected);
         }
 
         $differs = static fn (?string $a, ?string $b) => $a !== null && $b !== null && $a !== $b;
@@ -518,6 +522,14 @@ final class CorrectionLedger
         }
 
         return $document;
+    }
+
+    /** Else the expected document, not counted apart while expected, would be counted on its own once recorded. */
+    private static function assertExpected(object $document, Correction $c, ?string $expected): void
+    {
+        if ($expected !== null && ($document->provider !== $c->source || $document->external_id !== $expected)) {
+            throw new CorrectionException('conflict', "Document {$document->uuid} is not {$c->source}:{$expected}, the correcting document expected.");
+        }
     }
 
     /**
