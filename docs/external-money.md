@@ -92,6 +92,8 @@ Each change of a movement is an event in `afina_finance_external_money_events`, 
 each event names the one it follows. The movement's row keeps the number and id of its last event
 (`last_event_seq`, `last_event_id`). The next event takes them from that row while it is locked, so writing an event
 never reads the events table. On InnoDB, two people deciding two held movements at once never wait for each other.
+A movement whose row the migration has not filled yet (`last_event_seq` is null) is numbered from its last event, and
+its row is filled then.
 
 ## Recorded in the shop first
 

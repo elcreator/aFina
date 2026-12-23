@@ -924,7 +924,8 @@ final class ExternalMoneyLedger
 
         try {
             // A savepoint: a lost race rolls back only this insert.
-            DB::transaction(static fn () => DB::table(self::TABLE)->insert([
+            $counter = $this->counted() ? ['last_event_seq' => 0] : [];
+            DB::transaction(static fn () => DB::table(self::TABLE)->insert($counter + [
                 'uuid' => (string) Str::uuid(),
                 'identity_key' => $movement->identityKey(),
                 'source' => $movement->source,
@@ -1034,13 +1035,14 @@ final class ExternalMoneyLedger
         $counted = $this->counted();
         $last = $counted ? DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq as seq', 'last_event_id as id']) : null;
 
-        if (!$counted) {
-            // Before the migration: the last event itself. A row this transaction inserted has no events of others, so a
-            // plain read sees them all without a gap lock; any other row needs a current read, as a snapshot may miss an
-            // event a concurrent call appended.
+        if ($last?->seq === null) {
+            // Not counted yet (before the migration filled the row): the last event itself. A row this transaction
+            // inserted has no events of others, so a plain read sees them all without a gap lock; any other row needs a
+            // current read, as a snapshot may miss an event a concurrent call appended.
             $query = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq');
             $last = (($row->insertedHere ?? false) ? $query : $query->lockForUpdate())->first(['seq', 'id']);
         }
+
         $seq = (int) ($last?->seq ?? 0) + 1;
         $id = DB::table(self::EVENTS)->insertGetId([
             'money_id' => $row->id,
