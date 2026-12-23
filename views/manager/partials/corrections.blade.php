@@ -26,7 +26,7 @@
                     $settle = $options['settle'] ?? null;
                     $was = ($failure ?? null) !== null && ($old['correction'] ?? '') === $r['id'] ? $old : [];
                 @endphp
-                <tr>
+                <tr id="correction-{{ $r['id'] }}">
                     <td>{{ $ui->t('ui_correction_relation_' . $r['relation']) }} · {{ $ui->t('ui_correction_direction_' . $r['direction']) }}
                         @if($r['in_place'])<br><span class="af-small">{{ $ui->t('ui_correction_in_place') }}</span>@elseif($r['document_id'] !== null)<br><code>{{ $named($r['document_id']) }}</code>@endif
                         <br><span class="af-small af-muted">{{ $r['source'] }} <code>{{ $r['key'] }}</code>@if($r['issued_on'] !== null) · {{ $r['issued_on'] }}@endif</span></td>

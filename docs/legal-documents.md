@@ -185,7 +185,8 @@ a note that may stay empty:
 Each decision is kept with the manager (`manager:<id>`), the amount and the time. It is checked under the original's lock
 against what the page showed: when the correction, a refund or the open amount changed meanwhile, it is refused (`changed`)
 and nothing is stored, so of two people deciding at once only the first is recorded. No decision returns money, asks for a refund or
-issues a document. Agents cannot take them: there is no MCP tool.
+issues a document. Agents cannot take them: there is no MCP tool. A package can link a person to a correction with
+the tab's `number` filter and the anchor `#correction-<id>`.
 
 Not covered yet: agents and events do not show corrections; a correction is not checked against
 locked [accounting periods](accounting-periods.md); amounts in another currency than the original's are refused, never

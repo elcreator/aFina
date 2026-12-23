@@ -341,6 +341,7 @@ it('shows corrections and duties to a viewer, evidence with the documents permis
         ->not->toContain('Statement 1/2027')->not->toContain('manager:7')->not->toContain('Asked by the shop')->not->toContain('documents/corrections/')->not->toContain('aFina::global.')
         ->and($reader)->toContain('Statement 1/2027')->toContain('manager:7')->toContain('Asked by the shop')->not->toContain('documents/corrections/')
         ->and($holder)->toContain('documents/corrections/settle')->toContain('documents/corrections/record')->toContain('documents/corrections/abandon')
+        ->toContain('id="correction-' . $credit->id . '"')
         ->toContain('<option value="' . $refund . '">')->toContain('of which 29.20 EUR is still open')->toContain('No money moves now')
         ->not->toContain('Statement 1/2027')->not->toContain('aFina::global.');
 });
