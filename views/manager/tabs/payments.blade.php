@@ -21,9 +21,10 @@
 
     @if($canCapture ?? false)
         @php
-            // Sent once without confirm: the refusal names the amount and the order, and the form comes back to confirm them.
+            // Sent once without confirm: only that refusal brings the values back to confirm; any other one to correct them.
             $report = isset($old['remote_id']) ? $old : [];
-            $confirming = $report !== [] && ($report['amount'] ?? '') !== '' && ($report['order'] ?? '') !== '';
+            $confirming = $report !== [] && ($failure ?? null) instanceof \Elcreator\aFina\Admin\AdminFailure
+                && array_key_exists('confirm', $failure->extra['errors'] ?? []);
             $fixed = $confirming ? 'readonly' : '';
         @endphp
         <details class="af-card af-act" style="margin-bottom:.75rem" @if($report !== []) open @endif>
@@ -32,7 +33,7 @@
                 @include('aFina::manager.partials.form')
                 <p class="af-small">{{ $ui->t('ui_external_money_report_hint') }}</p>
                 <label>{{ $ui->t('ui_external_money_connection') }}<input type="text" name="connection" maxlength="64" value="{{ $report['connection'] ?? '' }}" {{ $fixed }}></label>
-                <label>{{ $ui->t('ui_external_money_service') }}<input type="text" name="service" maxlength="64" placeholder="efaktura.sk" value="{{ $report['service'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_external_money_service') }}<input type="text" name="service" maxlength="56" placeholder="efaktura.sk" value="{{ $report['service'] ?? '' }}" {{ $fixed }}></label>
                 <label>{{ $ui->t('ui_external_money_organization') }}<input type="text" name="organization" maxlength="191" value="{{ $report['organization'] ?? '' }}" {{ $fixed }}></label>
                 <label>{{ $ui->t('ui_external_money_kind') }}
                     <select name="kind" required>

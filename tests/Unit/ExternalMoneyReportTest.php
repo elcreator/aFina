@@ -154,6 +154,21 @@ it('sends money for an order the connection does not bind, or from a service wit
         ->and(ExternalMoneyLedger::actionsOf(ExternalMoneyLedger::UNMATCHED, true))->toContain(ExternalMoneyLedger::ADOPT);
 });
 
+it('lets a person count money of a named service from its review, as one capture of its own source', function () {
+    $reported = afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs(['connection' => null, 'service' => 'efaktura.sk']));
+    $row = DB::table(ExternalMoneyLedger::TABLE)->first();
+    $adopted = app(ExternalMoneyLedger::class)->decide((int) $row->id, (int) $row->revision, ExternalMoneyLedger::ADOPT, 'manager:1', '',
+        ['target' => 'scommerce:order:813']);
+    $payment = DB::table('afina_payments')->where('uuid', $adopted->paymentId)->first();
+
+    expect($reported['data']['code'])->toBe(ExternalMoneyLedger::UNMATCHED)
+        ->and($adopted->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($payment->provider)->toBe(ManualEvidence::SOURCE)
+        ->and((int) $payment->captured_minor)->toBe(5000)
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->pluck('kind')->all())->toBe(['reported', 'adopted'])
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->pluck('reason')->all())->toBe([null, null]);
+});
+
 it('follows the ledger rules for another amount of a reported payment it adopted', function () {
     afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs());
     $changed = afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs(['amount' => '45.00']));
@@ -227,6 +242,15 @@ it('shows the form only with the capture permission, asks to confirm the amount 
 
     afinaReportCan();
     expect(afinaManagerPost('externalMoneyReport', $fields + ['confirm' => '1'])->getStatusCode())->toBe(403);
+});
+
+it('brings the form back to correct, not to confirm, after another refusal', function () {
+    $fields = ['return' => 'tab=payments'] + array_map('strval', afinaReportArgs(['confirm' => null, 'reason' => null, 'order' => '999']));
+    $page = (string) afinaManagerPost('externalMoneyReport', array_filter($fields, static fn ($v) => $v !== ''))->getContent();
+
+    expect($page)->toContain('value="999"')
+        ->not->toContain('I confirm reporting')
+        ->not->toMatch('/name="order"[^>]*readonly/');
 });
 
 it('registers its own internal source with Finance, next to a provider of another id', function () {
