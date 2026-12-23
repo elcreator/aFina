@@ -68,8 +68,10 @@ function afinaDayEvents(): array
 /** Everything Finance holds or sent, to show that a day changes none of it. */
 function afinaDayFinance(): string
 {
-    return json_encode(array_map(static fn (string $table) => DB::table($table)->orderBy('id')->get()->all(),
-        ['afina_payments', 'afina_transactions', 'afina_refunds', 'afina_events', 'afina_deliveries']));
+    $keys = ['afina_payments' => 'id', 'afina_transactions' => 'id', 'afina_refunds' => 'id', 'afina_events' => 'event_id', 'afina_deliveries' => 'id'];
+
+    return serialize(array_map(static fn (string $table, string $key) => DB::table($table)->orderBy($key)->get()
+        ->map(static fn (object $row) => (array) $row)->all(), array_keys($keys), $keys));
 }
 
 beforeEach(function () {
@@ -153,6 +155,17 @@ it('keeps the open question about the amount when only the day changes then, as 
         ->and(afinaDayReview()->id)->not->toBe($seen->id)
         ->and(fn () => app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($seen->id, ExternalMoneyLedger::SETTLED, 'manager:7', ''))
         ->toThrow(ReviewException::class);
+});
+
+it('refuses a decision on a day the service has changed once more', function () {
+    afinaDayObserve();
+    afinaDayObserve('2027-01-02');
+    $seen = afinaDayReview();
+    afinaDayObserve('2027-01-03');
+
+    expect(fn () => app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($seen->id, ExternalMoneyLedger::SETTLED, 'manager:7', ''))
+        ->toThrow(ReviewException::class)
+        ->and(afinaDayReview()->details['day_now'])->toBe('2027-01-03');
 });
 
 it('stays quiet about a settled day and asks again about yet another one', function () {

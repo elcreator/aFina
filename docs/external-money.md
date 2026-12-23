@@ -272,8 +272,8 @@ moves the day in Finance and no event of Finance is sent; the only decision is *
 - The day back at the adopted one closes the review by itself. The same changed day again changes nothing.
 - A settled day stays quiet while the service shows it; yet another day asks again. Settling a reversal or a
   deallocation does not settle the day.
-- A movement without a day opens nothing: the first day reported for it is taken as the adopted one, and a report
-  without a day says nothing about it.
+- A movement without a day opens nothing: the first day reported for it is taken as the adopted one, without an
+  event, and a report without a day says nothing about it.
 - Money that still waits for its order follows the day the service shows, so it is adopted with the latest one.
 
 For package authors: aFina does this when the constant `ExternalMoneyLedger::CASH_REDATED` is defined
