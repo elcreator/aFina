@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\Schema;
  * - `unbound_from`: JSON list of the invoices unlinked from the order since; null while none is.
  * - `waiting_code`: the review the one about the unlinked invoice stands in front of; it opens again after that.
  *
+ * An adopted payment itself stays in afina_payments as it is; only a person's decision refunds it.
+ *
  * The ledger uses them only once all three exist. Every step is checked on its own, so a run that stopped halfway
  * continues.
  */

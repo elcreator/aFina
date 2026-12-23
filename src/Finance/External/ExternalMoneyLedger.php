@@ -1059,7 +1059,7 @@ final class ExternalMoneyLedger
         return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
     }
 
-    /** @return array<string, null> the binding is not known, and no invoice was unlinked */
+    /** @return array<string, string|null> what a movement on $invoice keeps of it; null when it is not known */
     private function through(?ExternalIdentity $invoice): array
     {
         return $this->bindingColumns($invoice === null ? null : self::binding($invoice));
