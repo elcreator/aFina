@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Added: [resuming settlement readings](docs/settlements.md#resuming-a-reading). Every stored page records the cursor
+  to go on from; `SettlementImporter::import(resume: true)` carries on the newest reading of the period that stopped
+  before its last page, with the pages, movements, balances and time of its complete pages, and asks no page again that
+  was stored complete. A page is now stored only after its balances were checked against those told before. New migration
+  `2027_01_12_000001_add_afina_settlement_import_resume` (columns of `afina_settlement_imports`, and `page` of
+  `afina_settlement_sightings`).
+- Changed: an incomplete settlement page records none of its movements, in any reading: they are recorded, and correct
+  what is known, when the page is read again complete. Movements recorded from incomplete pages before stay as they are.
+- Added: `SettlementPage` takes a `reason` for an incomplete page (`SettlementPage::REASONS`: `permission_missing`,
+  `report_not_ready`, `unreadable_movement`, `other`) and a short `note`, masked. The reading keeps them,
+  `SettlementStatement` has `reason` and `note`, and the `SETTLEMENT_PARTIAL` review names the reason in its title and
+  remedy and shows the note. A source that gives no reason gets the review as before.
+- Added: `SettlementEntry` takes a `rate` without `original` when one side of its pair is the balance's currency, and the
+  kind `charge_failure` (negative) for a charge that failed after it was booked. Content hashes of entries that use
+  neither stay the same.
+- Added: [capabilities of a package without a connection](docs/accounting-capabilities.md#a-package-without-a-connection).
+  `CapabilityRegistry::registerPackage($provider, $areas, $declaration)` registers a declaration for the areas a package
+  answers on the site; a line of another area refuses it. `CapabilityRegistry::siteOverview()` shows, area by area, the
+  lines of such packages in place of the kernel's and Finance's, which stay where a package's declaration is refused or
+  has no line for the area. The kernel and Finance register theirs with `registerKernel()` (internal).
+- Added: an optional [treatment of internal captures](docs/payment-events.md#treatment). `InternalCapture` takes a
+  `CaptureTreatment` (role `payment`, `discount` or `review`; voucher treatment `single_purpose`, `multi_purpose`,
+  `promotional`, `customer_credit` or `unknown`; the source's movement reference), checked against fixed lists, with
+  `review` exactly for `unknown`. It is kept in the journal row's metadata and published as the new optional
+  `PaymentCaptured` member `treatment` (contract v1, JSON Schema updated). A capture without one publishes the same
+  payload and hash as before. A repeat capture with another treatment throws. The sCommerce ledger consumer copies it
+  into the row's metadata (`treatment_role`, `voucher_treatment`, `treatment_movement`) and its default minimisation
+  policy allows `/treatment`'s members. Legal basis: LB-VOUCHER-SPV and LB-VOUCHER-MPV (`unverified` for aFina).
 - Added: [a refund settled in parts](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled). A
   `Settlement::REFUND` ref may be `<refund uuid>#<tag>`, so more of the same aFina refund, such as a top-up after an
   approved difference, settles a correction later as its own settlement; `Settlement::refundId()` reads the refund from
@@ -35,19 +63,6 @@
   `reissued_as_id`). Corrections without the new arguments are stored and counted as before; until the columns exist,
   only a reserve that names `documentExternalId`, and `reissue()`, fail.
 
-- Added: [capabilities of a package without a connection](docs/accounting-capabilities.md#a-package-without-a-connection).
-  `CapabilityRegistry::registerPackage($provider, $areas, $declaration)` registers a declaration for the areas a package
-  answers on the site; a line of another area refuses it. `CapabilityRegistry::siteOverview()` shows, area by area, the
-  lines of such packages in place of the kernel's and Finance's, which stay where a package's declaration is refused or
-  has no line for the area. The kernel and Finance register theirs with `registerKernel()` (internal).
-- Added: an optional [treatment of internal captures](docs/payment-events.md#treatment). `InternalCapture` takes a
-  `CaptureTreatment` (role `payment`, `discount` or `review`; voucher treatment `single_purpose`, `multi_purpose`,
-  `promotional`, `customer_credit` or `unknown`; the source's movement reference), checked against fixed lists, with
-  `review` exactly for `unknown`. It is kept in the journal row's metadata and published as the new optional
-  `PaymentCaptured` member `treatment` (contract v1, JSON Schema updated). A capture without one publishes the same
-  payload and hash as before. A repeat capture with another treatment throws. The sCommerce ledger consumer copies it
-  into the row's metadata (`treatment_role`, `voucher_treatment`, `treatment_movement`) and its default minimisation
-  policy allows `/treatment`'s members. Legal basis: LB-VOUCHER-SPV and LB-VOUCHER-MPV (`unverified` for aFina).
 - Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
   records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
   refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's

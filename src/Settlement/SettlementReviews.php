@@ -131,14 +131,20 @@ final class SettlementReviews implements ResolvesWithAction
             $details = array_slice($details, 0, 6, true) + ['also' => implode(', ', array_slice(array_keys($findings), 1))] + $details;
         }
 
+        $key = 'review_' . strtolower($code);
+        $reason = $findings[$code]['numbers']['reason'] ?? null;
+        // A partial reading whose source said why is named by that reason.
+        $why = $code === SettlementReconciler::PARTIAL && in_array($reason, SettlementPage::REASONS, true) ? (string) $reason : null;
+
         return new ReviewItem(
             (string) $row->id,
             $code,
             "settlement:{$row->uuid}",
             Carbon::parse((string) $row->opened_at),
-            $this->text('review_' . strtolower($code), ['provider' => (string) $row->provider, 'currency' => (string) $row->currency,
-                'from' => substr((string) $row->period_from, 0, 10), 'difference' => $findings[$code]['numbers']['difference'] ?? '', 'count' => $findings[$code]['numbers']['count'] ?? '']),
-            $this->text('review_' . strtolower($code) . '_remedy'),
+            $this->text($why === null ? $key : "{$key}_reason", ['provider' => (string) $row->provider, 'currency' => (string) $row->currency,
+                'from' => substr((string) $row->period_from, 0, 10), 'difference' => $findings[$code]['numbers']['difference'] ?? '', 'count' => $findings[$code]['numbers']['count'] ?? '',
+                'reason' => $why === null ? '' : $this->text("settlement_reason_{$why}")]),
+            $this->text($why === null ? "{$key}_remedy" : "{$key}_{$why}_remedy"),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
             array_map($this->action(...), self::actionsOf(array_keys($findings))),
             ReviewItem::CLOSABLE_ACTIONS_ONLY,
