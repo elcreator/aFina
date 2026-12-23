@@ -31,6 +31,9 @@ final class ManualMoney
     public const RECORDED = 'recorded';
     public const PAID_FLAG = 'paid_flag';
 
+    /** Kind and basis of a refund row the shop wrote that Finance could not count. */
+    public const REFUND = 'refund';
+
     public const HELD = 'held';
     public const CAPTURED = 'captured';
     public const DECLINED = 'declined';
@@ -39,8 +42,13 @@ final class ManualMoney
     /** Review code of a paid status without a recorded receipt. */
     public const CODE_PAID_FLAG = 'SHOP_PAID_WITHOUT_RECEIPT';
 
+    /** Review code of a refund recorded in the shop that is more than its payment still holds in Finance. */
+    public const CODE_REFUND_ABOVE = 'SHOP_REFUND_ABOVE_CAPTURE';
+
     public const RECEIVED = 'received';
     public const NO_MONEY = 'no_money';
+    /** A refund the accountant deals with outside Finance; Finance never counts it. */
+    public const HANDLED = 'handled';
 
     /** Ledger metadata of a receipt recorded in aFina's form. */
     public const PAID_ON = 'paid_on';
@@ -132,6 +140,34 @@ final class ManualMoney
             'state' => self::HELD,
             'code' => self::CODE_PAID_FLAG,
             'opened_at' => $now,
+        ]);
+    }
+
+    /**
+     * A refund row above what its Finance payment $payment still holds: it waits for a person, Finance stays as it is.
+     * Nothing when it waits already; a refund the shop took back and wrote again asks again.
+     */
+    public function exceeds(object $row, object $payment, Money $money): void
+    {
+        if (!$this->installed()) {
+            return;
+        }
+
+        $now = Carbon::now();
+        $open = ['state' => self::HELD, 'code' => self::CODE_REFUND_ABOVE, 'opened_at' => $now, 'amount_minor' => $money->amount_minor, 'currency' => $money->currency,
+            'payment_uuid' => (string) $payment->uuid, 'updated_at' => $now];
+        DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', (int) $row->id)->where('state', self::WITHDRAWN)
+            ->update($open + ['revision' => DB::raw('revision + 1'), 'decision' => null, 'decided_by' => null, 'reason' => null, 'decided_at' => null]);
+        DB::table(self::TABLE)->insertOrIgnore($open + [
+            'uuid' => (string) Str::uuid(),
+            'commerce_source' => OrderMapper::SOURCE,
+            'ledger_row_id' => (int) $row->id,
+            'environment' => (string) $payment->environment,
+            'order_local_id' => (string) $payment->order_local_id,
+            'kind' => self::REFUND,
+            'basis' => self::REFUND,
+            'method_code' => (string) $payment->method_code,
+            'created_at' => $now,
         ]);
     }
 
@@ -231,7 +267,7 @@ final class ManualMoney
         $limit = max(1, min(200, $limit));
         $payments = DB::table('afina_payments')->where('provider', ShopPayments::SOURCE)->where('connection_id', '')->where('id', '>', $after)
             ->where('remote_payment_id', 'like', 'ledger:%')->orderBy('id')->limit(500)->get(['id', 'uuid', 'order_local_id', 'amount_minor', 'currency', 'method_code', 'remote_payment_id', 'created_at']);
-        $decided = $this->installed() ? DB::table(self::TABLE)->whereIn('payment_uuid', $payments->pluck('uuid')->all())->pluck('payment_uuid')->all() : [];
+        $decided = $this->installed() ? DB::table(self::TABLE)->where('kind', '!=', self::REFUND)->whereIn('payment_uuid', $payments->pluck('uuid')->all())->pluck('payment_uuid')->all() : [];
         $rows = DB::table('s_order_payments')->whereIn('id', $payments->map(static fn ($p) => (int) substr((string) $p->remote_payment_id, 7))->all())
             ->get(['id', 'metadata'])->keyBy('id');
         $found = [];
@@ -295,13 +331,24 @@ final class ManualMoney
                 throw new ReviewException('This review is not open any more or changed since it was shown; read it again.');
             }
 
-            if (!in_array($action, [self::RECEIVED, self::NO_MONEY], true)) {
+            $refund = $entry->kind === self::REFUND;
+
+            if (!in_array($action, $refund ? [self::HANDLED] : [self::RECEIVED, self::NO_MONEY], true)) {
                 throw new ReviewException("The review does not offer {$action}.");
             }
 
             $closed = ['code' => null, 'revision' => (int) $entry->revision + 1, 'decision' => $action, 'decided_by' => substr($actor, 0, 64),
                 'reason' => trim($reason) === '' ? null : $reason, 'decided_at' => Carbon::now(), 'updated_at' => Carbon::now()];
             $row = DB::table('s_order_payments')->where('id', (int) $entry->ledger_row_id)->first();
+
+            // Records nothing: the refund stays out of Finance for good.
+            if ($refund) {
+                $gone = $row === null || !in_array($row->status, ShopPayments::REFUNDED, true) || (string) $row->order_id !== (string) $entry->order_local_id;
+                DB::table(self::TABLE)->where('id', $id)->update(['state' => $gone ? self::WITHDRAWN : self::DECLINED] + $closed);
+                $refused = $gone ? 'The shop does not show this refund any more; nothing was recorded.' : null;
+
+                return $gone ? null : self::DECLINED;
+            }
 
             // Marked unpaid again or removed meanwhile: nothing is left to decide.
             if ($row === null || $row->status !== 'captured' || (string) $row->order_id !== (string) $entry->order_local_id) {

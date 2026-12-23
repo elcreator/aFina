@@ -7,10 +7,13 @@ use Elcreator\aFina\Checkpoints\Checkpoint;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Events\MoneyException;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Internal\InternalRefund;
+use Elcreator\aFina\Finance\Internal\InternalRefundExceedsCapture;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Illuminate\Database\Eloquent\Model;
@@ -24,9 +27,10 @@ use Psr\Log\NullLogger;
  * Money the shop took without aFina: a captured row of the sCommerce payments ledger that aFina did not write
  * (an order marked paid, a receipt recorded on the order, an offline settlement, a gateway of sCommerce's own).
  * Each becomes one internal capture of the source `scommerce`, so consumers get the same `PaymentCaptured`.
+ * A refund row the shop wrote against such a row becomes one internal refund of it (`PaymentRefunded`).
  *
  * Called after sCommerce committed the row, by its domain events, and by the scan for rows they did not report.
- * Rows captured before the first run are history and never become captures.
+ * Rows captured before the first run are history and never become captures, nor refunds.
  */
 final class ShopPayments
 {
@@ -38,6 +42,9 @@ final class ShopPayments
 
     /** Returned packaging set off against an order (sCommerce ContainerDeposit): no money came in. */
     private const CONTAINER_DEPOSIT = 'container_deposit';
+
+    /** Statuses of a refund row whose money went back. */
+    public const REFUNDED = ['refunded', 'partially_refunded'];
 
     private const KINDS = ['deposit', 'final', 'manual'];
     private const OVERLAP_SECONDS = 300;
@@ -76,8 +83,8 @@ final class ShopPayments
             return;
         }
 
-        if ($row->status !== 'captured') {
-            // Marked unpaid again: a paid status still waiting for a decision is gone.
+        if (!in_array($row->status, $row->kind === 'refund' ? self::REFUNDED : ['captured'], true)) {
+            // Marked unpaid again, or a refund taken back: a question still waiting for a decision is gone.
             $this->manual?->withdraw((int) $row->id);
         }
 
@@ -93,7 +100,7 @@ final class ShopPayments
         $this->record($row, $cursor);
     }
 
-    /** @return int captures recorded */
+    /** @return int captures and refunds recorded */
     public function scan(int $limit = 200): int
     {
         if (!Schema::connection($this->model()->getConnectionName())->hasTable($this->model()->getTable())) {
@@ -117,7 +124,8 @@ final class ShopPayments
         $at = (string) $cursor['updated_at'];
         $id = (int) $cursor['id'];
         $rows = $this->rows()
-            ->where('status', 'captured')
+            // Refunds in the same pass and checkpoint; record() still takes a capture before its refund.
+            ->where(static fn ($q) => $q->where('status', 'captured')->orWhere(static fn ($q) => $q->where('kind', 'refund')->whereIn('status', self::REFUNDED)))
             ->where(static fn ($q) => $q->where('updated_at', '>', $at)->orWhere(static fn ($q) => $q->where('updated_at', $at)->where('id', '>', $id)))
             ->orderBy('updated_at')->orderBy('id')->limit(max(1, $limit))->get();
         $recorded = 0;
@@ -126,7 +134,7 @@ final class ShopPayments
 
         foreach ($rows as $row) {
             try {
-                $recorded += $this->record($row, $cursor) ? 1 : 0;
+                $recorded += $this->record($row, $cursor);
             } catch (\Throwable $e) {
                 // The later rows are still tried, but the next scan starts again at this one. Logged once per scan.
                 if (!$failed) {
@@ -152,9 +160,16 @@ final class ShopPayments
         return $recorded;
     }
 
-    /** @param array<string, mixed> $cursor */
-    private function record(object $row, array $cursor): bool
+    /**
+     * @param array<string, mixed> $cursor
+     * @return int captures and refunds recorded
+     */
+    private function record(object $row, array $cursor): int
     {
+        if ($row->kind === 'refund') {
+            return $this->refund($row, $cursor) ? 1 : 0;
+        }
+
         // An older row counts when the money arrived later, e.g. a pending transfer.
         $new = (int) $row->id > (int) $cursor['baseline_id']
             || ($row->captured_at !== null && SCommerceAdapter::keysetTime($row->captured_at) >= (string) $cursor['baseline_at']
@@ -162,16 +177,24 @@ final class ShopPayments
 
         if (!$new || $row->status !== 'captured' || !in_array($row->kind, self::KINDS, true) || (float) $row->amount <= 0
             || $row->provider === self::CONTAINER_DEPOSIT || $this->writtenByAfina($row)) {
-            return false;
+            return 0;
         }
 
         $order = $this->adapter->orders()->whereKey((int) $row->order_id)->first();
         $reference = 'ledger:' . $row->id;
 
+        if ($order === null) {
+            return 0;
+        }
+
         // Asked first: the order's payment method may have changed since, which a repeat would refuse.
-        if ($order === null || DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => '', 'remote_payment_id' => $reference])->exists()
-            || $this->manual?->keepsOut((int) $row->id)) {
-            return false;
+        if (DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => '', 'remote_payment_id' => $reference])->exists()) {
+            // Again after a refund of it failed, or a refund the scan met before its capture.
+            return $this->refundsOf($row, $cursor);
+        }
+
+        if ($this->manual?->keepsOut((int) $row->id)) {
+            return 0;
         }
 
         $environment = CheckoutPayments::context($order)[0];
@@ -181,7 +204,7 @@ final class ShopPayments
         if ($this->manual !== null && $this->holdPaidFlags && ManualMoney::paidFlag($row)) {
             $this->manual->hold($row, $order, $environment, $method);
 
-            return false;
+            return 0;
         }
 
         $now = Carbon::now();
@@ -206,15 +229,114 @@ final class ShopPayments
             // The row itself is wrong, so repeating would not help. What capture() refuses may be the setup: that is retried.
             $this->logger->warning('aFina cannot record a sCommerce payment: ' . $e->getMessage(), ['ledger_row' => (int) $row->id]);
 
-            return false;
+            return 0;
         }
 
-        return DB::transaction(function () use ($capture, $row, $order, $environment, $method): bool {
+        $recorded = DB::transaction(function () use ($capture, $row, $order, $environment, $method): bool {
             $result = $this->payments->capture($capture);
             $this->manual?->recorded($row, $order, $environment, $method, $result->paymentId);
 
             return !$result->duplicate();
         });
+        return ($recorded ? 1 : 0) + $this->refundsOf($row, $cursor);
+    }
+
+    /**
+     * A refund row of a capture recorded here: one internal refund `ledger:<row id>` of it. Rows before the baseline,
+     * refunds of rows aFina wrote (PaymentRefunder::countOutside() takes those) and a repeat change nothing. More than
+     * the capture still holds opens a review instead.
+     *
+     * @param array<string, mixed> $cursor
+     */
+    private function refund(object $row, array $cursor, ?object $parent = null): bool
+    {
+        if ((int) $row->id <= (int) $cursor['baseline_id'] || !in_array($row->status, self::REFUNDED, true) || (float) $row->amount <= 0) {
+            return false;
+        }
+
+        $parent ??= self::parentOf($row);
+        $payment = $parent === null ? null
+            : DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => '', 'remote_payment_id' => 'ledger:' . $parent->id])->first();
+        $reference = 'ledger:' . $row->id;
+
+        // No capture yet: recording it takes this refund too.
+        if ($payment === null || $this->manual?->keepsOut((int) $row->id)
+            || DB::table('afina_refunds')->where('payment_id', $payment->id)->where('provider_refund_id', $reference)->exists()) {
+            return false;
+        }
+
+        $now = Carbon::now();
+        $reason = OrderMapper::json($row->metadata ?? null)['reason'] ?? null;
+
+        try {
+            $money = SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency));
+
+            if ($money->currency !== $payment->currency) {
+                throw new FinanceException('The refund is in another currency than its payment.');
+            }
+
+            $refund = new InternalRefund(
+                source: self::SOURCE,
+                reference: $reference,
+                captureReference: 'ledger:' . $parent->id,
+                money: $money,
+                reason: is_string($reason) ? mb_strcut(trim($reason), 0, 255, 'UTF-8') : '',
+                occurredAt: Timestamp::format($row->created_at === null ? $now : Carbon::parse($row->created_at)->min($now)),
+            );
+        } catch (FinanceException|MoneyException $e) {
+            $this->logger->warning('aFina cannot record a sCommerce refund: ' . $e->getMessage(), ['ledger_row' => (int) $row->id]);
+
+            return false;
+        }
+
+        try {
+            return DB::transaction(fn (): bool => !$this->payments->refund($refund)->duplicate());
+        } catch (InternalRefundExceedsCapture) {
+            // A person decides; the scan goes on.
+            $this->manual?->exceeds($row, $payment, $money);
+            $this->logger->warning('aFina did not record a sCommerce refund above what its payment still holds.', ['ledger_row' => (int) $row->id]);
+
+            return false;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $cursor
+     * @return int refunds recorded
+     */
+    private function refundsOf(object $capture, array $cursor): int
+    {
+        $ref = (string) $capture->provider_ref;
+        $recorded = 0;
+
+        if (trim($ref) === '') {
+            return 0;
+        }
+
+        foreach ($this->rows()->where('order_id', $capture->order_id)->where('provider', $capture->provider)->where('kind', 'refund')
+            ->whereIn('status', self::REFUNDED)->orderBy('id')->get() as $row) {
+            if (self::parentRef($row) === $ref) {
+                $recorded += $this->refund($row, $cursor, $capture) ? 1 : 0;
+            }
+        }
+
+        return $recorded;
+    }
+
+    /** The payment row a refund row names: same order and provider, the parent's provider reference. */
+    public static function parentOf(object $refund): ?object
+    {
+        $ref = self::parentRef($refund);
+
+        return $ref === '' ? null : DB::table('s_order_payments')->where('provider', $refund->provider)->where('provider_ref', $ref)
+            ->where('order_id', $refund->order_id)->whereIn('kind', self::KINDS)->first();
+    }
+
+    private static function parentRef(object $refund): string
+    {
+        $ref = OrderMapper::json($refund->metadata ?? null)['_ledger']['parent_provider_ref'] ?? null;
+
+        return is_string($ref) ? $ref : '';
     }
 
     /**

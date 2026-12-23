@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\SCommerce\Payments;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewActionInput;
@@ -15,6 +16,8 @@ use Illuminate\Support\Facades\DB;
 /**
  * Review source `shop_manual_money`: an order marked paid in the shop without a recorded receipt. It closes only through
  * a decision (received, with method and day, or no money), or by itself when the shop takes the paid status back.
+ * Also a refund recorded in the shop above what its payment still holds in Finance: closed by a person who deals with it
+ * outside Finance, which records nothing, or by itself when the shop takes the refund back.
  */
 final class ManualMoneyReviews implements ResolvesWithActionInputs
 {
@@ -98,6 +101,10 @@ final class ManualMoneyReviews implements ResolvesWithActionInputs
 
     private function item(object $row): ReviewItem
     {
+        if ($row->kind === ManualMoney::REFUND) {
+            return $this->refundItem($row);
+        }
+
         $amount = ManualMoney::amount($row);
         $details = ['order' => "scommerce:order:{$row->order_local_id}", 'amount' => $amount, 'environment' => $row->environment,
             'ledger_row' => (string) $row->ledger_row_id, 'method' => $row->method_code, 'marked_by' => $row->actor];
@@ -123,6 +130,31 @@ final class ManualMoneyReviews implements ResolvesWithActionInputs
             $methods === [] ? [$none] : [$received, $none],
             ReviewItem::CLOSABLE_ACTIONS_ONLY,
             consequence: $this->text('review_shop_manual_money_waits'),
+        );
+    }
+
+    private function refundItem(object $row): ReviewItem
+    {
+        $amount = ManualMoney::amount($row);
+        $payment = DB::table('afina_payments')->where('uuid', (string) $row->payment_uuid)->first(['uuid', 'captured_minor', 'refunded_minor', 'currency']);
+        $money = static fn (int $minor) => (new Money($minor, (string) $payment->currency))->toDecimalString() . ' ' . $payment->currency;
+        $holds = $payment === null ? '' : $money(max(0, (int) $payment->captured_minor - (int) $payment->refunded_minor));
+        $details = ['order' => "scommerce:order:{$row->order_local_id}", 'amount' => $amount, 'environment' => $row->environment,
+            'ledger_row' => (string) $row->ledger_row_id, 'payment' => $payment?->uuid, 'captured' => $payment === null ? null : $money((int) $payment->captured_minor),
+            'refunded' => $payment === null ? null : $money((int) $payment->refunded_minor), 'still_holds' => $holds];
+        $handled = new ReviewAction(ManualMoney::HANDLED, 'aFina::global.review_shop_refund_handled', 'aFina::global.review_shop_refund_handled_confirm');
+
+        return new ReviewItem(
+            "{$row->id}.{$row->revision}",
+            (string) $row->code,
+            "shop_manual_money:{$row->uuid}",
+            Carbon::parse((string) $row->opened_at),
+            $this->text('review_' . strtolower((string) $row->code), ['amount' => $amount, 'order' => (string) $row->order_local_id, 'holds' => $holds]),
+            $this->text('review_' . strtolower((string) $row->code) . '_remedy'),
+            array_filter($details, static fn ($v) => $v !== null && $v !== ''),
+            [$handled],
+            ReviewItem::CLOSABLE_ACTIONS_ONLY,
+            consequence: $this->text('review_shop_refund_waits'),
         );
     }
 

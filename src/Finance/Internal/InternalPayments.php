@@ -80,7 +80,8 @@ final class InternalPayments
 
     /**
      * Records money of an internal capture that went back to its source or that the source took back. A repeat with the
-     * same arguments returns the first refund; other arguments, an unknown capture and more than it still holds throw.
+     * same arguments returns the first refund; other arguments and an unknown capture throw, more than it still holds throws
+     * InternalRefundExceedsCapture.
      *
      * @throws FinanceException
      */
@@ -271,7 +272,7 @@ final class InternalPayments
             $existing = DB::table('afina_refunds')->where('idempotency_key', $key)->lockForUpdate()->first();
 
             return $existing !== null ? $this->existingRefund($existing, $refund)
-                : throw new FinanceException("The internal refund {$refund->source}/{$refund->reference} is more than its capture still holds.");
+                : throw new InternalRefundExceedsCapture("The internal refund {$refund->source}/{$refund->reference} is more than its capture still holds.");
         }
 
         $now = Carbon::now();

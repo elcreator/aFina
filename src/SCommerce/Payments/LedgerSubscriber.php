@@ -156,6 +156,11 @@ final class LedgerSubscriber implements EventSubscriberInterface
             return self::policyMissing('refund');
         }
 
+        // The shop's own refund row is what the refund was made from; a second would refund the order twice.
+        if ($p['provider'] === ShopPayments::SOURCE) {
+            return DeliveryOutcome::succeeded(['skipped' => 'shop_refund']);
+        }
+
         $allocations = self::allocations($p);
 
         if ($allocations === []) {
