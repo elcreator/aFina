@@ -79,9 +79,11 @@ final class ExternalReferenceRepository
             if ($retry === null) {
                 $existing = $this->find($local);
             } else {
-                $existing = $this->current($retry === self::RETRY_LIVE
-                    ? $this->localScope($local)->where('detached_key', '')
-                    : $this->db()->table(self::TABLE)->where('id', $retry));
+                // A shared lock on the winner's row: InnoDB already holds one from the unique violation, and two losers
+                // asking for an exclusive one would deadlock.
+                $existing = $retry === self::RETRY_LIVE
+                    ? $this->current($this->localScope($local)->where('detached_key', ''), true)
+                    : $this->current($this->db()->table(self::TABLE)->where('id', $retry), false);
                 $retry = null;
 
                 if ($existing !== null && !$existing->isLive()) {
@@ -355,9 +357,13 @@ final class ExternalReferenceRepository
      * The row $query selects, read with a lock inside a transaction so it is current even under a repeatable-read
      * snapshot. Only for rows known to exist: a locking read of an empty range takes an InnoDB gap lock.
      */
-    private function current(\Illuminate\Database\Query\Builder $query): ?ExternalReference
+    private function current(\Illuminate\Database\Query\Builder $query, bool $shared): ?ExternalReference
     {
-        $row = ($this->db()->transactionLevel() > 0 ? $query->lockForUpdate() : $query)->first();
+        if ($this->db()->transactionLevel() > 0) {
+            $shared ? $query->sharedLock() : $query->lockForUpdate();
+        }
+
+        $row = $query->first();
 
         return $row ? $this->hydrate($row) : null;
     }

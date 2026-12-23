@@ -135,7 +135,7 @@
 - Fixed: `ExternalReferenceRepository::attach()` inside a caller's MySQL transaction (repeatable read) gave up with
   "keeps changing" after losing one race, because every re-read showed the transaction's old snapshot. The retry now
   reads with a lock, and only a row known to exist (the row it lost on, by id, or the live row a unique violation
-  reported), so it never takes a gap lock on a binding or remote id that does not exist yet. Outside a transaction it
+  reported, with a shared lock), so it never takes a gap lock on a binding or remote id that does not exist yet. Outside a transaction it
   takes no lock.
 - Fixed: a refund recorded in sCommerce on an aFina payment without aFina ("record external refund") counts against
   what aFina lets refund until the provider reports it, so a manager or a tool cannot refund the same money again.

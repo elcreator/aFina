@@ -59,7 +59,9 @@ function afinaDetachRow(string $id, string $externalId, string $detachedKey = ''
 /** Whether $sql is a locking read (SQLite's grammar leaves the lock clause out). */
 function afinaLocks(string $sql): bool
 {
-    return str_contains(strtolower($sql), ' for update');
+    $sql = strtolower($sql);
+
+    return str_contains($sql, ' for update') || str_contains($sql, ' for share') || str_contains($sql, ' lock in share mode');
 }
 
 it('keeps a detached binding with its time and reason, and no lookup returns it any more', function () {
@@ -414,11 +416,20 @@ it('answers the row of an attach that won the binding inside a caller transactio
         DB::table('afina_external_refs')->insert(afinaDetachRow($other, '7'));
     });
 
-    $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
+    $sql = [];
+    DB::listen(function ($query) use (&$sql) {
+        $sql[] = $query->sql;
+    });
 
+    $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
+    $locking = array_values(array_filter($sql, 'afinaLocks'));
+
+    // The winner's row is read with a shared lock, as the unique violation left it, never an exclusive one.
     expect($raced)->toBeTrue()
         ->and($attached->id)->toBe($other)
-        ->and(DB::table('afina_external_refs')->count())->toBe(1);
+        ->and(DB::table('afina_external_refs')->count())->toBe(1)
+        ->and(count($locking))->toBe(afinaOnServer() ? 1 : 0)
+        ->and(array_filter($locking, fn ($q) => str_contains(strtolower($q), 'for update')))->toBe([]);
 });
 
 it('revives the current version of a row detached during the metadata update, without locking the binding range', function () {
@@ -510,6 +521,8 @@ it('succeeds on its retry when another session changes the binding once under th
             ->update(['metadata' => json_encode(['a' => 3]), 'revision' => $live->revision + 1]));
 
         $attached = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2]));
+        // The retry locked only its row: a neighbouring new binding goes in at once (short lock wait).
+        $peer->table('afina_external_refs')->insert(['local_id' => 'B', 'external_id' => '8'] + afinaDetachRow((string) Str::uuid(), ''));
         DB::commit();
 
         expect($attached->metadata)->toBe(['a' => 2])
