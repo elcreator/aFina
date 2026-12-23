@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Added: [a refund settled in parts](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled). A
+  `Settlement::REFUND` ref may be `<refund uuid>#<tag>`, so more of the same aFina refund, such as a top-up after an
+  approved difference, settles a correction later as its own settlement; `Settlement::refundId()` reads the refund from
+  a ref. A tag was chosen over raising the stored amount, as for `APPLIED`: stored settlements never change and a retry
+  of an earlier part still returns it. Untagged refs are stored and counted as before.
+- Changed: a refund settles at most its own amount across the corrections that stand: settlements of a withdrawn
+  correction no longer use it up, so its replacement can be settled by the same refund (it was `refund_exhausted`).
+  They stay in the withdrawn correction's history and its `withdrawn_settled` duty. What the invoice still has open
+  counts a refund named by both once, and so does the refund's unallocated amount (the larger of what the withdrawn and
+  the standing corrections settled counts, not their sum; of several withdrawn corrections the largest one counts, not
+  their sum), so the part they name is not taken as two parts refunded. When several corrections name a refund, aFina
+  cannot tell one replaced part from separate parts: if they may hold all of it the duty is a `review`
+  `refund_overlap_unknown` with no amount, and if some of it is open either way, a `correction_due` with no amount.
+- Added: `CorrectionQueries::forDocument($documentId, $originalId = null)` finds the correction a correcting document
+  stands for, or null; `document_ambiguous` for a credit note of several invoices when no invoice is named.
+
 - Added: four [correction ledger](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled) calls, all
   optional. `Correction` takes `documentExternalId`, the id the correcting document will have: while the correction has
   no document, a document of its source under that id is not counted apart from it (one of another relation or other

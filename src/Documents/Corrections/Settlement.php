@@ -12,7 +12,10 @@ use Elcreator\aFina\Events\EventValidator;
  */
 final readonly class Settlement
 {
-    /** Money returned through aFina: ref is the refund's uuid (Finance\Refunds). */
+    /**
+     * Money returned through aFina: ref is the refund's uuid (Finance\Refunds), or the uuid and `#tag` to settle more of
+     * the same refund later, such as a top-up: kind and ref are one settlement's identity.
+     */
     public const REFUND = 'refund';
     /** Money returned outside aFina, such as a bank transfer or a refund in the accounting service: needs evidence. */
     public const EXTERNAL_REFUND = 'external_refund';
@@ -33,6 +36,14 @@ final readonly class Settlement
      * @param string|null $settledOn the day it was settled (Y-m-d), when known
      * @param string|null $actor who recorded it, such as `manager:7` or the package
      */
+    /** The aFina refund a REFUND ref names: the ref without its `#tag`; null when the tag is not 1 to 64 of `A-Za-z0-9._:-`. */
+    public static function refundId(string $ref): ?string
+    {
+        [$id, $tag] = explode('#', $ref, 2) + [1 => null];
+
+        return $tag === null || preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $tag) === 1 ? $id : null;
+    }
+
     public function __construct(
         public string $kind,
         public string $ref,

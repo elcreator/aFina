@@ -166,7 +166,8 @@ final class CorrectionLedger
     /**
      * Names what settled part of an issued correction. The same kind and ref again with the same amount returns the
      * stored settlement. A credit applied to the corrected document itself (APPLIED) is capped at what that document
-     * still had open, read under its lock.
+     * still had open, read under its lock. A refund (REFUND) settles at most its own amount across the corrections that
+     * stand; more of the same refund later, such as a top-up, takes the ref `<refund uuid>#<tag>`.
      *
      * @throws CorrectionException
      */
@@ -543,10 +544,13 @@ final class CorrectionLedger
 
     private function checkRefund(DbConnection $db, object $original, Settlement $settlement): void
     {
-        $refund = $db->getSchemaBuilder()->hasTable('afina_refunds') ? $db->table('afina_refunds')->where('uuid', $settlement->ref)->lockForUpdate()->first() : null;
+        $refundId = Settlement::refundId($settlement->ref);
+        $refund = $refundId !== null && $db->getSchemaBuilder()->hasTable('afina_refunds')
+            ? $db->table('afina_refunds')->where('uuid', $refundId)->lockForUpdate()->first() : null;
 
         match (true) {
-            $refund === null => throw new CorrectionException('refund_unknown', "No refund {$settlement->ref}."),
+            // A database may compare ids without case: the ref names the refund exactly, or its parts would not add up.
+            $refund === null || $refund->uuid !== $refundId => throw new CorrectionException('refund_unknown', "No refund {$settlement->ref}."),
             $refund->status === 'failed' => throw new CorrectionException('refund_failed', "Refund {$settlement->ref} failed: no money went back."),
             $refund->currency !== $settlement->currency => throw new CorrectionException('currency_mismatch', "Refund {$settlement->ref} is in {$refund->currency}."),
             !in_array((int) $refund->payment_id, $this->queries->relatedPayments($db, $original), true) => throw new CorrectionException('refund_not_related',
@@ -554,8 +558,17 @@ final class CorrectionLedger
             default => null,
         };
 
-        $allocated = array_sum(array_map('intval', $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)->where('ref', $settlement->ref)
-            ->lockForUpdate()->pluck('amount_minor')->all()));
+        // Every part of the refund, untagged or tagged, held by a correction that stands: a withdrawn one no longer holds it.
+        // The corrections are read, not locked: they may be of other originals, and the refund's lock serialises its allocation.
+        // Withdrawn ones are left out, not standing ones kept, so a correction an older snapshot misses still counts.
+        $allocated = 0;
+
+        foreach ($db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)
+            ->where(static fn ($q) => $q->where('ref', $refund->uuid)->orWhere('ref', 'like', $refund->uuid . '#%'))
+            ->whereNotIn('correction_id', static fn ($q) => $q->select('id')->from('afina_document_corrections')->where('status', CorrectionRecord::WITHDRAWN))
+            ->lockForUpdate()->get(['ref', 'amount_minor']) as $s) {
+            $allocated += Settlement::refundId((string) $s->ref) === $refund->uuid ? (int) $s->amount_minor : 0;
+        }
 
         if ($allocated + $settlement->amountMinor > (int) $refund->amount_minor) {
             throw new CorrectionException('refund_exhausted', "Refund {$settlement->ref} has " . ((int) $refund->amount_minor - $allocated) . ' left to allocate.');

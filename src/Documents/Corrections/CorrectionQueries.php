@@ -58,6 +58,32 @@ final class CorrectionQueries
         return $row === null ? null : $this->records($db, [$row])[0];
     }
 
+    /**
+     * The correction a correcting document stands for, found by the document's aFina id, whatever its status; null when
+     * none is recorded. A credit note of several invoices stands for one correction of each: name the original, or it is
+     * `document_ambiguous`. A cancellation in place is found by the cancelled original's own id.
+     *
+     * @throws CorrectionException document_ambiguous
+     */
+    public function forDocument(string $documentId, ?string $originalId = null): ?CorrectionRecord
+    {
+        $db = $this->db();
+        $ids = $db->table('afina_documents')->whereIn('uuid', array_filter([$documentId, $originalId], static fn (?string $id) => $id !== null))->pluck('id', 'uuid')->all();
+
+        if (!isset($ids[$documentId]) || ($originalId !== null && !isset($ids[$originalId]))) {
+            return null;
+        }
+
+        $rows = $db->table('afina_document_corrections')->where('document_id', $ids[$documentId])
+            ->when($originalId !== null, static fn ($q) => $q->where('original_id', $ids[$originalId]))->orderBy('id')->limit(2)->get()->all();
+
+        if (count($rows) > 1) {
+            throw new CorrectionException('document_ambiguous', "Document {$documentId} stands for corrections of several originals: name the original.");
+        }
+
+        return $rows === [] ? null : $this->records($db, $rows)[0];
+    }
+
     /** @internal for the ledger, under the original's lock */
     public function positionOf(DbConnection $db, object $original): CorrectionPosition
     {
@@ -118,7 +144,8 @@ final class CorrectionQueries
         }
 
         foreach ($this->unallocatedRefunds($db, $original) as $refund) {
-            $duties[] = new CorrectionDuty(CorrectionDuty::CORRECT, $refund['open'], $refund['currency'], refundId: $refund['uuid']);
+            $duties[] = new CorrectionDuty($refund['overlap'] ? CorrectionDuty::REVIEW : CorrectionDuty::CORRECT, $refund['open'], $refund['currency'], refundId: $refund['uuid'],
+                code: $refund['overlap'] ? 'refund_overlap_unknown' : null);
         }
 
         return new CorrectionPosition((string) $original->uuid, $currency, $state['original'], $state['total'], $state['buckets'], $state['lines'], $state['closed'],
@@ -247,13 +274,17 @@ final class CorrectionQueries
             $refundedInTotals += (int) $p->refunded_minor;
         }
 
-        $viaAfina = 0;
+        $viaAfina = [];
         $external = 0;
 
         foreach ($records as $r) {
             foreach ($r->settlements as $s) {
                 // Money refunded for a withdrawn correction is in the payment totals too.
-                $viaAfina += $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED ? $s->amountMinor : 0;
+                if ($s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED) {
+                    $refund = (string) Settlement::refundId($s->ref);
+                    self::hold($viaAfina[$refund], $r->status === CorrectionRecord::WITHDRAWN, $r->id, $s->amountMinor);
+                }
+
                 $external += $r->status !== CorrectionRecord::WITHDRAWN && $s->kind === Settlement::EXTERNAL_REFUND ? $s->amountMinor : 0;
             }
 
@@ -267,7 +298,57 @@ final class CorrectionQueries
 
         // An external refund carries no id of a payment refund, so a refund the totals show beyond those settled through aFina
         // may be it or another one: the open amount is then not known, rather than guessed from the totals.
-        return $external > 0 && $refundedInTotals > $viaAfina ? null : $open;
+        return $external > 0 && $refundedInTotals > $this->refundedOnce($db, $viaAfina) ? null : $open;
+    }
+
+    /**
+     * What the refunds settled, each counted at most at its own amount: a withdrawn correction and its replacement may
+     * both name the same part of a refund, so the two are not added (the larger counts, which leaves more of the
+     * overlap unknown rather than guessed). Withdrawn corrections of a chain of replacements are not added either.
+     *
+     * @param array<string, array{standing?: int, withdrawn?: array<int|string, int>}> $byRefund amount settled per refund uuid
+     */
+    private function refundedOnce(DbConnection $db, array $byRefund): int
+    {
+        $amounts = $byRefund === [] ? [] : $db->table('afina_refunds')->whereIn('uuid', array_keys($byRefund))->pluck('amount_minor', 'uuid')->all();
+
+        return array_sum(array_map(static fn (string $uuid, array $parts) => min(self::heldOnce($parts), (int) ($amounts[$uuid] ?? PHP_INT_MAX)), array_keys($byRefund), $byRefund));
+    }
+
+    /**
+     * Adds what a correction settled of a refund: standing ones add up, withdrawn ones are kept apart per correction.
+     *
+     * @param array{standing?: int, withdrawn?: array<int|string, int>}|null $parts
+     */
+    private static function hold(?array &$parts, bool $withdrawn, int|string $correction, int $amount): void
+    {
+        if ($withdrawn) {
+            $parts['withdrawn'][$correction] = ($parts['withdrawn'][$correction] ?? 0) + $amount;
+        } else {
+            $parts['standing'] = ($parts['standing'] ?? 0) + $amount;
+        }
+    }
+
+    /**
+     * What a refund is held for at least: the standing allocations, or the largest one a single withdrawn correction
+     * held when that is more. Successive replacements may each name the same part, so withdrawn ones are not summed here.
+     *
+     * @param array{standing?: int, withdrawn?: array<int|string, int>} $parts
+     */
+    private static function heldOnce(array $parts): int
+    {
+        return max([$parts['standing'] ?? 0, ...array_values($parts['withdrawn'] ?? [])]);
+    }
+
+    /**
+     * What a refund is held for at most: every allocation as a separate part. It differs from heldOnce() when more than
+     * one correction named the refund, and then aFina cannot tell a replacement of the same part from another part.
+     *
+     * @param array{standing?: int, withdrawn?: array<int|string, int>} $parts
+     */
+    private static function heldAtMost(array $parts): int
+    {
+        return ($parts['standing'] ?? 0) + array_sum($parts['withdrawn'] ?? []);
     }
 
     private static function appliedMinor(CorrectionRecord $r): int
@@ -509,7 +590,10 @@ final class CorrectionQueries
     /**
      * Confirmed refunds of the original's payments (linked to it, or of its orders) that no correction accounts for.
      *
-     * @return list<array{uuid: string, open: int, currency: string}>
+     * Several corrections naming a refund may name one part or separate parts: the amount open is then not known (null).
+     * `overlap` tells that the refund may be fully held (a review), otherwise some of it is open for sure (a correction).
+     *
+     * @return list<array{uuid: string, open: ?int, currency: string, overlap: bool}>
      */
     private function unallocatedRefunds(DbConnection $db, object $original): array
     {
@@ -519,19 +603,61 @@ final class CorrectionQueries
 
         $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))->where('status', 'confirmed')->orderBy('id')
             ->get(['uuid', 'amount_minor', 'currency'])->all();
-        $allocated = $refunds === [] ? [] : $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)
-            ->whereIn('ref', array_column($refunds, 'uuid'))->groupBy('ref')->selectRaw('ref, sum(amount_minor) as total')->pluck('total', 'ref')->all();
+        $parts = [];
+
+        foreach ($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')) as $s) {
+            self::hold($parts[$s['refund']], $s['withdrawn'], $s['correction'], $s['amount']);
+        }
+
         $open = [];
 
         foreach ($refunds as $r) {
-            $left = (int) $r->amount_minor - (int) ($allocated[$r->uuid] ?? 0);
+            $held = $parts[$r->uuid] ?? [];
+            $left = (int) $r->amount_minor - self::heldOnce($held);
+            $overlap = self::heldAtMost($held) !== self::heldOnce($held);
 
             if ($left > 0) {
-                $open[] = ['uuid' => (string) $r->uuid, 'open' => $left, 'currency' => (string) $r->currency];
+                $open[] = ['uuid' => (string) $r->uuid, 'open' => $overlap ? null : $left, 'currency' => (string) $r->currency,
+                    'overlap' => $overlap && (int) $r->amount_minor <= self::heldAtMost($held)];
             }
         }
 
         return $open;
+    }
+
+    /**
+     * REFUND settlements of the refunds, untagged or tagged, of any correction.
+     *
+     * @param list<string> $uuids
+     * @return list<array{refund: string, correction: int, amount: int, withdrawn: bool}>
+     */
+    private function refundSettlements(DbConnection $db, array $uuids): array
+    {
+        $rows = [];
+
+        // Chunked: one OR per refund would exceed the SQL expression depth limit of a large history.
+        foreach (array_chunk($uuids, 100) as $chunk) {
+            $rows = array_merge($rows, $db->table('afina_document_correction_settlements as s')->join('afina_document_corrections as c', 'c.id', '=', 's.correction_id')
+                ->where('s.kind', Settlement::REFUND)->where(static function ($q) use ($chunk) {
+                    $q->whereIn('s.ref', $chunk);
+
+                    foreach ($chunk as $uuid) {
+                        $q->orWhere('s.ref', 'like', $uuid . '#%');
+                    }
+                })->get(['s.ref', 's.amount_minor', 's.correction_id', 'c.status'])->all());
+        }
+
+        $out = [];
+
+        foreach ($rows as $r) {
+            $refund = Settlement::refundId((string) $r->ref);
+
+            if ($refund !== null && in_array($refund, $uuids, true)) {
+                $out[] = ['refund' => $refund, 'correction' => (int) $r->correction_id, 'amount' => (int) $r->amount_minor, 'withdrawn' => $r->status === CorrectionRecord::WITHDRAWN];
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -593,7 +719,8 @@ final class CorrectionQueries
             $status = SettlementRecord::SETTLED;
 
             if ($s->kind === Settlement::REFUND) {
-                $refund = $hasRefunds ? $db->table('afina_refunds')->where('uuid', $s->ref)->value('status') : null;
+                $refundId = Settlement::refundId((string) $s->ref);
+                $refund = $hasRefunds && $refundId !== null ? $db->table('afina_refunds')->where('uuid', $refundId)->value('status') : null;
                 $status = match ($refund) {
                     'confirmed' => SettlementRecord::SETTLED,
                     'failed' => SettlementRecord::VOID,

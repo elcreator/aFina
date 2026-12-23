@@ -709,7 +709,9 @@ $ledger->record(new Correction($invoiceId, 'example', $creditNoteExternalId, 'EU
 $ledger->block($reserved->id, 'second_correction_unsupported');
 
 // Money went back through aFina's refund, which a manager made: name it.
-$ledger->settle($reserved->id, new Settlement(Settlement::REFUND, $refundUuid, 4920, 'EUR', settledOn: '2027-01-19'));
+$ledger->settle($reserved->id, new Settlement(Settlement::REFUND, $refundUuid, 4000, 'EUR', settledOn: '2027-01-19'));
+// The rest of the same refund later, such as a top-up after an approved difference: tag it.
+$ledger->settle($reserved->id, new Settlement(Settlement::REFUND, $refundUuid . '#topup-1', 920, 'EUR', settledOn: '2027-01-25'));
 
 // The issuer voided the credit note: record its cancellation with DocumentRegistry::transition(), then take the
 // correction back, alone (withdraw()) or with the next credit note reserved under the same lock.
@@ -719,6 +721,10 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
 
 - **Installed.** `(new CorrectionQueries())->installed()` tells whether the ledger's tables exist, so a package can skip the ledger on an aFina whose migrations have not run yet. It never throws, and
   names no table for you: packages do not read kernel tables.
+- **Finding a correction.** `(new CorrectionQueries())->forDocument($creditNoteId)` returns the correction a correcting
+  document stands for, by the document's aFina id, whatever its status (also `withdrawn`), or null. A credit note of
+  several invoices stands for one correction of each: name the invoice, `forDocument($creditNoteId, $invoiceId)`, or it
+  is `document_ambiguous`. A cancellation in place is found by the invoice's own id.
 - **Transactions.** Each call locks the original first and is one transaction. Call it outside a transaction of your own
   that has read already, or the database may show it rows older than the lock.
 - **Identity.** Source and key are the correction's identity: report it again and nothing changes; other lines under the
@@ -752,13 +758,24 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   everything it held and stops counting. The same reason again returns it as stored; another is `conflict`. Its key
   cannot be reserved or recorded again (`not_pending`): the next credit note has its own key. `withdrawAndReserve()`
   withdraws and reserves the replacement in one transaction, so another worker cannot take the room in between; when
-  the replacement is refused, the correction stays issued. Settlements of a withdrawn correction stay where they are,
-  and a `withdrawn_settled` review duty asks a person where that money belongs. Do not send a credit note without a
+  the replacement is refused, the correction stays issued. Settlements of a withdrawn correction stay in its history,
+  and a `withdrawn_settled` review duty asks a person where that money belongs; an aFina refund it named no longer
+  counts as held by it, so the replacement can be settled by the same refund. When several corrections name one
+  refund, aFina cannot tell a replaced part from separate parts: a refund they may fully hold is a `review` duty
+  `refund_overlap_unknown` with no amount, and a refund with some part open either way is a `correction_due` with no
+  amount. Do not send a credit note without a
   reservation because an earlier one was voided: withdraw it.
 - **Never a refund.** Recording or settling a correction starts no refund and asks for none. Settle a credit with
   `REFUND` (an aFina refund of a payment linked to the document or made for its order), `EXTERNAL_REFUND` (with
   evidence), `OFFSET` (another recorded document), `RETAINED` (a balance the customer keeps) or `APPLIED` (the
   corrected document's own open amount); a debit with `PAYMENT`.
+- **A refund in parts.** A refund settles at most its own amount across the corrections that stand. Kind and ref are one
+  settlement's identity, and the same ref with another amount is `conflict`, so settle more of the same refund later,
+  such as a top-up the accountant refunds after an approved difference, under the ref `<refund uuid>#<tag>` (up to 64 of
+  `A-Za-z0-9._:-`; another tag is `refund_unknown`): the same tag again returns the stored part. aFina takes a tag rather
+  than raising the stored amount, so each part keeps its own day, actor and evidence, a retry of an earlier part still
+  returns it, and no stored settlement changes. More than the refund holds is `refund_exhausted`, more than the
+  correction is owed `exceeds_settleable`.
 - **A credit applied to the invoice it corrects.** When a credit note only lowers what the customer still owes on the
   invoice it corrects, settle it as `APPLIED` with the invoice's aFina id as ref: no money moves and no other document
   takes the credit. Examples: a Zoho credit note of a cancelled order whose invoice was never paid, applied to that
