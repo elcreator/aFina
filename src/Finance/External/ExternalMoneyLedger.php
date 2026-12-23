@@ -946,10 +946,7 @@ final class ExternalMoneyLedger
             return null;
         }
 
-        $row = $this->lock($movement->identityKey());
-        $row->insertedHere = true;
-
-        return $row;
+        return $this->lock($movement->identityKey());
     }
 
     /** The movement's row, locked: inserted now, or the one another worker inserted first. */
@@ -1009,10 +1006,7 @@ final class ExternalMoneyLedger
 
     private function reload(object $row): object
     {
-        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first();
-        $fresh->insertedHere = $row->insertedHere ?? false;
-
-        return $fresh;
+        return DB::table(self::TABLE)->where('id', $row->id)->first();
     }
 
     /** @param array<string, mixed> $values */
@@ -1025,15 +1019,15 @@ final class ExternalMoneyLedger
 
     private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null): void
     {
-        // A row this transaction inserted has no events of other transactions, so a plain read sees them all; a locking
-        // read of events not there yet would take a gap lock that deadlocks two first writers on InnoDB. Any other row
-        // needs a current read: a snapshot taken before the movement lock may miss an event a concurrent call appended.
-        $query = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq');
-        $last = (($row->insertedHere ?? false) ? $query : $query->lockForUpdate())->first(['id', 'seq']);
-        DB::table(self::EVENTS)->insert([
+        // The counter on the movement's row, which every caller holds locked, numbers the events: a read of the events
+        // themselves would take a gap lock on an empty range that deadlocks two first events on InnoDB. Read again with
+        // the lock, as $row may come from a snapshot taken before this call waited for it (MySQL repeatable read).
+        $last = DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq', 'last_event_id']);
+        $seq = (int) $last->last_event_seq + 1;
+        $id = DB::table(self::EVENTS)->insertGetId([
             'money_id' => $row->id,
-            'seq' => $last === null ? 1 : (int) $last->seq + 1,
-            'follows_id' => $last?->id,
+            'seq' => $seq,
+            'follows_id' => $last->last_event_id,
             'kind' => $kind,
             'amount_minor' => $amount,
             'applied_delta_minor' => $delta,
@@ -1042,6 +1036,9 @@ final class ExternalMoneyLedger
             'reason' => $reason,
             'created_at' => Carbon::now(),
         ]);
+        DB::table(self::TABLE)->where('id', $row->id)->update(['last_event_seq' => $seq, 'last_event_id' => $id]);
+        $row->last_event_seq = $seq;
+        $row->last_event_id = $id;
     }
 
     private function result(string $status, object $row, ?string $code = null): AdoptionResult
