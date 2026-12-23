@@ -55,12 +55,13 @@ final class SettlementLedger
             $stopped = $resume && $this->resumable() ? $db->table(SettlementQueries::IMPORTS)->where('period_id', $periodId)->orderByDesc('id')->lockForUpdate()->first() : null;
 
             // A complete reading, one that went round in circles, and one that stopped before its first page leave nothing to go on with.
-            if ($stopped === null || $stopped->status === 'complete' || $stopped->resume_cursor === null || $stopped->problem === SettlementImporter::ENDLESS) {
+            if ($stopped === null || $stopped->status === 'complete' || $stopped->resume_cursor === null) {
                 return (int) $db->table(SettlementQueries::IMPORTS)->insertGetId(['period_id' => $periodId, 'status' => 'running', 'started_at' => Carbon::now()]);
             }
 
             $id = (int) $db->table(SettlementQueries::IMPORTS)->insertGetId(['period_id' => $periodId, 'status' => 'running', 'started_at' => Carbon::now(),
-                'pages' => (int) $stopped->pages, 'as_of' => $stopped->as_of, 'balances' => $stopped->balances, 'resume_cursor' => $stopped->resume_cursor,
+                // The page that cut it short is read again and counted then.
+                'pages' => (int) $stopped->pages - ($stopped->problem === SettlementImporter::CUT_SHORT ? 1 : 0), 'as_of' => $stopped->as_of, 'balances' => $stopped->balances, 'resume_cursor' => $stopped->resume_cursor,
                 'resumed_from' => (int) $stopped->id]);
             // Its sightings make the movements of the pages read before part of this reading, so a complete one lacks none of them.
             $db->table(SettlementQueries::SIGHTINGS)->insertUsing(['entry_id', 'import_id', 'as_of'], $db->table(SettlementQueries::SIGHTINGS)

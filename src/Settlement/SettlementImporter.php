@@ -61,8 +61,9 @@ final class SettlementImporter
                     $told = self::told($told, $balance);
                 }
 
-                // An incomplete page is read again; the last one leaves nothing to go on with.
-                $this->ledger->store($import, $page, $page->complete ? $page->next : $request->cursor, array_values($told));
+                // An incomplete page is read again; the last one, and one that leads back to a page read already, leave nothing to go on with.
+                $loops = $page->complete && $page->next !== null && in_array($page->next, [...$read, $request->cursor], true);
+                $this->ledger->store($import, $page, $loops ? null : ($page->complete ? $page->next : $request->cursor), array_values($told));
                 $balances = $told;
 
                 if (!$page->complete || $page->next === null) {

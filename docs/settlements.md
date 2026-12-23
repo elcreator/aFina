@@ -79,7 +79,8 @@ and, on any page, a `SettlementBalance` per balance and currency. The package us
 - Set `complete: false` when a row or an amount cannot be read. Throw when the provider cannot be asked.
 - An incomplete page may say why with `reason`, one of `SettlementPage::REASONS`: `permission_missing`,
   `report_not_ready`, `unreadable_movement` or `other`, and a short `note`. Secrets in the note are masked and it is cut
-  to 200 bytes, but it is shown to the operator as it is: no names, addresses or other data of customers.
+  to 200 bytes, but it is shown to the operator as it is: no names, addresses or other data of customers. Keep it the
+  same for the same cause, since a new reason or note is a new question in the review.
 - A balance the provider does not tell is `Unavailable`. Do not calculate it from the movements: it would always fit.
 
 ```php
@@ -105,7 +106,8 @@ takes over the pages, movements, balances and `asOf` read before, so a complete 
 and lacks none of the earlier movements. The stopped reading stays recorded as it was. A period whose newest reading is
 complete, went round in circles or stopped before its first page is read from the start, as without `resume`.
 
-`maxPages` counts the pages of one call. A killed reading cannot be told from one still running: resuming
+`maxPages` counts the pages of one call, and a reading it stopped can be resumed, so a long period can be read in
+parts. A killed reading cannot be told from one still running: resuming
 one that still runs reads the rest of the period twice, which changes nothing recorded. Before the migration
 `2027_01_12_000001_add_afina_settlement_import_resume` a reading is never resumed and keeps no reason.
 

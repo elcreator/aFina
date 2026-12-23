@@ -95,11 +95,14 @@ it('reads an incomplete page again, and keeps why it was incomplete for the oper
 
     expect($item->title)->toBe('fakepay: the report from 2027-01-01 is not complete: a permission is missing')->and($item->remedy)->toContain('missing permission')
         ->and($item->details)->toMatchArray(['reason' => SettlementPage::PERMISSION_MISSING, 'note' => 'The key lacks balance_transactions:read']);
+    expect((string) afinaManagerGet(['tab' => 'reviews', 'source' => SettlementReviews::KEY, 'case' => $item->id])->getContent())
+        ->toContain('a permission is missing')->toContain('note: The key lacks balance_transactions:read');
 
     $this->source->cutAt = null;
     $statement = ($this->resume)('2027-01');
 
     expect($this->source->asked)->toBe([1, 2, 2, 3, 4, 5])->and($statement->complete)->toBeTrue()->and($statement->reason)->toBeNull()
+        ->and((int) ($this->imports)()->last()->pages)->toBe(5)
         ->and($statement->line('EUR')->state)->toBe(SettlementLine::BALANCED)->and(($this->codes)())->toBe([]);
 });
 
@@ -132,6 +135,17 @@ it('reads from the start without resume, after a complete reading, and after one
     'complete before' => [static fn (AfinaFakeSettlements $s) => null, true],
     'endless before' => [static fn (AfinaFakeSettlements $s) => $s->loop = true, true],
 ]);
+
+it('reads a long period in parts of at most maxPages pages', function () {
+    $request = afinaMonth('2027-01');
+    $read = fn () => $this->importer->import($request->scope, $request->from, $request->to, 2, true);
+
+    expect($read()->problem)->toBe(SettlementImporter::ENDLESS)->and($read()->problem)->toBe(SettlementImporter::ENDLESS);
+    $statement = $read();
+
+    expect($this->source->asked)->toBe([1, 2, 3, 4, 5])->and($statement->complete)->toBeTrue()->and($statement->line('EUR')->state)->toBe(SettlementLine::BALANCED)
+        ->and((int) ($this->imports)()->last()->pages)->toBe(5)->and(($this->codes)())->toBe([]);
+});
 
 it('masks secrets in a reason note, bounds it, and refuses a reason that does not fit', function () {
     $secret = 'sk_' . 'live_' . str_repeat('a1B2', 10);
