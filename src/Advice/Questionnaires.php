@@ -97,9 +97,10 @@ final class Questionnaires
      * Drafts a request. Nobody but the owner sees it until it is shared.
      *
      * @param list<string> $subjects setting ids of decisions the setup checks list as open for this connection
+     * @param ?string $reason null when none was given
      * @throws QuestionnaireException NOT_FOUND for an unknown connection or a question it does not have, INVALID
      */
-    public function draft(string $connectionId, int $recipientUserId, string $recipientName, array $subjects, string $actor, ?string $effectiveOn = null, ?string $timeZone = null): string
+    public function draft(string $connectionId, int $recipientUserId, string $recipientName, array $subjects, string $actor, ?string $effectiveOn = null, ?string $timeZone = null, ?string $reason = null): string
     {
         $connection = $this->connectionOf($connectionId);
 
@@ -133,9 +134,9 @@ final class Questionnaires
             'updated_at' => $now,
         ];
 
-        $this->db()->transaction(function (DbConnection $db) use ($row, $actor) {
+        $this->db()->transaction(function (DbConnection $db) use ($row, $actor, $reason) {
             $pk = (int) $db->table(self::TABLE)->insertGetId($row);
-            $this->event($db, $pk, null, 'drafted', 1, $actor, null, ['questions' => array_column(json_decode($row['items'], true), 'subject')]);
+            $this->event($db, $pk, null, 'drafted', 1, $actor, $this->reason($reason), ['questions' => array_column(json_decode($row['items'], true), 'subject')]);
         });
 
         return $id;
@@ -210,9 +211,10 @@ final class Questionnaires
      * question that it was put to the accountant.
      *
      * @param ?string $expiresOn the last day (Y-m-d); null or empty: {@see DEFAULT_DAYS} from today
+     * @param ?string $reason null when none was given
      * @throws QuestionnaireException STALE when the draft or what it shows changed since the preview
      */
-    public function share(string $id, string $hash, ?string $expiresOn, string $actor): void
+    public function share(string $id, string $hash, ?string $expiresOn, string $actor, ?string $reason = null): void
     {
         $row = $this->row($id);
 
@@ -236,7 +238,7 @@ final class Questionnaires
             throw new QuestionnaireException(QuestionnaireException::INVALID, 'The request ends on a day (Y-m-d) from today to ' . self::MAX_DAYS . ' days ahead.');
         }
 
-        $this->db()->transaction(function (DbConnection $db) use ($row, $expiresOn, $actor, $today) {
+        $this->db()->transaction(function (DbConnection $db) use ($row, $expiresOn, $actor, $today, $reason) {
             $updated = $db->table(self::TABLE)->where('id', $row->id)->where('revision', $row->revision)->where('state', self::DRAFT)
                 ->update(['state' => self::SHARED, 'expires_at' => Carbon::parse($expiresOn . ' 23:59:59.999', 'UTC'), 'shared_at' => $today, 'updated_at' => $today]);
 
@@ -244,7 +246,7 @@ final class Questionnaires
                 throw new QuestionnaireException(QuestionnaireException::STALE, 'Somebody changed the request meanwhile: read it again.');
             }
 
-            $this->event($db, (int) $row->id, null, 'shared', (int) $row->revision, $actor, null, ['expires_on' => $expiresOn]);
+            $this->event($db, (int) $row->id, null, 'shared', (int) $row->revision, $actor, $this->reason($reason), ['expires_on' => $expiresOn]);
         });
 
         $notes = $this->app->make(AdviceNotes::class);
@@ -504,17 +506,29 @@ final class Questionnaires
     }
 
     /**
+     * Whether this actor could review the answer now, refused exactly as accept() would refuse. Writes nothing.
+     *
+     * @return bool true when an earlier acceptance changed the setting already: accepting again only records it
+     * @throws QuestionnaireException
+     */
+    public function checkReview(int $answerId, string $actor): bool
+    {
+        return $this->reviewable($answerId, $actor, false)[3] !== null;
+    }
+
+    /**
      * Accepts an answer after review. With the token of {@see previewAnswer()} the proposed value is applied through
      * the settings history with the reason (applied, or planned while the request's date lies ahead); without it the
      * advice is recorded and no setting changes. Either way the decision is recorded as advised in the advice notes.
      *
+     * @param ?string $reason null: the owner chose to give none, which is stored as none; blank text is refused
      * @return array{status: string, change: ?int} status: accepted, applied or planned
      * @throws QuestionnaireException OUTDATED, INVALID; SettingException from the settings history, nothing recorded then
      */
-    public function accept(int $answerId, string $actor, string $reason, ?string $token = null): array
+    public function accept(int $answerId, string $actor, ?string $reason, ?string $token = null): array
     {
         [$row, $answer, $claim, $change] = $this->reviewable($answerId, $actor);
-        $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is accepted.');
+        $reason = $this->reviewReason($reason, 'Say why the answer is accepted.');
 
         if ($change === null && $token !== null) {
             $proposal = $this->proposal($row, $answer) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'This answer proposes no value of a setting to apply.');
@@ -564,8 +578,12 @@ final class Questionnaires
         return ['status' => $status, 'change' => $change?->id];
     }
 
-    /** Turns an answer down. The question stays open. */
-    public function reject(int $answerId, string $actor, string $reason): void
+    /**
+     * Turns an answer down. The question stays open.
+     *
+     * @param ?string $reason as for {@see accept()}
+     */
+    public function reject(int $answerId, string $actor, ?string $reason): void
     {
         [$row, $answer, $claim, $change] = $this->reviewable($answerId, $actor);
 
@@ -574,7 +592,7 @@ final class Questionnaires
                 'questionnaire_reject_applied');
         }
 
-        $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is turned down.');
+        $reason = $this->reviewReason($reason, 'Say why the answer is turned down.');
         $evidence = $this->evidence();
         $basis = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, $answer->source === self::ACCOUNTANT ? DecisionEvidence::RESPONSE : DecisionEvidence::OFFLINE);
         $this->review($row, $answerId, $claim, function (DbConnection $db, object $current) use ($row, $answer, $actor, $reason, $evidence, $basis): void {
@@ -1021,7 +1039,7 @@ final class Questionnaires
      * @return array{0: object, 1: object, 2: ?object, 3: ?SettingChange} the request, an answer that can be reviewed now,
      *         the claim of an acceptance that stopped half way and the setting change it made
      */
-    private function reviewable(int $answerId, string $actor): array
+    private function reviewable(int $answerId, string $actor, bool $record = true): array
     {
         [$row, $answer] = $this->answerOf($answerId);
 
@@ -1048,7 +1066,7 @@ final class Questionnaires
         $status = $this->statusOf($row, $answerId);
 
         if ($status === self::OUTDATED) {
-            if (!$this->hasEvent($answerId, 'outdated')) {
+            if ($record && !$this->hasEvent($answerId, 'outdated')) {
                 $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, $answerId, 'outdated', (int) $row->revision, $actor,
                     'The setting or the question changed since it was answered.'));
             }
@@ -1177,10 +1195,10 @@ final class Questionnaires
         return $e !== null && $e->event === self::CLAIM ? $e : null;
     }
 
-    /** The setting change an acceptance of the answer made, found by the reason it was given. */
+    /** The setting change an acceptance of the answer made, found by the reason it was given: stored without the last space when the owner gave none. */
     private function changeOf(object $row, int $answerId): ?SettingChange
     {
-        $found = $this->db()->table('afina_setting_changes')->where('reason', 'like', self::changeReason($row, $answerId) . '%')
+        $found = $this->db()->table('afina_setting_changes')->where('reason', 'like', rtrim(self::changeReason($row, $answerId)) . '%')
             ->where('status', '!=', SettingChange::CANCELLED)->orderByDesc('id')->first();
 
         return $found === null ? null : SettingChange::fromRow($found);
@@ -1525,6 +1543,12 @@ final class Questionnaires
         $effective = $row->effective_on === null ? null : EffectiveDate::on((string) $row->effective_on, (string) $row->time_zone);
 
         return $effective !== null && $effective->at > new \DateTimeImmutable(Carbon::now()->utc()->format('Y-m-d H:i:s.u'), new \DateTimeZone('UTC')) ? $effective : null;
+    }
+
+    /** @throws QuestionnaireException when text was asked for and is blank; null means the owner gave none */
+    private function reviewReason(?string $reason, string $missing): ?string
+    {
+        return $reason === null ? null : ($this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, $missing));
     }
 
     private function reason(?string $reason): ?string

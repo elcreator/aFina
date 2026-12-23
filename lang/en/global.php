@@ -925,6 +925,7 @@ return [
     'ui_questions_answer_rejected' => 'Turned down',
     'ui_questions_answer_undone' => 'Undone',
     'ui_questions_reviewed' => 'Reviewed :time by :by. Reason: :reason',
+    'ui_questions_reviewed_no_reason' => 'Reviewed :time by :by. No reason was given.',
     'ui_questions_change' => 'Change :id in the settings history',
     'ui_questions_late_change' => 'A setting change for this answer landed after its review, although the review applied none.',
     'ui_questions_preview' => 'What applying the value would change',
