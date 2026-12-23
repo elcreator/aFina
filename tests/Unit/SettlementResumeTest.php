@@ -121,6 +121,42 @@ it('takes over no movement of the incomplete page it reads again', function () {
     expect($statement->complete)->toBeTrue()->and($listed)->toBe(['txn_1', 'txn_3', 'txn_4', 'txn_5'])->and((int) $resumed->pages)->toBe(4);
 });
 
+it('counts no movement of an incomplete page that the page no longer lists when read again', function () {
+    $this->source->balance('2027-01', '0', '40');
+    $this->source->cutAt = 2;
+    afinaReadMonth($this->importer, '2027-01');
+
+    unset($this->source->entries['txn_2']);
+    $this->source->cutAt = null;
+    $statement = ($this->resume)('2027-01');
+
+    expect($statement->complete)->toBeTrue()->and($statement->line('EUR')->state)->toBe(SettlementLine::BALANCED)->and(($this->codes)())->toBe([])
+        ->and($this->queries->find(afinaSettleScope(), 'txn_2'))->toBeNull();
+});
+
+it('records a movement of an incomplete page once, when the page is read again complete', function () {
+    $this->source->cutAt = 2;
+    afinaReadMonth($this->importer, '2027-01');
+    $this->source->cutAt = null;
+    ($this->resume)('2027-01');
+    $entry = DB::table('afina_settlement_entries')->where('source_id', 'txn_2')->value('id');
+
+    expect(DB::table('afina_settlement_revisions')->where('entry_id', $entry)->pluck('origin')->all())->toBe(['reported'])->and(($this->codes)())->toBe([]);
+});
+
+it('changes no known movement by what an incomplete page reports of it', function () {
+    afinaReadMonth($this->importer, '2027-01');
+
+    $this->source->add(afinaMovement('txn_2', 'charge', '20', '2027-01-02'));
+    $this->source->asOf = '2027-03-11T08:00:00.000Z';
+    $this->source->cutAt = 2;
+    $statement = afinaReadMonth($this->importer, '2027-01');
+
+    expect($statement->problem)->toBe(SettlementImporter::CUT_SHORT)->and($statement->line('EUR')->state)->toBe(SettlementLine::BALANCED)
+        ->and($this->queries->find(afinaSettleScope(), 'txn_2')->entry->amount->toDecimalString())->toBe('10.00')
+        ->and(DB::table('afina_settlement_revisions')->count())->toBe(5)->and(($this->codes)())->toBe([]);
+});
+
 it('takes over no balance of the incomplete page it reads again', function () {
     $this->source->cutAt = 1;
     $this->source->asOf = '2027-03-01T00:00:00.000Z';

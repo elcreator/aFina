@@ -88,7 +88,7 @@ final class SettlementLedger
     }
 
     /**
-     * Records a page. The same page again changes nothing.
+     * Records a page. The same page again changes nothing, and an incomplete one records none of its movements.
      *
      * @param array<string, mixed>|null $resumeAt the cursor to go on from should the reading stop now; null when nothing is left
      * @param list<array<string, int|string>>|null $balances all told so far, as for finish(); null keeps those recorded
@@ -100,7 +100,9 @@ final class SettlementLedger
         $this->db()->transaction(function (DbConnection $db) use ($importId, $page, $resumeAt, $balances, $cursor) {
             [$import, $period] = $this->running($db, $importId);
             $scope = SettlementScope::ofRow($period)->toArray();
-            $ids = array_values(array_unique(array_map(static fn (SettlementEntry $e) => $e->sourceId, $page->entries)));
+            // An incomplete page puts none of its movements in effect: they are recorded when it is read again complete.
+            $entries = $page->complete ? $page->entries : [];
+            $ids = array_values(array_unique(array_map(static fn (SettlementEntry $e) => $e->sourceId, $entries)));
             // One order for all, so that two readings wait for each other instead of blocking.
             sort($ids, SORT_STRING);
             $heads = $listed = [];
@@ -127,7 +129,7 @@ final class SettlementLedger
 
             $touched = [];
 
-            foreach ($page->entries as $entry) {
+            foreach ($entries as $entry) {
                 $head = $heads[$entry->sourceId];
                 $before = [$head->posted_at, $head->payout_id, $head->transfer_id];
 

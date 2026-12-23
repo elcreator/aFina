@@ -76,7 +76,8 @@ and, on any page, a `SettlementBalance` per balance and currency. The package us
 - Report every movement posted in the period, whatever its kind. One of another period may be reported too, such as one a
   payout carried.
 - `asOf` is up to when the provider's data was complete. A reading from before the end of the period is partial.
-- Set `complete: false` when a row or an amount cannot be read. Throw when the provider cannot be asked.
+- Set `complete: false` when a row or an amount cannot be read. None of the page's movements is recorded then, not even
+  the readable ones: they are when the page is read again complete. Throw when the provider cannot be asked.
 - An incomplete page may say why with `reason`, one of `SettlementPage::REASONS`: `permission_missing`,
   `report_not_ready`, `unreadable_movement` or `other`, and a short `note`. Secrets in the note are masked and it is cut
   to 200 bytes, but it is shown to the operator as it is: no names, addresses or other data of customers. Keep it the
@@ -104,7 +105,7 @@ Each stored page records the cursor to go on from: the next page's, or its own w
 page: the source threw, a page was incomplete, or the process was killed. It asks the source from that cursor, and
 takes over the pages, movements, balances and `asOf` of the complete pages read before, so a complete resumed reading
 counts every page once and lacks none of the earlier movements. An incomplete page counts for nothing: what it listed or
-told is taken from it when it is read again. The stopped reading stays recorded as it was. A period whose newest reading is
+told is taken from it when it is read again, so a movement it no longer lists then is not counted. The stopped reading stays recorded as it was. A period whose newest reading is
 complete, went round in circles or stopped before its first page is read from the start, as without `resume`.
 
 `maxPages` counts the pages of one call, and a reading it stopped can be resumed, so a long period can be read in

@@ -8,6 +8,8 @@
   was stored complete. A page is now stored only after its balances were checked against those told before. New migration
   `2027_01_12_000001_add_afina_settlement_import_resume` (columns of `afina_settlement_imports`, and `page` of
   `afina_settlement_sightings`).
+- Changed: an incomplete settlement page records none of its movements, in any reading: they are recorded, and correct
+  what is known, when the page is read again complete. Movements recorded from incomplete pages before stay as they are.
 - Added: `SettlementPage` takes a `reason` for an incomplete page (`SettlementPage::REASONS`: `permission_missing`,
   `report_not_ready`, `unreadable_movement`, `other`) and a short `note`, masked. The reading keeps them,
   `SettlementStatement` has `reason` and `note`, and the `SETTLEMENT_PARTIAL` review names the reason in its title and
