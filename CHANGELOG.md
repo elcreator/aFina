@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: [capabilities of a package without a connection](docs/accounting-capabilities.md#a-package-without-a-connection).
+  `CapabilityRegistry::registerPackage($provider, $areas, $declaration)` registers a declaration for the areas a package
+  answers on the site; a line of another area refuses it. `CapabilityRegistry::siteOverview()` shows, area by area, the
+  lines of such packages in place of the kernel's and Finance's, which stay where a package's declaration is refused or
+  has no line for the area. The kernel and Finance register theirs with `registerKernel()` (internal).
 - Added: an optional [treatment of internal captures](docs/payment-events.md#treatment). `InternalCapture` takes a
   `CaptureTreatment` (role `payment`, `discount` or `review`; voucher treatment `single_purpose`, `multi_purpose`,
   `promotional`, `customer_credit` or `unknown`; the source's movement reference), checked against fixed lists, with

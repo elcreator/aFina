@@ -78,6 +78,10 @@ What the law asks for, whatever a package does:
 The table is written from `KernelCapabilities` and `FinanceCapabilities`, and a test compares the two. After a change,
 run `tests/Unit/AccountingCapabilitiesTest.php` with `AFINA_WRITE_DOCS=1` and raise the revision of the declaration.
 
+Where an installed package without a connection declares an area (see
+[A package without a connection](#a-package-without-a-connection)), `siteOverview()` shows its lines for that area in
+place of these, e.g. a voucher package's instead of "aFina does not classify vouchers".
+
 ## Declaring the capabilities of a package
 
 Register the declaration under the provider id of your connections. It works for connectors, payment providers and
@@ -152,6 +156,34 @@ $this->app->afterResolving(CapabilityRegistry::class, static fn (CapabilityRegis
 
 A shop with several companies has a connection for each. Ask about the connection of the company concerned.
 
+## A package without a connection
+
+A package that has no connection, such as a gift card package, declares the areas it answers for the whole site with
+`registerPackage()`. Its lines for those areas then replace the kernel's in `siteOverview()`.
+
+```php
+<?php
+
+use Elcreator\aFina\Capabilities\CapabilityArea;
+use Elcreator\aFina\Capabilities\CapabilityDeclaration;
+use Elcreator\aFina\Capabilities\CapabilityRegistry;
+
+$this->app->afterResolving(CapabilityRegistry::class, static function (CapabilityRegistry $registry) {
+    // An older aFina has the registry without this call; it keeps its own line.
+    if (method_exists($registry, 'registerPackage')) {
+        $registry->registerPackage('example_vouchers', [CapabilityArea::VOUCHER], static fn () => new CapabilityDeclaration(
+            provider: 'example_vouchers', package: 'example/vouchers', revision: 1, capabilities: [/* voucher lines only */]));
+    }
+});
+```
+
+- **Its areas only.** A line of an area the package did not name refuses the whole declaration. A package never
+  replaces what the kernel says about another area.
+- **Refused or silent.** Where the declaration is refused, registered twice, or has no line for the area, the kernel's
+  line stays and `error()` says why.
+- **Two packages of one area** are shown side by side, sorted by provider id; neither hides the other.
+- The declaration has no connection, so it has no live state: `siteOverview()` and `declared()` give its declared levels.
+
 ## Asking about a connection
 
 ```php
@@ -172,6 +204,7 @@ $answer->unmet;       // what to switch on or grant, each with its remedy
 $answer->manualRoute; // what a person does meanwhile
 
 $registry->overview($connection, 'SK'); // every declared case and every gap
+$registry->siteOverview('SK');          // what the kernel and packages without a connection do, area by area
 $registry->requirements($query);        // what the law asks for, from docs/legal-basis.md of the packages
 ```
 

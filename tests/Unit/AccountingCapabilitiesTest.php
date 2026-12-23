@@ -422,3 +422,100 @@ it('lists entities nobody declared as unverified in the matrix and keeps its cel
         ->and(substr_count($text, "\n"))->toBe(4 + count(Area::cases()))
         ->and($text)->toStartWith("Format 1. Declarations: `books` of example/books, revision 1.\n");
 });
+
+/** The kernel and Finance as the service providers register them, with an optional package of the voucher area. */
+function afinaCapSite(?Closure $package = null): CapabilityRegistry
+{
+    $app = afinaBoot();
+    (new aFinaServiceProvider($app))->register();
+    (new FinanceServiceProvider($app))->register();
+
+    if ($package !== null) {
+        $app->afterResolving(CapabilityRegistry::class, $package);
+    }
+
+    return $app->make(CapabilityRegistry::class);
+}
+
+function afinaCapVoucherLine(array $override = []): Capability
+{
+    return afinaCapLine(Area::VOUCHER, Type::ANY, Level::ASSISTED, $override + ['limits' => ['Classifies each gift card as a manager approved it.'],
+        'manualRoute' => 'Classify the cards waiting for review.']);
+}
+
+/** @return array<string, list<array{0: string, 1: string}>> provider and level per area/transaction */
+function afinaCapSiteMap(CapabilityRegistry $registry): array
+{
+    $by = [];
+
+    foreach ($registry->siteOverview() as $a) {
+        $by["{$a->query->area->value}/{$a->query->transaction->value}"][] = [$a->provider, $a->level->value];
+    }
+
+    return $by;
+}
+
+it('shows the kernel and Finance for the site, with the kernel voucher line while no package declares vouchers', function () {
+    $registry = afinaCapSite();
+    $voucher = array_values(array_filter($registry->siteOverview(), static fn (CapabilityAnswer $a) => $a->query->area === Area::VOUCHER));
+    $declared = array_merge(...array_map(static fn ($d) => $d->capabilities, $registry->all()));
+    $cells = array_values(array_unique(array_map(static fn (Capability $c) => "{$c->area->value}/{$c->transaction->value}", $declared)));
+
+    expect($voucher)->toHaveCount(1)
+        ->and([$voucher[0]->provider, $voucher[0]->level, $voucher[0]->reason])->toBe(['afina', Level::UNVERIFIED, null])
+        ->and($voucher[0]->capability->limits)->toBe(['aFina does not classify vouchers.'])
+        ->and(array_keys(afinaCapSiteMap($registry)))->toEqualCanonicalizing($cells)
+        ->and(afinaCapSiteMap($registry)['payment/sale'])->toBe([['afina_finance', 'automated']])
+        ->and(afinaCapSiteMap($registry)['retention/any'])->toBe([['afina', 'assisted']]);
+});
+
+it('shows the declaration of a package without a connection in place of the kernel line for its area', function () {
+    $registry = afinaCapSite(static fn (CapabilityRegistry $r) => $r->registerPackage('avoucher', [Area::VOUCHER],
+        static fn () => new CapabilityDeclaration('avoucher', 'elcreator/avoucher', 1, [afinaCapVoucherLine()])));
+    $by = afinaCapSiteMap($registry);
+    $voucher = array_values(array_filter($registry->siteOverview('SK'), static fn (CapabilityAnswer $a) => $a->query->area === Area::VOUCHER));
+
+    expect($by['voucher/any'])->toBe([['avoucher', 'assisted']])
+        ->and($voucher[0]->capability->limits)->toBe(['Classifies each gift card as a manager approved it.'])
+        ->and($voucher[0]->reason)->toBe(Reason::JURISDICTION_UNTESTED)
+        ->and($by['payment/sale'])->toBe([['afina_finance', 'automated']])
+        ->and($by)->toEqual(array_replace(afinaCapSiteMap(afinaCapSite()), ['voucher/any' => [['avoucher', 'assisted']]]))
+        ->and($registry->error('avoucher'))->toBeNull()
+        ->and($registry->declared('avoucher', new CapabilityQuery(Area::VOUCHER))->level)->toBe(Level::ASSISTED);
+});
+
+it('keeps the kernel line when the package declaration is refused, names no area or answers outside its areas', function (Closure $register, string $error) {
+    $registry = afinaCapSite($register);
+
+    expect(afinaCapSiteMap($registry)['voucher/any'])->toBe([['afina', 'unverified']])
+        ->and($registry->error('avoucher'))->toContain($error)
+        ->and(afinaCapSiteMap($registry))->toEqual(afinaCapSiteMap(afinaCapSite()));
+})->with([
+    'refused' => [static fn (CapabilityRegistry $r) => $r->registerPackage('avoucher', [Area::VOUCHER],
+        static fn () => new CapabilityDeclaration('avoucher', 'elcreator/avoucher', 1, [afinaCapVoucherLine(['evidence' => null])])), 'needs evidence'],
+    'no area' => [static fn (CapabilityRegistry $r) => $r->registerPackage('avoucher', [],
+        static fn () => new CapabilityDeclaration('avoucher', 'elcreator/avoucher', 1, [afinaCapVoucherLine()])), 'names the areas'],
+    'another area' => [static fn (CapabilityRegistry $r) => $r->registerPackage('avoucher', [Area::VOUCHER],
+        static fn () => new CapabilityDeclaration('avoucher', 'elcreator/avoucher', 1, [afinaCapVoucherLine(), afinaCapLine(Area::TAX, Type::SALE)])), 'area tax'],
+    'twice' => [static function (CapabilityRegistry $r) {
+        foreach ([1, 2] as $revision) {
+            $r->registerPackage('avoucher', [Area::VOUCHER], static fn () => new CapabilityDeclaration('avoucher', 'elcreator/avoucher', $revision, [afinaCapVoucherLine()]));
+        }
+    }, 'More than one'],
+]);
+
+it('shows two packages of one area side by side and answers an area nobody declares as not declared', function () {
+    $registry = new CapabilityRegistry();
+
+    foreach (['bvoucher', 'avoucher'] as $provider) {
+        $registry->registerPackage($provider, [Area::VOUCHER], static fn () => new CapabilityDeclaration($provider, "elcreator/{$provider}", 1, [afinaCapVoucherLine()]));
+    }
+
+    $answers = $registry->siteOverview();
+    $fx = array_values(array_filter($answers, static fn (CapabilityAnswer $a) => $a->query->area === Area::FX));
+
+    expect(array_map(static fn (CapabilityAnswer $a) => $a->provider, array_values(array_filter($answers, static fn ($a) => $a->query->area === Area::VOUCHER))))
+        ->toBe(['avoucher', 'bvoucher'])
+        ->and($answers)->toHaveCount(count(Area::cases()) + 1)
+        ->and([$fx[0]->provider, $fx[0]->level, $fx[0]->reason])->toBe(['afina', Level::UNVERIFIED, Reason::NOT_DECLARED]);
+});
