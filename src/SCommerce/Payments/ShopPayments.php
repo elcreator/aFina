@@ -14,6 +14,7 @@ use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Internal\InternalRefund;
 use Elcreator\aFina\Finance\Internal\InternalRefundExceedsCapture;
+use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Illuminate\Database\Eloquent\Model;
@@ -270,36 +271,52 @@ final class ShopPayments
         $parent ??= self::parentOf($row);
         $parents = $parent !== null ? collect([$parent]) : (self::parentRef($row) !== '' ? collect() : $this->rows()->where('order_id', $row->order_id)
             ->where('provider', $row->provider)->whereIn('kind', self::KINDS)->where('status', 'captured')->orderBy('id')->get());
-        $payments = $parents->isEmpty() ? collect() : DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => ''])
-            ->whereIn('remote_payment_id', $parents->map(static fn ($p) => 'ledger:' . $p->id)->all())->orderBy('id')->get()
+        $find = static fn (bool $lock) => $parents->isEmpty() ? collect() : DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => ''])
+            ->whereIn('remote_payment_id', $parents->map(static fn ($p) => 'ledger:' . $p->id)->all())->orderBy('id')->when($lock, static fn ($q) => $q->lockForUpdate())->get()
             ->filter(static fn ($p) => $p->currency === $money->currency)->keyBy('remote_payment_id');
-        $holds = static fn (object $p): int => (int) $p->captured_minor - (int) $p->refunded_minor;
-        $payment = $payments->first(static fn ($p) => $holds($p) >= $money->amount_minor);
+        $payments = $find(false);
 
-        // None counted in Finance: money it never had, or a capture still to come, which takes this refund when recorded.
-        if ($payments->isEmpty() || ($payment === null && $parents->contains(fn ($p) => !$payments->has('ledger:' . $p->id) && self::isNew($p, $cursor) && !$this->writtenByAfina($p)))) {
+        // None counted in Finance: money it never had.
+        if ($payments->isEmpty()) {
             return false;
         }
 
+        $holds = static fn (object $p): int => (int) $p->captured_minor - (int) $p->refunded_minor;
         $reason = OrderMapper::json($row->metadata ?? null)['reason'] ?? null;
         $now = Carbon::now();
-        $payment ??= $payments->sortByDesc($holds)->first();
+        $payment = null;
 
         try {
-            $refund = new InternalRefund(
-                source: self::SOURCE,
-                reference: $reference,
-                captureReference: (string) $payment->remote_payment_id,
-                money: $money,
-                reason: is_string($reason) ? mb_strcut(trim($reason), 0, 255, 'UTF-8') : '',
-                occurredAt: Timestamp::format($row->created_at === null ? $now : Carbon::parse($row->created_at)->min($now)),
-            );
+            return DB::transaction(function () use ($find, $payments, $holds, $parents, $cursor, $money, $reference, $reason, $row, $now, &$payment): bool {
+                // Chosen and recorded under the order's lock, against balances read under it: a refund recorded meanwhile counts.
+                $order = static fn ($p): string => implode('|', [$p->environment, $p->commerce_source, $p->order_local_type, $p->order_local_id]);
+                $payments->unique($order)->sortBy($order)->each(static function ($p): void {
+                    OrderMoneyLock::ofPayment($p);
+                });
+                $payments = $find(true);
+                $payment = $payments->first(static fn ($p) => $holds($p) >= $money->amount_minor);
 
-            if ($holds($payment) < $money->amount_minor) {
-                throw new InternalRefundExceedsCapture('The refund is more than its payment still holds.');
-            }
+                // A capture still to come takes this refund when recorded.
+                if ($payments->isEmpty() || ($payment === null && $parents->contains(fn ($p) => !$payments->has('ledger:' . $p->id) && self::isNew($p, $cursor) && !$this->writtenByAfina($p)))) {
+                    return false;
+                }
 
-            return DB::transaction(fn (): bool => !$this->payments->refund($refund)->duplicate());
+                $payment ??= $payments->sortByDesc($holds)->first();
+                $refund = new InternalRefund(
+                    source: self::SOURCE,
+                    reference: $reference,
+                    captureReference: (string) $payment->remote_payment_id,
+                    money: $money,
+                    reason: is_string($reason) ? mb_strcut(trim($reason), 0, 255, 'UTF-8') : '',
+                    occurredAt: Timestamp::format($row->created_at === null ? $now : Carbon::parse($row->created_at)->min($now)),
+                );
+
+                if ($holds($payment) < $money->amount_minor) {
+                    throw new InternalRefundExceedsCapture('The refund is more than its payment still holds.');
+                }
+
+                return !$this->payments->refund($refund)->duplicate();
+            });
         } catch (InternalRefundExceedsCapture) {
             // A person decides; the scan goes on.
             $this->manual?->exceeds($row, $payment, $money);

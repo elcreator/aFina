@@ -16,6 +16,8 @@
   the refunds the shop recorded of it in the same transaction: a failure refuses the decision and keeps it open.
   The scan reads ledger rows of every status, so a review closes by itself when the shop took its row back even if
   sCommerce's event was missed.
+  A return chooses its payment under the order's lock against balances read under it, so a concurrent refund does
+  not open a review when another payment of the method holds all of it.
 - Added: [money reported by a person](docs/external-money.md#reported-by-a-person). A manager with `afina_capture`
   reports a payment, credit or write-off seen in an accounting service no package reads, with evidence, for one order:
   Payments tab or the MCP tool `afina.external_money.report` (destructive, money, `confirm=true`, reason optional). It

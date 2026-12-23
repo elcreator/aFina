@@ -2660,6 +2660,26 @@ it('takes a return of the method from the oldest of its payments that holds all 
         ->and(afinaPaidFlags()->open(1)[0]->details)->toMatchArray(['ledger_row' => (string) $spread, 'amount' => '25.00 EUR', 'still_holds' => '20.00 EUR']);
 });
 
+it('chooses the payment of a return against what its payments hold once a concurrent refund is recorded', function () {
+    [$order, $first] = afinaShopCashReceipt();
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => '150.00']);
+    $second = afinaShopRow($order, ['kind' => 'final', 'amount' => 50.00, 'provider' => 'cash', 'ref' => "receive/{$order->id}/def"]);
+    $armed = true;
+    // Another process returns 80.00 of the first payment right when this one reaches the order's lock.
+    DB::listen(function ($query) use (&$armed, $first) {
+        if ($armed && preg_match('/afina_order_money/', $query->sql)) {
+            $armed = false;
+            DB::transaction(fn () => $this->app->make(InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+                ShopPayments::SOURCE, 'other-process', 'ledger:' . $first, new Money(8000, 'EUR'))));
+        }
+    });
+    $return = afinaShopRefund($order, $first, 40.00, "return/{$order->id}/a");
+
+    expect(array_map(static fn ($r) => [$r['provider_ref'], $r['parent_provider_ref'], $r['amount_minor']], afinaShopRefunds()))
+        ->toBe([['other-process', 'ledger:' . $first, 8000], ['ledger:' . $return, 'ledger:' . $second, 4000]])
+        ->and(afinaPaidFlags()->open(1))->toBe([]);
+});
+
 it('records a return of a paid status once a person says the money was received', function () {
     $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
     afinaShopScan();
