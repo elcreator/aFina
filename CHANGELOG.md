@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: [previews, tables and notices of reviews](docs/integration/operator.md#previews-tables-and-notices), all optional for a package. An action
+  can have a preview (`PreviewsReviewAction`) and then runs only with its token, which is refused once an input or what the
+  preview shows has changed. An action can be for people only: `afina.review.act` previews it and refuses to run it. An
+  input can be a `number`, checked as a decimal string with a scale and limits. A source can return a notice after an action
+  (`ResolvesWithNotice`), a review can carry a plain table (`ReviewTable`) and more than 20 details (`pagedDetails`).
+  `afina.review.list` reads one review with `source` and `case`. `ReviewSources::FEATURES` tells a package what this version
+  can do. Sources built for earlier versions run unchanged.
 - Added: [refunds of shop payments](docs/scommerce-adapter.md#refunds-of-shop-payments). A refund a person records in
   the shop against a payment aFina counted from the shop (cash, transfer, *How was it paid?*), by "Record return" or
   sCommerce's external refund API, becomes one internal refund `ledger:<row id>` of its `scommerce` capture (a return:

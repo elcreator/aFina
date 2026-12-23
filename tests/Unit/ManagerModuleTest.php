@@ -443,7 +443,7 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
         'obligationFulfil' => 'post', 'obligationReopen' => 'post',
         'reviewResolve' => 'post',
         'reviewDismiss' => 'post',
-        'reviewAct' => 'post', 'reviewPersonal' => 'post',
+        'reviewAct' => 'post', 'reviewPreview' => 'post', 'reviewPersonal' => 'post',
         'setupCheck' => 'post', 'issuerRules' => 'post', 'settingPreview' => 'post', 'settingConfirm' => 'post', 'settingCancel' => 'post', 'issuerPlanCancel' => 'post', 'issuerAssign' => 'post',
         'oauthConnect' => 'post', 'oauthCallback' => 'get', 'oauthDone' => 'get',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');

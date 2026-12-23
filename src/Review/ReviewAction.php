@@ -27,6 +27,9 @@ final readonly class ReviewAction
      *                           site asks only for flagged ones (`reviews.confirm_all_actions` off); a warning flags it too
      * @param list<ReviewActionInput|array<string, mixed>> $inputs fields the operator fills in; needs ResolvesWithActionInputs
      * @param string|null $permission a manager permission this action needs besides afina_manage, such as afina_refund
+     * @param bool $preview the action is shown before it runs and runs only with the token of that preview; needs PreviewsReviewAction
+     * @param bool $peopleOnly only a person in the manager runs it; an agent sees and previews it. A kernel without
+     *                         {@see ReviewSources::FEATURES} `people_only` does not know this
      */
     public function __construct(
         public string $key,
@@ -35,6 +38,8 @@ final readonly class ReviewAction
         bool $needsConfirm = false,
         array $inputs = [],
         public ?string $permission = null,
+        public bool $preview = false,
+        public bool $peopleOnly = false,
     ) {
         if ($permission !== null && preg_match('/^[a-z][a-z0-9_]{1,63}$/D', $permission) !== 1) {
             throw new \InvalidArgumentException('The permission of a review action is a key such as afina_refund.');
@@ -85,7 +90,7 @@ final readonly class ReviewAction
         return null;
     }
 
-    /** @param self|array{key: string, label: string, confirm?: string|bool, inputs?: list<ReviewActionInput|array<string, mixed>>, permission?: string} $action `confirm: true` flags the action without a warning text */
+    /** @param self|array{key: string, label: string, confirm?: string|bool, inputs?: list<ReviewActionInput|array<string, mixed>>, permission?: string, preview?: bool, people_only?: bool} $action `confirm: true` flags the action without a warning text */
     public static function from(self|array $action): self
     {
         if ($action instanceof self) {
@@ -95,10 +100,10 @@ final readonly class ReviewAction
         $confirm = $action['confirm'] ?? '';
 
         return new self((string) ($action['key'] ?? ''), (string) ($action['label'] ?? ''), is_string($confirm) ? $confirm : '', $confirm === true, array_values((array) ($action['inputs'] ?? [])),
-            isset($action['permission']) ? (string) $action['permission'] : null);
+            isset($action['permission']) ? (string) $action['permission'] : null, (bool) ($action['preview'] ?? false), (bool) ($action['people_only'] ?? false));
     }
 
-    /** @return array{key: string, label: string, confirm: string, needs_confirm: bool, inputs?: list<array<string, mixed>>, permission?: string} */
+    /** @return array{key: string, label: string, confirm: string, needs_confirm: bool, inputs?: list<array<string, mixed>>, permission?: string, preview?: true, people_only?: true} */
     public function toArray(): array
     {
         $row = ['key' => $this->key, 'label' => Remedy::shown($this->label, 200), 'confirm' => Remedy::shown($this->confirm, 500), 'needs_confirm' => $this->needsConfirm];
@@ -111,6 +116,6 @@ final readonly class ReviewAction
             $row['permission'] = $this->permission;
         }
 
-        return $row;
+        return $row + ($this->preview ? ['preview' => true] : []) + ($this->peopleOnly ? ['people_only' => true] : []);
     }
 }

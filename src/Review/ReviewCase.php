@@ -19,6 +19,7 @@ final readonly class ReviewCase
      *        newest first; reason, evidence and inputs are what people wrote, so they are shown to who may decide only
      * @param bool $hasPersonal whether there are personal values that can be asked for
      * @param string|null $personal how that went, null when nobody asked
+     * @param ReviewTable|null $table plain rows to look at, shown without a comparison
      */
     public function __construct(
         public ReviewItem $item,
@@ -26,6 +27,7 @@ final readonly class ReviewCase
         public array $history = [],
         public bool $hasPersonal = false,
         public ?string $personal = null,
+        public ?ReviewTable $table = null,
     ) {
     }
 }

@@ -5,7 +5,7 @@
     of the OAuth redirect URI and the Connect window: reads are links and GET forms, every change is a POST form carrying the
     session's CSRF token.
 
-    View data: $ui (Ui), $tab, $filters, $data, $badges (tab => count), $canManage, $notice, $count, $failure (?AdminFailure),
+    View data: $ui (Ui), $tab, $filters, $data, $badges (tab => count), $canManage, $notice, $count, $note (?array: a package's own words after a change), $failure (?AdminFailure),
     $old (the fields of a refused change), $issuerProblems (why new orders get no invoice, by environment),
     $theme (?array), $oauth (connections tab: the OAuth callback URL, whether it is local, the outcome to explain),
     $packageTabs (PackageTab list this manager may see), $package (?PackageTab shown) and $packageHtml (its HTML, escaped by its package).
@@ -51,6 +51,9 @@
     @if($notice)
         <div class="af-alert af-ok" role="status">{{ $ui->t('notice_' . $notice, ['n' => $count ?? 0]) }}</div>
     @endif
+    @isset($note)
+        <div class="af-alert {{ ['success' => 'af-ok', 'warning' => 'af-warn'][$note['level']] ?? 'af-info' }}" role="{{ $note['level'] === 'warning' ? 'alert' : 'status' }}">{{ $ui->label($note['text']) }}</div>
+    @endisset
     @if($failure)
         @php($problem = $ui->failure($failure))
         <div class="af-alert af-error" role="alert"><strong>{{ $problem['title'] }}</strong> {{ $problem['detail'] }}</div>

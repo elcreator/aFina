@@ -1,4 +1,6 @@
-@if(isset($data['case']))
+@if(isset($data['preview']))
+    @include('aFina::manager.partials.review-preview', ['shown' => $data['preview'], 'confirmAll' => $data['confirm_all_actions']])
+@elseif(isset($data['case']))
     @include('aFina::manager.partials.review-case', ['case' => $data['case']])
 @else
 @php
@@ -40,8 +42,9 @@
                             <div>{{ $item['title'] }} <span class="af-small af-muted">{{ $item['subject'] }}</span></div>
                             @if($item['remedy'] !== '')<div class="af-small">{{ $item['remedy'] }}</div>@endif
                             @foreach($item['details'] as $name => $value)<span class="af-small af-muted">{{ $name }}: {{ $value }} </span>@endforeach
+                            @isset($item['details_total'])<span class="af-small af-muted">{{ $ui->t('ui_review_details_more', ['n' => $item['details_total'] - count($item['details'])]) }}</span>@endisset
                             @include('aFina::manager.partials.review-extras')
-                            @if($item['has_case'] ?? false)<div><a class="af-small" href="{{ $ui->url(['case' => $item['id'], 'source' => $s['source']]) }}">{{ $ui->t('ui_review_compare') }}</a></div>@endif
+                            @if($item['has_case'] ?? false)<div><a class="af-small" href="{{ $ui->url(['case' => $item['id'], 'source' => $s['source']]) }}">{{ $ui->t(isset($item['details_total']) ? 'ui_review_open_case' : 'ui_review_compare') }}</a></div>@endif
                         </td>
                         <td>{{ $ui->time($item['created_at']) }}</td>
                         <td>

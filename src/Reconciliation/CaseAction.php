@@ -44,16 +44,17 @@ final readonly class CaseAction
      * @param string $label like $confirm a translation key of the package or plain text
      * @param list<ReviewActionInput> $inputs ids, codes and references; no personal data. `evidence` is kept as the evidence
      * @param string|null $permission needed besides afina_manage
+     * @param bool $peopleOnly an agent sees the decision and cannot take it ({@see ReviewAction::$peopleOnly})
      */
-    public static function note(string $key, string $label, string $confirm = '', array $inputs = [], ?string $permission = null): self
+    public static function note(string $key, string $label, string $confirm = '', array $inputs = [], ?string $permission = null, bool $peopleOnly = false): self
     {
-        return new self(self::NOTE, new ReviewAction($key, $label, $confirm, inputs: $inputs, permission: $permission));
+        return new self(self::NOTE, new ReviewAction($key, $label, $confirm, inputs: $inputs, permission: $permission, peopleOnly: $peopleOnly));
     }
 
     /** Such as accepting the version of the service with the number of its correction. @param list<ReviewActionInput> $inputs */
-    public static function settle(string $key, string $label, string $confirm, array $inputs = [], ?string $permission = null): self
+    public static function settle(string $key, string $label, string $confirm, array $inputs = [], ?string $permission = null, bool $peopleOnly = false): self
     {
-        return new self(self::SETTLE, new ReviewAction($key, $label, $confirm, inputs: $inputs, permission: $permission));
+        return new self(self::SETTLE, new ReviewAction($key, $label, $confirm, inputs: $inputs, permission: $permission, peopleOnly: $peopleOnly));
     }
 
     /**
@@ -62,8 +63,8 @@ final readonly class CaseAction
      * @param string $permission has to be named: afina_refund for what pays back, Permissions::MANAGE when that is enough
      * @param list<ReviewActionInput> $inputs
      */
-    public static function write(string $key, string $label, string $confirm, string $permission, array $inputs = []): self
+    public static function write(string $key, string $label, string $confirm, string $permission, array $inputs = [], bool $peopleOnly = false): self
     {
-        return new self(self::WRITE, new ReviewAction($key, $label, $confirm, inputs: $inputs, permission: $permission));
+        return new self(self::WRITE, new ReviewAction($key, $label, $confirm, inputs: $inputs, permission: $permission, peopleOnly: $peopleOnly));
     }
 }

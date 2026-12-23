@@ -12,7 +12,7 @@ interface ResolvesWithActionInputs extends ResolvesWithAction
 {
     /**
      * Like resolveWith() for an action that declares inputs. $inputs holds the declared keys the operator filled in
-     * (text, enum and date as strings, bool as bool); an optional field left empty is absent. $reason is '' when none was given.
+     * (text, enum, date and number as strings, bool as bool); an optional field left empty is absent. $reason is '' when none was given.
      *
      * @param array<string, string|bool> $inputs
      *

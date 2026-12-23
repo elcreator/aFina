@@ -206,6 +206,8 @@ public function caseOffer(ReconciliationCase $case): CaseOffer
   a note replaces it too and so takes it back.
 - `write()` names a permission, and the others may. It is needed besides `afina_manage` and checked on the server. Use
   `afina_refund` for what pays money back, and say in the confirmation what will be written or created.
+- With `peopleOnly: true` only a person in the manager takes the decision; an agent sees it and is refused
+  ([People only](integration/operator.md#previews-tables-and-notices)).
 - `settle()` is not offered while a required value is unknown, and neither it nor `write()` while the entity cannot be read.
 - `accept: false` withholds the plain *Accept the difference*, such as where a decision has to say how it was booked.
 - aFina knows no deadline by itself. A `deadline` is a day as `YYYY-MM-DD`, shown as overdue once that day is over in UTC.

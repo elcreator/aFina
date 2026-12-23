@@ -72,7 +72,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   by source and code, with the remedy and a few safe facts; the tab shows how many are open. Resolve and Dismiss
   need `afina_manage`, a reason and a confirmation; so do a review's own decision buttons, and a review marked
   `actions_only` closes only through one of them; `reviews.confirm_all_actions: false` limits the confirmation of decision
-  buttons to the ones the source flagged ([Review actions](integration/operator.md#review-actions)). A daily digest (`afina:reviews:digest`, to `operator_email`)
+  buttons to the ones the source flagged ([Review actions](integration/operator.md#review-actions)). A decision with a preview
+  first shows what it does with the values entered, and runs only as shown. A daily digest (`afina:reviews:digest`, to `operator_email`)
   counts them. A difference to the accounting system has a page that compares both sides ([Decisions](reconciliation.md#decisions)); see [Operator reviews](integration/operator.md#operator-reviews).
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.

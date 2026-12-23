@@ -142,7 +142,8 @@ When a review is a choice between named decisions, or must not close without one
 
 - An action may ask the operator for values first: `new ReviewAction(..., inputs: [...])` takes up to 8 `ReviewActionInput`
   (or arrays with `key`, which starts with a letter, `type`, `label`, `required`, `options`, `help`, `max_length`). Types are `text` (no control
-  characters, 200 characters unless `max_length`), `enum` (one of `options`), `date` (a real `YYYY-MM-DD`) and `bool`.
+  characters, 200 characters unless `max_length`), `enum` (one of `options`), `date` (a real `YYYY-MM-DD`), `bool` and `number`
+  ([below](#previews-tables-and-notices)).
   Implement `Review\ResolvesWithActionInputs` too: aFina then calls `resolveWithInputs($id, $action, $actor, $reason, $inputs)`
   for actions that declare inputs (`resolveWith()` still serves the others). `$inputs` holds only the declared keys that
   were filled in, already checked for shape; an unknown key, a missing required one or a wrong value is refused before
@@ -158,6 +159,74 @@ When a review is a choice between named decisions, or must not close without one
   knows no old id, and a stale page or a form sent twice decides nothing.
 - Implement `Review\ShowsReviewCase` for a page of one review with the values of both sides and its history. aFina passes
   `$personal` as true only for a manager with `afina_documents_view` who asked for it; never store or log those values.
+
+### Previews, tables and notices
+
+Each of these is optional, and a source without it works as before. They came after aFina 0.1.85. A package that also runs
+on an older version asks first; `people_only` above all, because an older aFina ignores it in an array and refuses it as a
+named argument:
+
+```php
+$peopleOnly = defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true);
+```
+
+The features are `preview`, `table`, `paged_details`, `number_input`, `notice` and `people_only`.
+
+**Preview.** `new ReviewAction(..., preview: true)` is shown before it runs. Implement `Review\PreviewsReviewAction`:
+
+```php
+public function previewAction(string $id, string $action, string $actor, array $inputs): ReviewPreview
+{
+    $split = $this->splits->calculate($id, $inputs); // throws ReviewException when the inputs do not add up
+
+    return new ReviewPreview(
+        "A credit note of {$split->total} EUR is created.",
+        new ReviewTable(['aExample::global.line', 'aExample::global.credit'], $split->rows()), // [['Shoes', '60.00'], ...]
+        version: $split->revision, // what else it rests on; never shown
+    );
+}
+```
+
+- aFina checks the inputs as for the action, shows the text and the table, and gives a token bound to the source, the
+  review, the action and the inputs. The action runs only with it. Right before that aFina asks for the preview again and
+  refuses a token for other inputs, or one whose text, table, `version` or warning is not the same any more.
+- A preview changes nothing, calls no service and reads the same for the same state: no current time, no random order.
+  It needs no reason and no confirmation; the action still does.
+- The state can move between that check and your action, so check it again under your own lock. With
+  `ResolvesWithNotice` the decision carries the preview the person accepted.
+- A source without the interface does not show or accept such an action.
+
+**People only.** `new ReviewAction(..., peopleOnly: true)`, or `CaseAction::settle(..., peopleOnly: true)` for a
+[difference](../reconciliation.md#decisions-of-a-package), is for what an agent must not do by itself, such as confirming
+a credit note. `afina.review.list` shows it with `people_only: true` and `afina.review.act` previews it, but refuses to
+run it, whatever is confirmed. The manager runs it like any other action.
+
+**Number.** `new ReviewActionInput('amount', 'number', 'aExample::global.amount', true, scale: 2, min: '0.01', max: '99.90')`.
+The value reaches you as a decimal string with exactly `scale` decimals (`12.5` becomes `12.50`); without a scale it takes up
+to 12 and keeps them as typed. More decimals are refused, never rounded, and so are a comma, an exponent and a float.
+
+**Notice.** Implement `Review\ResolvesWithNotice` to tell the person something after the action. aFina then calls
+`resolveWithNotice()` for every action, in place of `resolveWith()` and `resolveWithInputs()`:
+
+```php
+public function resolveWithNotice(ReviewDecision $decision): ?ReviewNotice
+{
+    $adopted = $this->adopt($decision->id, $decision->inputs, $decision->actor, $decision->reason);
+
+    return $adopted->matched ? null : new ReviewNotice(ReviewNotice::WARNING, 'aExample::global.refund_not_matched');
+}
+```
+
+The level is `success`, `info` or `warning`. The manager sees the notice once after the redirect, and an agent gets it as
+`notice` in the answer. No customer data in it.
+
+**Table.** `new ReviewCase($item, table: new ReviewTable($columns, $rows, $title))` shows plain rows, such as the lines of an
+invoice, on the page of the review and in `afina.review.list` with `case`. A row has a cell for every column, a string or
+null. Cells are masked and cut like details; 200 rows are shown and the rest is counted.
+
+**More details.** `new ReviewItem(..., pagedDetails: true)` takes up to 1000 details. Lists show the first 20 and say how many
+more there are; the page of the review and `afina.review.list` with `case` show all, 50 at a time. It needs
+`ShowsReviewCase` or `ResolvesWithAction`. Without `pagedDetails` everything after the first 20 is dropped, as before.
 
 For differences to an accounting system use [Reconciliation](../reconciliation.md#decisions-of-a-package), which does all of this.
 
