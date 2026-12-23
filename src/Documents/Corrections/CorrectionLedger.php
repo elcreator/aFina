@@ -492,6 +492,9 @@ final class CorrectionLedger
     private function correctingDocument(DbConnection $db, object $original, Correction $c, ?string $storedExternalId = null): ?object
     {
         if ($c->inPlace()) {
+            // The original is no correcting document: it cannot be the one expected.
+            self::assertExpected($original, $c, $c->documentExternalId ?? $storedExternalId);
+
             return $original;
         }
 
