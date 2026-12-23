@@ -224,8 +224,10 @@ final class Questionnaires
         $items = json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR);
         $effective = $row->effective_on === null ? null : EffectiveDate::on((string) $row->effective_on, (string) $row->time_zone);
 
+        $current = $this->items($connection, array_column($items, 'subject'));
+
         // What the owner previewed must be what is shared, and must still be what the setup checks and settings say.
-        if (!hash_equals((string) $row->items_hash, $hash) || self::hash($this->items($connection, array_column($items, 'subject')), $effective) !== $hash) {
+        if (!hash_equals((string) $row->items_hash, $hash) || self::hash($current, $effective) !== $hash) {
             throw new QuestionnaireException(QuestionnaireException::STALE, 'The questions or what they show changed since the preview: preview them again.');
         }
 
@@ -236,9 +238,11 @@ final class Questionnaires
             throw new QuestionnaireException(QuestionnaireException::INVALID, 'The request ends on a day (Y-m-d) from today to ' . self::MAX_DAYS . ' days ahead.');
         }
 
-        $this->db()->transaction(function (DbConnection $db) use ($row, $expiresOn, $actor, $today) {
+        $this->db()->transaction(function (DbConnection $db) use ($row, $current, $expiresOn, $actor, $today) {
+            // Equal hashes, so the same questions: stored as built now, which brings a draft of an earlier version up to date.
             $updated = $db->table(self::TABLE)->where('id', $row->id)->where('revision', $row->revision)->where('state', self::DRAFT)
-                ->update(['state' => self::SHARED, 'expires_at' => Carbon::parse($expiresOn . ' 23:59:59.999', 'UTC'), 'shared_at' => $today, 'updated_at' => $today]);
+                ->update(['state' => self::SHARED, 'items' => json_encode($current, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+                    'expires_at' => Carbon::parse($expiresOn . ' 23:59:59.999', 'UTC'), 'shared_at' => $today, 'updated_at' => $today]);
 
             if ($updated !== 1) {
                 throw new QuestionnaireException(QuestionnaireException::STALE, 'Somebody changed the request meanwhile: read it again.');
@@ -1436,12 +1440,19 @@ final class Questionnaires
                 'params' => array_map('strval', $question['params']),
                 'label' => $helps->label($subject),
                 'help' => array_intersect_key($help, array_flip(['question', 'why', 'advice', 'consequences', 'later', 'examples'])),
-                // By the value an answer proposes: a checkbox by 1 and 0, with its name in the text.
-                'choices' => array_column(array_map(static fn (array $c) => isset($c['stores']) ? ['value' => $c['stores'], 'text' => $c['value'] . ': ' . $c['text']] : $c, $help['choices'] ?? []), 'text', 'value'),
+                'choices' => array_column($help['choices'] ?? [], 'text', 'value'),
                 'current' => $id->kind === SettingId::CONNECTION ? self::masked($id->key, Arr::get($connection->config(), $id->key)) : null,
                 'pin' => $this->pin($subject, $connection) ?? '',
             ];
+            // Hashed with a checkbox still keyed by its shown names, as earlier versions stored it: their drafts and answers stay current.
             $item['hash'] = hash('sha256', json_encode($item, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+            // Offered by the value an answer proposes: a checkbox by 1 and 0, with its name in the text.
+            $stores = array_column($help['choices'] ?? [], 'stores');
+
+            if ($stores !== []) {
+                $item['choices'] = array_combine($stores, array_map(static fn (array $c) => $c['value'] . ': ' . $c['text'], $help['choices']));
+            }
+
             $items[] = $item;
         }
 
