@@ -10,10 +10,7 @@ use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\MoneyException;
-use Elcreator\aFina\Finance\FinanceException;
-use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
-use Elcreator\aFina\Finance\External\ExternalMovement;
-use Elcreator\aFina\Finance\External\ManualEvidence;
+use Elcreator\aFina\Payments\ExternalMoneyReports;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -2270,23 +2267,21 @@ final class Operations
         $this->access->require(Permissions::CAPTURE);
 
         $connectionId = $this->text($a, 'connection', 64);
-        $service = $this->text($a, 'service', 64);
+        $service = trim((string) preg_replace('/\s+/u', ' ', $this->text($a, 'service', 255)));
 
         if (($connectionId === '') === ($service === '')) {
             throw AdminFailure::invalid('connection', 'Name either the aFina connection (connection) or, for a service aFina has no connection to, its name (service).');
         }
 
-        try {
-            $movementConnection = $connectionId !== '' ? $connectionId : ManualEvidence::serviceConnection($service);
-        } catch (FinanceException $e) {
-            throw AdminFailure::invalid('service', $e->getMessage());
+        if (strlen($service) > ExternalMoneyReports::SERVICE_MAX) {
+            throw AdminFailure::invalid('service', 'service is at most ' . ExternalMoneyReports::SERVICE_MAX . ' bytes.');
         }
 
         $organization = $this->text($a, 'organization', 191);
         $kind = $this->required($a, 'kind', 16);
 
-        if (!in_array($kind, ExternalMovement::KINDS, true)) {
-            throw AdminFailure::invalid('kind', 'kind is one of ' . implode(', ', ExternalMovement::KINDS) . '.');
+        if (!in_array($kind, ExternalMoneyReports::KINDS, true)) {
+            throw AdminFailure::invalid('kind', 'kind is one of ' . implode(', ', ExternalMoneyReports::KINDS) . '.');
         }
 
         $remoteId = $this->required($a, 'remote_id', 191);
@@ -2308,6 +2303,7 @@ final class Operations
         if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $day, $m) !== 1 || !checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
             throw AdminFailure::invalid('occurred_on', 'occurred_on is the day the service shows for it, YYYY-MM-DD.');
         }
+
         $evidence = $this->text($a, 'evidence', 191);
 
         if ($evidence === '') {
@@ -2319,8 +2315,8 @@ final class Operations
         $orderId = $this->required($a, 'order', 64);
         $reason = $this->text($a, 'reason', 500);
 
-        if (!$this->app->bound(ExternalMoneyLedger::class) || !Schema::hasTable(ExternalMoneyLedger::TABLE)) {
-            throw AdminFailure::refused('aFina Finance with its external money ledger is not installed on this site; run the migrations.');
+        if (!$this->app->bound(ExternalMoneyReports::class)) {
+            throw AdminFailure::refused('aFina Finance is not installed on this site.');
         }
 
         if (!$this->app->bound(OrderProviderInterface::class)) {
@@ -2347,28 +2343,26 @@ final class Operations
             }
         }
 
-        $what = $this->translated('aFina::global.external_money_report_confirm_' . $kind, [
+        $this->confirmed($a, $this->translated('aFina::global.external_money_report_confirm_' . $kind, [
             'amount' => $money->toDecimalString() . ' ' . $currency,
             'order' => $order->localId,
             'service' => $connectionId !== '' ? $connectionId : $service,
-        ], 'Reports ' . $money->toDecimalString() . " {$currency} ({$kind}) for order {$order->localId}.");
-        $this->confirmed($a, $what);
+        ], 'Reports ' . $money->toDecimalString() . " {$currency} ({$kind}) for order {$order->localId}."));
 
         $outcome = 'error';
 
         try {
-            $movement = $this->app->make(ManualEvidence::class)->movement($movementConnection, $environment, $organization, $kind, $remoteId, $money, $day,
-                $evidence, $reference === '' ? null : $reference, new OrderIdentity($environment, $order->source, $order->localId),
-                $order->currency, $order->total->amount_minor, 'order ' . $order->localId);
-            $result = $this->app->make(ExternalMoneyLedger::class)->observe($movement, $this->access->actorId(), $reason === '' ? null : $reason);
-            $outcome = $result->status . ($result->code === null ? '' : ':' . $result->code);
-        } catch (FinanceException $e) {
+            $result = $this->app->make(ExternalMoneyReports::class)->report($connectionId, $service, $environment, $organization, $kind, $remoteId, $money,
+                $day, $evidence, $reference === '' ? null : $reference, new OrderIdentity($environment, $order->source, $order->localId),
+                $order->currency, $order->total->amount_minor, $this->access->actorId(), $reason === '' ? null : $reason);
+            $outcome = $result['status'] . ($result['code'] === null ? '' : ':' . $result['code']);
+        } catch (\DomainException $e) {
             $outcome = 'refused';
 
             throw AdminFailure::refused($this->translated('aFina::global.external_money_report_refused', ['detail' => $e->getMessage()], $e->getMessage()));
         } finally {
             $this->logger()->info('aFina external money report', [
-                'connection' => $movementConnection,
+                'connection' => $connectionId !== '' ? $connectionId : 'service',
                 'order' => $order->localId,
                 'kind' => $kind,
                 'amount_minor' => $money->amount_minor,
@@ -2379,9 +2373,8 @@ final class Operations
             ]);
         }
 
-        return ['movement' => $result->movementId, 'status' => $result->status, 'state' => $result->state, 'code' => $result->code,
-            'payment' => $result->paymentId, 'basis' => ExternalMovement::EVIDENCE, 'connection' => $movementConnection, 'environment' => $environment,
-            'order' => $order->localId, 'amount_minor' => $money->amount_minor, 'currency' => $currency];
+        return $result + ['basis' => 'evidence', 'environment' => $environment, 'order' => $order->localId, 'amount_minor' => $money->amount_minor,
+            'currency' => $currency];
     }
 
     /**

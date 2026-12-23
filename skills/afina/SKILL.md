@@ -47,7 +47,8 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
   `mcp:destructive`, and so do `afina.connection.save` calls that delete or carry
   secrets.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys; so do
-  `afina.refund_request.approve` and `afina.refund_request.reject` (destructive, `mcp:destructive`).
+  `afina.refund_request.approve` and `afina.refund_request.reject` (destructive, `mcp:destructive`), and
+  `afina.external_money.report` (`afina_capture`, destructive).
 - A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
   `afina.health` shows its last heartbeat.
 - The CMS cron runs `php artisan schedule:run` every minute: background jobs, the
@@ -223,6 +224,7 @@ mapping so its deliveries run again, use `afina.mapping.save`. Never put a secre
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
 | `afina.refund_request.approve` | destructive, money | `request`*, `amount_minor`, `reason`, `confirm`* (`afina_refund`) |
 | `afina.refund_request.reject` | destructive | `request`*, `reason`*, `confirm`* (`afina_refund`) |
+| `afina.external_money.report` | destructive, money | `connection` or `service`*, `organization`, `kind`* (payment, credit, write_off), `remote_id`*, `amount`* (decimal string), `currency`*, `occurred_on`* (YYYY-MM-DD), `evidence`*, `reference`, `order`*, `reason` (optional; never invent one), `confirm`* (`afina_capture`; only what the owner read in the service, never guessed; it may open a review instead of counting) |
 | `afina.review.act` | destructive | `source`*, `id`*, `action`* (one of the review's `actions`), `inputs` (object by key, when the action lists `inputs`: ask the owner for each value, never guess), `reason` (optional; never invent one), `confirm`* (`afina_manage`) |
 | `afina.obligation.fulfil` | write | `source`*, `ref`* (as listed), `reason` and `evidence` (optional; ask the owner for both, never invent one), `confirm`* (`afina_manage`; records a statement, sends nothing and cannot authorize a refund or a document) |
 | `afina.obligation.reopen` | write | `source`*, `ref`*, `reason` (optional), `confirm`* (`afina_manage`) |

@@ -19,6 +19,7 @@ use Elcreator\aFina\Finance\External\ManualEvidence;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Mcp\Tools\ExternalMoneyReportTool;
+use Elcreator\aFina\Payments\ExternalMoneyReports;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
@@ -64,6 +65,7 @@ beforeEach(function () {
     $this->app->singleton(ExternalMoneyLedger::class);
     $this->app->make(ReviewSources::class)->add(new ExternalMoneyReviews($this->app->make(ExternalMoneyLedger::class), $this->app->make('translator')));
     $this->app->make(ProviderRegistry::class)->registerInternalSource(ManualEvidence::SOURCE);
+    $this->app->bind(ExternalMoneyReports::class, ManualEvidence::class);
 
     $this->orders = new class () implements OrderProviderInterface {
         /** @var array<string, OrderSnapshot> */
@@ -181,6 +183,7 @@ it('refuses without the capture permission, a confirmation or evidence, and writ
         ->and(afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs(['kind' => 'refund']))['data']['errors'])->toHaveKey('kind')
         ->and(afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs(['occurred_on' => '2026-02-30']))['data']['errors'])->toHaveKey('occurred_on')
         ->and(afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs(['service' => 'efaktura.sk']))['data']['errors'])->toHaveKey('connection')
+        ->and(afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs(['connection' => null, 'service' => str_repeat('s', 57)]))['data']['errors'])->toHaveKey('service')
         ->and(afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs(['evidence' => str_repeat('e', 192)]))['data']['errors'])->toHaveKey('evidence')
         ->and(afinaMcpCall(ExternalMoneyReportTool::class, afinaReportArgs(['order' => '999']))['data']['error'])->toBe('not_found')
         // A live order is no money of the test connection.
@@ -231,7 +234,8 @@ it('registers its own internal source with Finance, next to a provider of anothe
     (new FinanceServiceProvider($app))->register();
 
     expect($app->make(ProviderRegistry::class)->hasInternalSource(ManualEvidence::SOURCE))->toBeTrue()
-        ->and($app->make(ProviderRegistry::class)->has('mock'))->toBeFalse();
+        ->and($app->make(ProviderRegistry::class)->has('mock'))->toBeFalse()
+        ->and($app->make(ExternalMoneyReports::class))->toBeInstanceOf(ManualEvidence::class);
 });
 
 it('finds the live bindings of an order on a connection, also typed with the source, and not detached ones', function () {

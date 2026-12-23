@@ -42,7 +42,10 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   `finance.refund_request_old_days` (7) marked, since a customer kept waiting may open a chargeback. With
   `afina_refund`, "Approve and refund" (the amount may be lowered; confirmed) and "Reject" (with a reason). An
   approval with no linked refund (the approving call died) offers "Send the approved refund": it repeats the
-  stored decision under the same refund key, so the money goes back at most once.
+  stored decision under the same refund key, so the money goes back at most once. With `afina_capture`, "Report
+  money recorded in an accounting service" takes a payment, credit or write-off seen in a service no package reads,
+  with its evidence, for one order; it asks to confirm the amount and the order, and the ledger's rules decide
+  ([Reported by a person](external-money.md#reported-by-a-person)).
 - **Documents**: legal documents by order, number and approaching or overdue deadline, with the status of each
   dimension and its history, links, identifiers, deadlines with their state, the retention end and the files; the
   tab shows how many documents have an overdue deadline. Under "Seen later in the service" it lists edits, voids and

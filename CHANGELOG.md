@@ -6,7 +6,7 @@
   reports a payment, credit or write-off seen in an accounting service no package reads, with evidence, for one order:
   Payments tab or the MCP tool `afina.external_money.report` (destructive, money, `confirm=true`, reason optional). It
   goes through `ExternalMoneyLedger::observe()` on the evidence basis from aFina's internal source `manual_evidence`
-  (`ManualEvidence`), so the ledger's rules decide; it is adopted only when aFina's references bind the order on the
+  (`ManualEvidence`, bound to the kernel contract `Payments\ExternalMoneyReports`), so the ledger's rules decide; it is adopted only when aFina's references bind the order on the
   named connection. `observe()` takes an optional actor and reason, kept with the events it writes (a new `reported`
   event for a person's report). `ExternalReferenceRepository::ofLocal()` lists the live bindings of a local entity on a
   connection.

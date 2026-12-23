@@ -40,6 +40,7 @@ use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Payments\ExternalMoneyReports;
 use Elcreator\aFina\Payments\PaymentCancellations;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Review\ReviewSources;
@@ -117,6 +118,7 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->singleton(InternalPayments::class);
         $this->app->singleton(ExternalOrigins::class);
         $this->app->singleton(ExternalMoneyLedger::class);
+        $this->app->bind(ExternalMoneyReports::class, ManualEvidence::class);
         // Money a person reports with evidence from a service no package reads (afina.external_money.report).
         $this->callAfterResolving(ProviderRegistry::class, static function (ProviderRegistry $providers): void {
             if (!$providers->has(ManualEvidence::SOURCE)) {
