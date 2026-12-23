@@ -35,6 +35,10 @@ final readonly class Correction
      * @param string|null $evidence where the outside route left its proof, such as the issuer's number of the credit note
      * @param string|null $actor who issued it by the outside route, such as `manager:7`
      * @param string|null $reasonCode why, as a code (`return`, `discount`, `tax_rate`, ...)
+     * @param string|null $documentExternalId the source's external id the correcting document will have, when it differs
+     *        from the key: while the correction has no document yet, a document of the source recorded under that id is
+     *        its document and is not counted apart from it. A documentId equal to the originalId is a cancellation in
+     *        place: the issuer cancelled the original itself and made no correcting document (CANCELS, external route).
      */
     public function __construct(
         public string $originalId,
@@ -49,6 +53,7 @@ final readonly class Correction
         public ?string $evidence = null,
         public ?string $actor = null,
         public ?string $reasonCode = null,
+        public ?string $documentExternalId = null,
     ) {
         $errors = [];
         $check = static function (bool $ok, string $error) use (&$errors): void {
@@ -68,6 +73,9 @@ final readonly class Correction
         $check($actor === null || EventValidator::boundedString($actor, 1, 64), 'an actor of 1 to 64 characters');
         $check($reasonCode === null || preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $reasonCode) === 1, 'the reason as a lowercase code');
         $check($route === self::API || ($evidence !== null && $actor !== null), 'evidence and an actor for the external route');
+        $check($documentExternalId === null || EventValidator::boundedString($documentExternalId, 1, 191), 'a document external id of 1 to 191 characters');
+        $check($documentId !== $originalId || ($relation === self::CANCELS && $route === self::EXTERNAL),
+            'a cancellation by the external route to name the original as its own document');
 
         $keys = array_map(static fn (CorrectionLine $l) => $l->treatment() . '|' . $l->lineKey, array_filter($lines, static fn ($l) => $l instanceof CorrectionLine));
         $check(count($keys) === count(array_unique($keys)), 'each treatment of a line once');
@@ -81,7 +89,13 @@ final readonly class Correction
     public function withLines(array $lines): self
     {
         return new self($this->originalId, $this->source, $this->key, $this->currency, $lines, $this->relation, $this->documentId, $this->issuedOn,
-            $this->route, $this->evidence, $this->actor, $this->reasonCode);
+            $this->route, $this->evidence, $this->actor, $this->reasonCode, $this->documentExternalId);
+    }
+
+    /** Whether it records the original's own cancellation by the issuer, with no correcting document. */
+    public function inPlace(): bool
+    {
+        return $this->documentId === $this->originalId;
     }
 
     public function netMinor(): int

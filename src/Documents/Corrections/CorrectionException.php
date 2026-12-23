@@ -9,7 +9,7 @@ use Elcreator\aFina\Documents\DocumentException;
  * original_not_issued, original_cancelled, currency_mismatch, exceeds_correctable, remaining_unknown, remaining_not_covered,
  * line_mismatch, conflict, not_linked, issuer_mismatch, not_pending, not_issued, nothing_to_settle, wrong_settlement, exceeds_settleable,
  * refund_unknown, refund_failed, refund_not_related, refund_exhausted, offset_unknown, lines_required, correction_unknown, document_mismatch, document_not_issued,
- * document_not_cancelled, applied_not_original, open_unknown, exceeds_open.
+ * document_not_cancelled, applied_not_original, open_unknown, exceeds_open, document_ambiguous.
  */
 final class CorrectionException extends DocumentException
 {

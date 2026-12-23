@@ -30,6 +30,39 @@
   payload and hash as before. A repeat capture with another treatment throws. The sCommerce ledger consumer copies it
   into the row's metadata (`treatment_role`, `voucher_treatment`, `treatment_movement`) and its default minimisation
   policy allows `/treatment`'s members. Legal basis: LB-VOUCHER-SPV and LB-VOUCHER-MPV (`unverified` for aFina).
+- Added: [a refund settled in parts](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled). A
+  `Settlement::REFUND` ref may be `<refund uuid>#<tag>`, so more of the same aFina refund, such as a top-up after an
+  approved difference, settles a correction later as its own settlement; `Settlement::refundId()` reads the refund from
+  a ref. A tag was chosen over raising the stored amount, as for `APPLIED`: stored settlements never change and a retry
+  of an earlier part still returns it. Untagged refs are stored and counted as before.
+- Changed: a refund settles at most its own amount across the corrections that stand: settlements of a withdrawn
+  correction no longer use it up, so its replacement can be settled by the same refund (it was `refund_exhausted`).
+  They stay in the withdrawn correction's history and its `withdrawn_settled` duty. What the invoice still has open
+  counts a refund named by both once, and so does the refund's unallocated amount (the larger of what the withdrawn and
+  the standing corrections settled counts, not their sum; of several withdrawn corrections the largest one counts, not
+  their sum), so the part they name is not taken as two parts refunded. When several corrections name a refund, aFina
+  cannot tell one replaced part from separate parts: if they may hold all of it the duty is a `review`
+  `refund_overlap_unknown` with no amount, and if some of it is open either way, a `correction_due` with no amount.
+- Added: `CorrectionQueries::forDocument($documentId, $originalId = null)` finds the correction a correcting document
+  stands for, or null; `document_ambiguous` for a credit note of several invoices when no invoice is named.
+
+- Added: four [correction ledger](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled) calls, all
+  optional. `Correction` takes `documentExternalId`, the id the correcting document will have: while the correction has
+  no document, a document of its source under that id is not counted apart from it (one of another relation or other
+  amounts leaves what is left unknown, `review` duty `expected_document_differs`), so a reserve between
+  `DocumentRegistry::record()` and `CorrectionLedger::record()` is no longer refused for room that is free, and
+  `record()` finds the document by it (`CorrectionRecord::$documentExternalId`) and refuses a `documentId` of another
+  document, a late expected id that contradicts the attached document, and an in-place cancellation (`conflict`). A `CANCELS` correction whose
+  `documentId` is the original records the issuer's cancellation of the original itself (external route; `inPlace()`):
+  only once the original is cancelled (`original_not_cancelled`, `original_not_issued`, `in_place_not_reserved`), once,
+  never withdrawn (`cancelled_in_place`); a refund settles it. `CorrectionLedger::reissue()` abandons a reservation and
+  records the issued correction under another key in one transaction (`CorrectionRecord::$reissuedAs`); a key already
+  recorded for another correction is `conflict`. `CorrectionQueries::installed()` tells whether
+  the ledger's tables exist, without throwing.
+  Upgrade: run the migrations (new nullable columns `afina_document_corrections.document_external_id` and
+  `reissued_as_id`). Corrections without the new arguments are stored and counted as before; until the columns exist,
+  only a reserve that names `documentExternalId`, and `reissue()`, fail.
+
 - Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
   records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
   refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's
