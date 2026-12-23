@@ -1059,6 +1059,19 @@ it('does not hide an expected document that changes other amounts than its reser
     expect([$issued->documentId, ($this->position)()->remainingMinor, ($this->position)()->duties(CorrectionDuty::REVIEW)])->toBe([$note, 2300, []]);
 });
 
+it('does not hide a document of another relation under the expected id, nor one under the key of other amounts', function () {
+    $lines = [new CorrectionLine('23', -1000, -230, 'S')];
+    $byRelation = $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-1'));
+    // record() attaches the document under the key too, when no external id is expected.
+    $byKey = $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', $lines));
+    $cancels = afinaCreditNote($this->invoice, 'ef-cn-1', 1000, 230, 'cancels');
+    $other = afinaCreditNote($this->invoice, 'ef-cn-2', 2000, 460);
+
+    expect(($this->position)()->remainingMinor)->toBeNull()
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->code, $d->correctionId, $d->documentId], ($this->position)()->duties(CorrectionDuty::REVIEW)))
+        ->toBe([['expected_document_differs', $byRelation->id, $cancels], ['expected_document_differs', $byKey->id, $other]]);
+});
+
 it('still counts a document apart from a reservation that did not name its external id', function () {
     $lines = [new CorrectionLine('23', -8130, -1870, 'S')];
     $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines));
