@@ -106,6 +106,37 @@ it('reads an incomplete page again, and keeps why it was incomplete for the oper
         ->and($statement->line('EUR')->state)->toBe(SettlementLine::BALANCED)->and(($this->codes)())->toBe([]);
 });
 
+it('takes over no movement of the incomplete page it reads again', function () {
+    $this->source->cutAt = 2;
+    afinaReadMonth($this->importer, '2027-01');
+
+    // When read again, the page no longer lists the movement it had.
+    unset($this->source->entries['txn_2']);
+    $this->source->cutAt = null;
+    $statement = ($this->resume)('2027-01');
+    $resumed = ($this->imports)()->last();
+    $listed = DB::table('afina_settlement_sightings')->join('afina_settlement_entries', 'afina_settlement_entries.id', '=', 'afina_settlement_sightings.entry_id')
+        ->where('import_id', $resumed->id)->orderBy('source_id')->pluck('source_id')->all();
+
+    expect($statement->complete)->toBeTrue()->and($listed)->toBe(['txn_1', 'txn_3', 'txn_4', 'txn_5'])->and((int) $resumed->pages)->toBe(4);
+});
+
+it('counts only the complete pages of a killed reading whose last page was incomplete', function () {
+    $request = afinaMonth('2027-01');
+    $import = $this->ledger->begin($request);
+    $this->source->cutAt = 2;
+
+    foreach ([[], ['page' => 2]] as $cursor) {
+        $page = $this->source->movements($request->at($cursor));
+        $this->ledger->store($import, $page, $page->complete ? $page->next : $cursor);
+    }
+
+    $this->source->cutAt = null;
+    $statement = ($this->resume)('2027-01');
+
+    expect($this->source->asked)->toBe([1, 2, 2, 3, 4, 5])->and($statement->complete)->toBeTrue()->and((int) ($this->imports)()->last()->pages)->toBe(5);
+});
+
 it('keeps the review of a source that gives no reason as it was', function () {
     $this->source->cutAt = 2;
     $statement = afinaReadMonth($this->importer, '2027-01');
@@ -200,12 +231,14 @@ it('has the texts of every reason and a migration that can run again and roll ba
     $migration = require afinaPath('database/migrations/2027_01_12_000001_add_afina_settlement_import_resume.php');
     $migration->up();
     $migration->down();
-    expect(Schema::hasColumn(SettlementQueries::IMPORTS, 'resume_cursor'))->toBeFalse()->and(Schema::hasColumn(SettlementQueries::IMPORTS, 'reason'))->toBeFalse();
+    expect(Schema::hasColumn(SettlementQueries::IMPORTS, 'resume_cursor'))->toBeFalse()->and(Schema::hasColumn(SettlementQueries::IMPORTS, 'reason'))->toBeFalse()
+        ->and(Schema::hasColumn(SettlementQueries::IMPORTS, 'resume_state'))->toBeFalse()->and(Schema::hasColumn(SettlementQueries::SIGHTINGS, 'page'))->toBeFalse();
 
     // A ledger before the migration reads as before: nothing to resume, no reason kept.
     $statement = ($this->resume)('2027-01');
     $migration->up();
     $migration->up();
 
-    expect($statement->complete)->toBeTrue()->and(Schema::hasColumn(SettlementQueries::IMPORTS, 'reason_note'))->toBeTrue();
+    expect($statement->complete)->toBeTrue()->and(Schema::hasColumn(SettlementQueries::IMPORTS, 'reason_note'))->toBeTrue()
+        ->and(Schema::hasColumn(SettlementQueries::IMPORTS, 'resume_state'))->toBeTrue()->and(Schema::hasColumn(SettlementQueries::SIGHTINGS, 'page'))->toBeTrue();
 });

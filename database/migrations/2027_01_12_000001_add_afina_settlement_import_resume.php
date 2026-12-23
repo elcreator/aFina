@@ -12,11 +12,17 @@ use Illuminate\Support\Facades\Schema;
  */
 return new class extends Migration {
     private const TABLE = 'afina_settlement_imports';
+    private const SIGHTINGS = 'afina_settlement_sightings';
 
     public function up(): void
     {
-        if (!Schema::hasTable(self::TABLE)) {
+        if (!Schema::hasTable(self::TABLE) || !Schema::hasTable(self::SIGHTINGS)) {
             return;
+        }
+
+        if (!Schema::hasColumn(self::SIGHTINGS, 'page')) {
+            // the page of the reading that listed it first; a resumed reading takes over those of complete pages only
+            Schema::table(self::SIGHTINGS, static fn (Blueprint $t) => $t->unsignedInteger('page')->nullable());
         }
 
         foreach ([
@@ -28,6 +34,8 @@ return new class extends Migration {
             'reason' => static fn (Blueprint $t) => $t->string('reason', 32)->nullable(),
             // at most SettlementPage::NOTE_LIMIT bytes
             'reason_note' => static fn (Blueprint $t) => $t->string('reason_note', 255)->nullable(),
+            // JSON: what the reading had after its last complete page, which a resumed one takes over; added last, as SettlementLedger checks it
+            'resume_state' => static fn (Blueprint $t) => $t->longText('resume_state')->nullable(),
         ] as $column => $add) {
             if (!Schema::hasColumn(self::TABLE, $column)) {
                 Schema::table(self::TABLE, $add);
@@ -41,10 +49,14 @@ return new class extends Migration {
             return;
         }
 
-        foreach (['reason_note', 'reason', 'resumed_from', 'resume_cursor'] as $column) {
+        foreach (['resume_state', 'reason_note', 'reason', 'resumed_from', 'resume_cursor'] as $column) {
             if (Schema::hasColumn(self::TABLE, $column)) {
                 Schema::table(self::TABLE, static fn (Blueprint $t) => $t->dropColumn($column));
             }
+        }
+
+        if (Schema::hasTable(self::SIGHTINGS) && Schema::hasColumn(self::SIGHTINGS, 'page')) {
+            Schema::table(self::SIGHTINGS, static fn (Blueprint $t) => $t->dropColumn('page'));
         }
     }
 };

@@ -59,13 +59,14 @@ final class SettlementLedger
                 return (int) $db->table(SettlementQueries::IMPORTS)->insertGetId(['period_id' => $periodId, 'status' => 'running', 'started_at' => Carbon::now()]);
             }
 
+            // Only its complete pages are taken over: an incomplete one is read again and counted then.
+            $state = self::state($stopped);
             $id = (int) $db->table(SettlementQueries::IMPORTS)->insertGetId(['period_id' => $periodId, 'status' => 'running', 'started_at' => Carbon::now(),
-                // The page that cut it short is read again and counted then.
-                'pages' => (int) $stopped->pages - ($stopped->problem === SettlementImporter::CUT_SHORT ? 1 : 0), 'as_of' => $stopped->as_of, 'balances' => $stopped->balances, 'resume_cursor' => $stopped->resume_cursor,
-                'resumed_from' => (int) $stopped->id]);
+                'pages' => $state['pages'], 'as_of' => $stopped->as_of, 'balances' => $stopped->balances, 'resume_cursor' => $stopped->resume_cursor,
+                'resume_state' => $stopped->resume_state, 'resumed_from' => (int) $stopped->id]);
             // Its sightings make the movements of the pages read before part of this reading, so a complete one lacks none of them.
-            $db->table(SettlementQueries::SIGHTINGS)->insertUsing(['entry_id', 'import_id', 'as_of'], $db->table(SettlementQueries::SIGHTINGS)
-                ->where('import_id', (int) $stopped->id)->select('entry_id')->selectRaw($id . ' as import_id')->addSelect('as_of'));
+            $db->table(SettlementQueries::SIGHTINGS)->insertUsing(['entry_id', 'import_id', 'as_of', 'page'], $db->table(SettlementQueries::SIGHTINGS)
+                ->where('import_id', (int) $stopped->id)->where('page', '<=', $state['pages'])->select('entry_id')->selectRaw($id . ' as import_id')->addSelect('as_of', 'page'));
 
             return $id;
         });
@@ -114,7 +115,7 @@ final class SettlementLedger
 
                     if (!isset($known[$head->id])) {
                         $listed[(string) $head->source_id] = true;
-                        $new[] = ['entry_id' => $head->id, 'import_id' => $importId, 'as_of' => $page->asOf];
+                        $new[] = ['entry_id' => $head->id, 'import_id' => $importId, 'as_of' => $page->asOf] + ($this->resumable() ? ['page' => (int) $import->pages + 1] : []);
                     }
                 }
 
@@ -143,7 +144,8 @@ final class SettlementLedger
             $db->table(SettlementQueries::IMPORTS)->where('id', $importId)->update(['pages' => (int) $import->pages + 1,
                 'as_of' => $import->as_of === null || $page->asOf < $import->as_of ? $page->asOf : $import->as_of,
 ]
-                + ($this->resumable() ? ['resume_cursor' => $resumeAt === null ? null : json_encode($resumeAt, JSON_THROW_ON_ERROR)] : [])
+                + (!$this->resumable() ? [] : ['resume_cursor' => $resumeAt === null ? null : json_encode($resumeAt, JSON_THROW_ON_ERROR)]
+                    + (!$page->complete ? [] : ['resume_state' => json_encode(['pages' => (int) $import->pages + 1] + self::state($import), JSON_THROW_ON_ERROR)]))
                 + ($balances === null ? [] : ['balances' => json_encode($balances, JSON_THROW_ON_ERROR)]));
         }, self::ATTEMPTS);
     }
@@ -467,7 +469,19 @@ final class SettlementLedger
 
     private function resumable(): bool
     {
-        return $this->resumable ??= $this->db()->getSchemaBuilder()->hasColumn(SettlementQueries::IMPORTS, 'resume_cursor');
+        return $this->resumable ??= $this->db()->getSchemaBuilder()->hasColumn(SettlementQueries::IMPORTS, 'resume_state');
+    }
+
+    /**
+     * What a reading had after its last complete page.
+     *
+     * @return array{pages: int}
+     */
+    private static function state(object $import): array
+    {
+        $state = SettlementQueries::decode($import->resume_state ?? null);
+
+        return ['pages' => (int) ($state['pages'] ?? 0)];
     }
 
     private function db(): DbConnection

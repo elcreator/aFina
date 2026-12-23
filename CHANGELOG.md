@@ -4,9 +4,10 @@
 
 - Added: [resuming settlement readings](docs/settlements.md#resuming-a-reading). Every stored page records the cursor
   to go on from; `SettlementImporter::import(resume: true)` carries on the newest reading of the period that stopped
-  before its last page, with its pages, movements, balances and time, and asks no page again that was stored complete.
-  A page is now stored only after its balances were checked against those told before. New migration
-  `2027_01_12_000001_add_afina_settlement_import_resume` (columns of `afina_settlement_imports`).
+  before its last page, with the pages, movements, balances and time of its complete pages, and asks no page again that
+  was stored complete. A page is now stored only after its balances were checked against those told before. New migration
+  `2027_01_12_000001_add_afina_settlement_import_resume` (columns of `afina_settlement_imports`, and `page` of
+  `afina_settlement_sightings`).
 - Added: `SettlementPage` takes a `reason` for an incomplete page (`SettlementPage::REASONS`: `permission_missing`,
   `report_not_ready`, `unreadable_movement`, `other`) and a short `note`, masked. The reading keeps them,
   `SettlementStatement` has `reason` and `note`, and the `SETTLEMENT_PARTIAL` review names the reason in its title and

@@ -102,8 +102,9 @@ reviews, so a window that moves every day makes many.
 Each stored page records the cursor to go on from: the next page's, or its own when it was incomplete. With
 `import(..., resume: true)` a reading carries on the newest one of the period when that one stopped before its last
 page: the source threw, a page was incomplete, or the process was killed. It asks the source from that cursor, and
-takes over the pages, movements, balances and `asOf` read before, so a complete resumed reading counts every page once
-and lacks none of the earlier movements. The stopped reading stays recorded as it was. A period whose newest reading is
+takes over the pages, movements, balances and `asOf` of the complete pages read before, so a complete resumed reading
+counts every page once and lacks none of the earlier movements. An incomplete page counts for nothing: what it listed or
+told is taken from it when it is read again. The stopped reading stays recorded as it was. A period whose newest reading is
 complete, went round in circles or stopped before its first page is read from the start, as without `resume`.
 
 `maxPages` counts the pages of one call, and a reading it stopped can be resumed, so a long period can be read in
