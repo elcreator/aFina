@@ -38,6 +38,8 @@ final class AfinaFakeSettlements implements SettlementSource
     /** What the page at cutAt says of itself. */
     public ?string $cutReason = null;
     public ?string $cutNote = null;
+    /** @var array{0: string, 1: string}|null opening and closing in EUR the page at cutAt tells besides the first page's balances */
+    public ?array $cutBalance = null;
     /** @var list<int> the pages asked for, in order */
     public array $asked = [];
     public bool $loop = false;
@@ -89,6 +91,10 @@ final class AfinaFakeSettlements implements SettlementSource
             [$balance, $currency] = explode(' ', $key);
             $money = static fn (?string $amount) => $amount === null ? new Unavailable(Unavailable::NOT_EXPOSED) : Money::fromDecimalString($amount, $currency);
             $balances[] = new SettlementBalance($money($opening), $money($closing), $currency, $balance);
+        }
+
+        if ($page === $this->cutAt && $this->cutBalance !== null) {
+            $balances[] = new SettlementBalance(afinaSettleMoney($this->cutBalance[0]), afinaSettleMoney($this->cutBalance[1]), 'EUR', SettlementEntry::MAIN);
         }
 
         $next = match (true) {

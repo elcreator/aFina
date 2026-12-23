@@ -173,6 +173,20 @@ it('takes over no balance of the incomplete page it reads again', function () {
         ->and(SettlementQueries::decode(($this->imports)()->last()->balances))->toBe([['balance' => 'main', 'currency' => 'EUR', 'opening' => 0, 'closing' => 5000]]);
 });
 
+it('records an incomplete page whose balance differs from the one told before', function () {
+    $this->source->cutAt = 2;
+    $this->source->cutBalance = ['0', '99'];
+    $statement = afinaReadMonth($this->importer, '2027-01');
+
+    expect($statement->complete)->toBeFalse()->and($statement->problem)->toBe(SettlementImporter::CUT_SHORT)
+        ->and(SettlementQueries::decode(($this->imports)()->last()->balances))->toBe([['balance' => 'main', 'currency' => 'EUR', 'opening' => 0, 'closing' => 5000]]);
+
+    $this->source->cutAt = null;
+    $resumed = ($this->resume)('2027-01');
+
+    expect($resumed->complete)->toBeTrue()->and($resumed->line('EUR')->state)->toBe(SettlementLine::BALANCED);
+});
+
 it('counts only the complete pages of a killed reading whose last page was incomplete', function () {
     $request = afinaMonth('2027-01');
     $import = $this->ledger->begin($request);

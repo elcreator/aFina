@@ -60,7 +60,8 @@ final class SettlementImporter
                 $page = $source->movements($request);
                 $told = $balances;
 
-                foreach ($page->balances as $balance) {
+                // An incomplete page is read again: its provisional balances neither count nor clash with the known ones.
+                foreach ($page->complete ? $page->balances : [] as $balance) {
                     $told = self::told($told, $balance);
                 }
 
