@@ -143,8 +143,10 @@ any order. aFina keeps what a correction changes apart from the money that settl
 - **Settlements.** What settled a correction is recorded beside it: an aFina refund of a payment linked to the document
   or made for its order, a refund outside aFina with evidence, a credit applied to another document, a credit the customer
   keeps, a credit applied to the corrected document's own open amount, or the payment of a debit. A refund settles at
-  most its own amount, across all corrections; one that fails no longer settles anything. Two refunds of the same amount
-  stay two.
+  most its own amount, across the corrections that stand (a withdrawn correction no longer holds it, so its replacement
+  can be settled by the same refund); one that fails no longer settles anything. Two refunds of the same amount stay
+  two. More of the same refund later, such as a top-up after an approved difference, is its own settlement under the
+  ref `<refund id>#<tag>`, so each part keeps its own day, actor and evidence.
 - **A credit applied to the corrected document** (`applied`, ref: that document's aFina id; for a credit only) moves no
   money and is never cash or a refund. It is capped, when recorded, at what the document still had open: its total less
   the aFina payments linked to it or made for its orders net of refunds, less refunds that settled its corrections, less
@@ -166,10 +168,10 @@ any order. aFina keeps what a correction changes apart from the money that settl
 Not covered yet: the Documents tab, agents and events do not show corrections; a correction is not checked against
 locked [accounting periods](accounting-periods.md); amounts in another currency than the original's are refused, never
 converted; treatments are VAT rate and category only, so other [tax components](taxes.md) are not corrected apart; the
-external route takes any actor, so the manager action that checks a permission for it is still to come. The
-settlements of a withdrawn correction cannot be moved to its replacement yet, so a refund named there stays allocated to
-it and its `withdrawn_settled` duty stays open; a withdrawn correction is never put back in force; withdrawing needs no
-permission check yet.
+external route takes any actor, so the manager action that checks a permission for it is still to come. A
+refund named by a withdrawn correction can settle its replacement, yet the withdrawn correction keeps it in its history
+and its `withdrawn_settled` duty stays open for a person; a withdrawn correction is never put back in force;
+withdrawing needs no permission check yet.
 
 ## Deadlines
 
