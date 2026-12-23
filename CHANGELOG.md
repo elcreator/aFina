@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added: [capabilities of a package without a connection](docs/accounting-capabilities.md#a-package-without-a-connection).
+  `CapabilityRegistry::registerPackage($provider, $areas, $declaration)` registers a declaration for the areas a package
+  answers on the site; a line of another area refuses it. `CapabilityRegistry::siteOverview()` shows, area by area, the
+  lines of such packages in place of the kernel's and Finance's, which stay where a package's declaration is refused or
+  has no line for the area. The kernel and Finance register theirs with `registerKernel()` (internal).
+- Added: an optional [treatment of internal captures](docs/payment-events.md#treatment). `InternalCapture` takes a
+  `CaptureTreatment` (role `payment`, `discount` or `review`; voucher treatment `single_purpose`, `multi_purpose`,
+  `promotional`, `customer_credit` or `unknown`; the source's movement reference), checked against fixed lists, with
+  `review` exactly for `unknown`. It is kept in the journal row's metadata and published as the new optional
+  `PaymentCaptured` member `treatment` (contract v1, JSON Schema updated). A capture without one publishes the same
+  payload and hash as before. A repeat capture with another treatment throws. The sCommerce ledger consumer copies it
+  into the row's metadata (`treatment_role`, `voucher_treatment`, `treatment_movement`) and its default minimisation
+  policy allows `/treatment`'s members. Legal basis: LB-VOUCHER-SPV and LB-VOUCHER-MPV (`unverified` for aFina).
 - Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
   records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
   refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's

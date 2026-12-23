@@ -161,7 +161,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->registerSettings();
         $this->app->singleton(Capabilities\CapabilityRegistry::class, static function () {
             $registry = new Capabilities\CapabilityRegistry();
-            $registry->register(Capabilities\KernelCapabilities::PROVIDER, Capabilities\KernelCapabilities::declaration(...));
+            $registry->registerKernel(Capabilities\KernelCapabilities::PROVIDER, Capabilities\KernelCapabilities::declaration(...));
 
             return $registry;
         });
