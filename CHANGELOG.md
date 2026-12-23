@@ -12,7 +12,7 @@
   put its own on the reservation.
 - Added: [previews, tables and notices of reviews](docs/integration/operator.md#previews-tables-and-notices), all optional for a package. An action
   can have a preview (`PreviewsReviewAction`) and then runs only with its token, which is refused once an input or what the
-  preview shows has changed. An action can be for people only: `afina.review.act` previews it and refuses to run it. An
+  preview shows has changed. An action can be for people only: `afina.review.act` refuses to run it, and previews it if it has a preview. An
   input can be a `number`, checked as a decimal string with a scale and limits. A source can return a notice after an action
   (`ResolvesWithNotice`), a review can carry a plain table (`ReviewTable`) and more than 20 details (`pagedDetails`).
   `afina.review.list` reads one review with `source` and `case`. `ReviewSources::FEATURES` tells a package what this version
