@@ -1016,7 +1016,7 @@ return [
     'review_shop_manual_money_no_money' => 'No money',
     'review_shop_manual_money_no_money_confirm' => 'aFina never counts this paid status as money. Set the status back in the shop as well.',
     'review_shop_refund_above_capture' => 'A refund of :amount for order :order was recorded in the shop, but its payment holds only :holds in aFina',
-    'review_shop_refund_above_capture_remedy' => 'aFina did not count this refund. Check the refund in the shop: if it was entered wrongly, correct it there. If the money really went back, your accountant records it in the accounting service, then choose Dealt with.',
+    'review_shop_refund_above_capture_remedy' => 'aFina did not count this refund: it is more than one payment of the order still holds, for example a return of money paid in two parts. If the money really went back, your accountant records it in the accounting service; then choose Dealt with outside aFina.',
     'review_shop_refund_waits' => 'aFina still counts the payment as kept, and the refund is not sent to your accounting.',
     'review_shop_refund_handled' => 'Dealt with outside aFina',
     'review_shop_refund_handled_confirm' => 'aFina never counts this refund. Record it in your accounting service if the money went back.',

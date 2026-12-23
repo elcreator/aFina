@@ -215,7 +215,8 @@ source as provider, no connection, the capture as parent and the reason `externa
 owes. The movement then counts for no order: a second withdrawal opens nothing, a decision on the old review is refused,
 and when the service applies the money to an invoice again, it is classified as new money with a capture of its own.
 The refunded capture is never counted again. A payment linked to a receipt of the shop (*Same as the recorded payment*)
-is not offered for take-out: it is refunded as a shop receipt.
+is not offered for take-out: record the return in the shop, see
+[Refunds of shop payments](scommerce-adapter.md#refunds-of-shop-payments).
 
 Two people deciding the same review at once wait for each other on the order's money; the second decision is refused
 because the review has closed or changed.
@@ -258,7 +259,7 @@ Money received, credit applied and written off are never added into one paid fig
 - The correcting document of a credit note is recorded with the [corrections](legal-documents.md#corrections); here only
   its effect on what the order owes is counted.
 - A payment whose amount changed (`EXTERNAL_MONEY_CASH_CHANGED`) is not corrected in Finance: a person settles it.
-- A payment linked to a receipt of the shop that the service reversed is only settled here; refunding a shop receipt is
-  another workflow.
+- A payment linked to a receipt of the shop that the service reversed is only settled here; a return is recorded in the
+  shop ([Refunds of shop payments](scommerce-adapter.md#refunds-of-shop-payments)).
 - Money a person reports from a service without an aFina connection always waits for a person once more: nothing
   binds the order there.

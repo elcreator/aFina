@@ -3,13 +3,15 @@
 ## Unreleased
 
 - Added: [refunds of shop payments](docs/scommerce-adapter.md#refunds-of-shop-payments). A refund a person records in
-  the shop against a payment aFina counted from the shop (cash, transfer, *How was it paid?*) becomes one internal
-  refund `ledger:<row id>` of its `scommerce` capture, so the order's money position and the connectors see the lower
+  the shop against a payment aFina counted from the shop (cash, transfer, *How was it paid?*), by "Record return" or
+  sCommerce's external refund API, becomes one internal refund `ledger:<row id>` of its `scommerce` capture (a return:
+  the oldest payment of its method that holds all of it), so the order's money position and the connectors see the lower
   cash at once, also for a part. The scan reads refund rows in the same pass and checkpoint as captures; rows before
   the baseline and refunds of rows aFina wrote are left alone. A refund above what the capture still holds is not
   recorded: it opens a `SHOP_REFUND_ABOVE_CAPTURE` review (*Dealt with outside aFina* records nothing) and the scan
   goes on. The ledger consumer skips `PaymentRefunded` of the source `scommerce`. `InternalPayments::refund()` throws
-  `InternalRefundExceedsCapture`, a `FinanceException`, for more than the capture holds. The review list
+  `InternalRefundExceedsCapture`, a `FinanceException`, for more than the capture holds; `InternalPayments::refundKey()`
+  names a refund's idempotency key. The review list
   `shop_manual_money` is now called *Money recorded by hand in the shop*.
 - Added: [money reported by a person](docs/external-money.md#reported-by-a-person). A manager with `afina_capture`
   reports a payment, credit or write-off seen in an accounting service no package reads, with evidence, for one order:

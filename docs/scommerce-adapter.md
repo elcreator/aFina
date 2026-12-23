@@ -608,29 +608,30 @@ with the bank. It changes nothing.
 
 ### Refunds of shop payments
 
-Money of a shop payment that a person gives back and records in the shop (sCommerce's "record external refund", a
-`refund` row whose parent is the payment's row) is counted in Finance as well. Cash and transfers alike, also in parts:
+Money of a shop payment that a person gives back and records in the shop is counted in Finance as well, cash and
+transfers alike, also in parts. sCommerce writes it as a `refund` row: "Record return" on the order names no payment,
+only the order's method; "record external refund" (its PHP API) names the payment's row as the parent.
 
 - Each refund row of a payment counted here becomes one [internal refund](finance.md#refunds-of-internal-payments) of
-  its capture, with the reference `ledger:<refund row id>`, the row's time and the reason typed in the shop (cut to 255
-  bytes). Finance lowers what the order holds at once (`ExternalMoneyLedger::position()`, the connectors), and consumers
+  its capture, with the reference `ledger:<refund row id>`, the row's time and the reason the API stored (cut to 255
+  bytes; a return's note stays in the shop). A return goes against the oldest payment of the order with the same
+  method that still holds all of it. Finance lowers what the order holds at once (`ExternalMoneyLedger::position()`, the connectors), and consumers
   get one `PaymentRefunded` of the source `scommerce`. The sCommerce ledger gets no second row. A repeat of the scan or
   of sCommerce's event changes nothing.
 - The scan reads refund rows in the same pass and checkpoint as captures. A refund met before its capture is recorded
-  right after the capture.
+  right after the capture, also when a person counts a paid status as received later.
 - A refund row from before the first scan, or written while the import was off, is left alone, as payments are.
 - A refund of a row aFina wrote (a gateway payment) is not a refund of a shop payment: it is still only taken off what
   aFina lets refund of that capture, see **Refunds** above.
-- A refund above what the payment still holds in Finance is not recorded and Finance stays as it is. It waits in the
+- A refund above what the payment still holds in Finance, or a return no single payment of the method holds (money
+  paid in two parts), is not recorded and Finance stays as it is. It waits in the
   Reviews tab under *Money recorded by hand in the shop*, code `SHOP_REFUND_ABOVE_CAPTURE`, with the ledger row, the
-  refund, what was captured, what was refunded and what the payment still holds; the scan goes on. Correct the refund
-  in the shop if it was entered wrongly. If the money really went back, the accountant records it in the accounting
-  service; *Dealt with outside aFina* closes the review and records nothing. When the shop takes the refund back, the
-  review closes by itself.
+  refund, what was captured, what was refunded and what the payment still holds; the scan goes on. If the money
+  really went back, the accountant records it in the accounting service; *Dealt with outside aFina* closes the review
+  and records nothing. When the shop takes the refund back, the review closes by itself.
 
-Known limits: sCommerce records a refund only against a payment with a reference, so a payment made by setting the
-paid status has none to refund. A payment row a manager sets to Refunded as a whole, instead of recording a refund, is
-not taken back in Finance.
+Known limit: a payment row a manager sets to Refunded as a whole, instead of recording a return, is not taken back in
+Finance.
 
 **When.** Right after sCommerce stored the payment. `afina:scommerce:scan` finds rows no event reported. Its first
 run marks where to start: payments from before it are never sent. Run the command once after updating aFina, so a

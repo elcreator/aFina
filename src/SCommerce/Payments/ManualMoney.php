@@ -57,10 +57,12 @@ final class ManualMoney
 
     public const MAX_REF = 191;
 
+    /** @param (\Closure(int): void)|null $counted called with the ledger row id once a paid status is counted as received */
     public function __construct(
         private SCommerceAdapter $adapter,
         private InternalPayments $payments,
         private ?ManualReceipts $receipts = null,
+        private ?\Closure $counted = null,
     ) {
     }
 
@@ -422,6 +424,11 @@ final class ManualMoney
 
             return self::CAPTURED;
         });
+
+        if ($state === self::CAPTURED && $this->counted !== null) {
+            // After the commit: refunds the shop recorded of it while it waited.
+            ($this->counted)((int) DB::table(self::TABLE)->where('id', $id)->value('ledger_row_id'));
+        }
 
         return $refused === null ? (string) $state : throw new ReviewException($refused);
     }

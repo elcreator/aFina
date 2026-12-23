@@ -170,12 +170,7 @@ final class ShopPayments
             return $this->refund($row, $cursor) ? 1 : 0;
         }
 
-        // An older row counts when the money arrived later, e.g. a pending transfer.
-        $new = (int) $row->id > (int) $cursor['baseline_id']
-            || ($row->captured_at !== null && SCommerceAdapter::keysetTime($row->captured_at) >= (string) $cursor['baseline_at']
-                && !in_array((int) $row->id, (array) ($cursor['baseline_captured'] ?? []), true));
-
-        if (!$new || $row->status !== 'captured' || !in_array($row->kind, self::KINDS, true) || (float) $row->amount <= 0
+        if (!self::isNew($row, $cursor) || $row->status !== 'captured' || !in_array($row->kind, self::KINDS, true) || (float) $row->amount <= 0
             || $row->provider === self::CONTAINER_DEPOSIT || $this->writtenByAfina($row)) {
             return 0;
         }
@@ -242,9 +237,10 @@ final class ShopPayments
     }
 
     /**
-     * A refund row of a capture recorded here: one internal refund `ledger:<row id>` of it. Rows before the baseline,
-     * refunds of rows aFina wrote (PaymentRefunder::countOutside() takes those) and a repeat change nothing. More than
-     * the capture still holds opens a review instead.
+     * A refund row of a capture recorded here: one internal refund `ledger:<row id>` of it. A row naming no parent
+     * (sCommerce's "Record return") returns money of the order's payments of its method: the oldest one that still holds
+     * all of it. Rows before the baseline, refunds of rows aFina wrote (PaymentRefunder::countOutside() takes those) and
+     * a repeat change nothing. More than a capture still holds opens a review instead.
      *
      * @param array<string, mixed> $cursor
      */
@@ -254,42 +250,54 @@ final class ShopPayments
             return false;
         }
 
-        $parent ??= self::parentOf($row);
-        $payment = $parent === null ? null
-            : DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => '', 'remote_payment_id' => 'ledger:' . $parent->id])->first();
         $reference = 'ledger:' . $row->id;
 
-        // No capture yet: recording it takes this refund too.
-        if ($payment === null || $this->manual?->keepsOut((int) $row->id)
-            || DB::table('afina_refunds')->where('payment_id', $payment->id)->where('provider_refund_id', $reference)->exists()) {
+        // Once, whichever capture took it.
+        if (DB::table('afina_refunds')->where('idempotency_key', InternalPayments::refundKey(self::SOURCE, $reference))->exists()
+            || $this->manual?->keepsOut((int) $row->id)) {
             return false;
         }
 
-        $now = Carbon::now();
-        $reason = OrderMapper::json($row->metadata ?? null)['reason'] ?? null;
-
         try {
             $money = SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency));
-
-            if ($money->currency !== $payment->currency) {
-                throw new FinanceException('The refund is in another currency than its payment.');
-            }
-
-            $refund = new InternalRefund(
-                source: self::SOURCE,
-                reference: $reference,
-                captureReference: 'ledger:' . $parent->id,
-                money: $money,
-                reason: is_string($reason) ? mb_strcut(trim($reason), 0, 255, 'UTF-8') : '',
-                occurredAt: Timestamp::format($row->created_at === null ? $now : Carbon::parse($row->created_at)->min($now)),
-            );
-        } catch (FinanceException|MoneyException $e) {
+        } catch (MoneyException $e) {
             $this->logger->warning('aFina cannot record a sCommerce refund: ' . $e->getMessage(), ['ledger_row' => (int) $row->id]);
 
             return false;
         }
 
+        $parent ??= self::parentOf($row);
+        $parents = $parent !== null ? collect([$parent]) : (self::parentRef($row) !== '' ? collect() : $this->rows()->where('order_id', $row->order_id)
+            ->where('provider', $row->provider)->whereIn('kind', self::KINDS)->where('status', 'captured')->orderBy('id')->get());
+        $payments = $parents->isEmpty() ? collect() : DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => ''])
+            ->whereIn('remote_payment_id', $parents->map(static fn ($p) => 'ledger:' . $p->id)->all())->orderBy('id')->get()
+            ->filter(static fn ($p) => $p->currency === $money->currency)->keyBy('remote_payment_id');
+        $holds = static fn (object $p): int => (int) $p->captured_minor - (int) $p->refunded_minor;
+        $payment = $payments->first(static fn ($p) => $holds($p) >= $money->amount_minor);
+
+        // None counted in Finance: money it never had, or a capture still to come, which takes this refund when recorded.
+        if ($payments->isEmpty() || ($payment === null && $parents->contains(fn ($p) => !$payments->has('ledger:' . $p->id) && self::isNew($p, $cursor) && !$this->writtenByAfina($p)))) {
+            return false;
+        }
+
+        $reason = OrderMapper::json($row->metadata ?? null)['reason'] ?? null;
+        $now = Carbon::now();
+        $payment ??= $payments->sortByDesc($holds)->first();
+
         try {
+            $refund = new InternalRefund(
+                source: self::SOURCE,
+                reference: $reference,
+                captureReference: (string) $payment->remote_payment_id,
+                money: $money,
+                reason: is_string($reason) ? mb_strcut(trim($reason), 0, 255, 'UTF-8') : '',
+                occurredAt: Timestamp::format($row->created_at === null ? $now : Carbon::parse($row->created_at)->min($now)),
+            );
+
+            if ($holds($payment) < $money->amount_minor) {
+                throw new InternalRefundExceedsCapture('The refund is more than its payment still holds.');
+            }
+
             return DB::transaction(fn (): bool => !$this->payments->refund($refund)->duplicate());
         } catch (InternalRefundExceedsCapture) {
             // A person decides; the scan goes on.
@@ -301,6 +309,23 @@ final class ShopPayments
     }
 
     /**
+     * A paid status a person said was received (ManualMoney::decide()): refunds the shop recorded of it meanwhile.
+     */
+    public function counted(int $rowId): void
+    {
+        $cursor = $this->checkpoints->get(self::scope())->cursor ?? [];
+        $row = $cursor === [] ? null : $this->rows()->where('id', $rowId)->first();
+
+        try {
+            $row === null || $this->refundsOf($row, $cursor);
+        } catch (\Throwable $e) {
+            $this->logger->warning('aFina could not record the sCommerce refunds of a payment just counted; a person records them.', ['ledger_row' => $rowId, 'exception' => $e::class]);
+        }
+    }
+
+    /**
+     * Refund rows of $capture's order and method that name it, or no payment at all.
+     *
      * @param array<string, mixed> $cursor
      * @return int refunds recorded
      */
@@ -309,18 +334,28 @@ final class ShopPayments
         $ref = (string) $capture->provider_ref;
         $recorded = 0;
 
-        if (trim($ref) === '') {
-            return 0;
-        }
-
         foreach ($this->rows()->where('order_id', $capture->order_id)->where('provider', $capture->provider)->where('kind', 'refund')
             ->whereIn('status', self::REFUNDED)->orderBy('id')->get() as $row) {
-            if (self::parentRef($row) === $ref) {
-                $recorded += $this->refund($row, $cursor, $capture) ? 1 : 0;
+            $parent = self::parentRef($row);
+
+            if ($parent === '' || (trim($ref) !== '' && $parent === $ref)) {
+                $recorded += $this->refund($row, $cursor, $parent === '' ? null : $capture) ? 1 : 0;
             }
         }
 
         return $recorded;
+    }
+
+    /**
+     * A row after the baseline; an older row counts when the money arrived later, e.g. a pending transfer.
+     *
+     * @param array<string, mixed> $cursor
+     */
+    private static function isNew(object $row, array $cursor): bool
+    {
+        return (int) $row->id > (int) $cursor['baseline_id']
+            || ($row->captured_at !== null && SCommerceAdapter::keysetTime($row->captured_at) >= (string) $cursor['baseline_at']
+                && !in_array((int) $row->id, (array) ($cursor['baseline_captured'] ?? []), true));
     }
 
     /** The payment row a refund row names: same order and provider, the parent's provider reference. */

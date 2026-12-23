@@ -99,7 +99,7 @@ final class InternalPayments
             throw new FinanceException('The outbox uses another database connection, so the refund could not commit with the caller.');
         }
 
-        $key = 'afina.internal.refund:' . $refund->source . ':' . hash('sha256', $refund->reference);
+        $key = self::refundKey($refund->source, $refund->reference);
 
         // A plain read first, as for a capture.
         if (DB::table('afina_refunds')->where('idempotency_key', $key)->exists()) {
@@ -113,6 +113,12 @@ final class InternalPayments
 
             return $existing !== null ? $this->existingRefund($existing, $refund) : throw $e;
         }
+    }
+
+    /** The `afina_refunds.idempotency_key` of a source's refund reference, whichever capture it refunds. */
+    public static function refundKey(string $source, string $reference): string
+    {
+        return 'afina.internal.refund:' . $source . ':' . hash('sha256', $reference);
     }
 
     /** Payment intent key: source and reference only, so a reference never captures twice, whatever the environment. */
