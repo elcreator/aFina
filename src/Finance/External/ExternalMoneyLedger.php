@@ -102,6 +102,9 @@ final class ExternalMoneyLedger
     /** Whether the movement rows keep their last event (migration 2027_01_11_000001); only a yes is remembered. */
     private bool $counted = false;
 
+    /** @var array{0: string, 1: ?string}|null the person and reason of the observe() call running, for its events */
+    private ?array $reporter = null;
+
     /**
      * A package recognises a Finance payment (by its uuid) a person recorded, such as a receipt of the shop, and tells the
      * reference they entered: '' when they entered none, null when the payment is not such a one. A movement with the same
@@ -114,13 +117,30 @@ final class ExternalMoneyLedger
         $this->recognisers[] = $reference;
     }
 
-    /** @throws FinanceException */
-    public function observe(ExternalMovement $movement): AdoptionResult
+    /**
+     * @param string|null $actor the person who reported it (the evidence basis), kept with every event the call writes;
+     *        a new report of theirs is a `reported` event of its own. Null for a package reading the service.
+     * @param string|null $reason why, as the person gave it; null when skipped
+     *
+     * @throws FinanceException
+     */
+    public function observe(ExternalMovement $movement, ?string $actor = null, ?string $reason = null): AdoptionResult
     {
         if ($movement->isCash() && !$this->providers->hasInternalSource($movement->source)) {
             throw new FinanceException("Internal payment source {$movement->source} is not registered.");
         }
 
+        $this->reporter = $actor === null ? null : [substr($actor, 0, 64), $reason === null || trim($reason) === '' ? null : $reason];
+
+        try {
+            return $this->observed($movement);
+        } finally {
+            $this->reporter = null;
+        }
+    }
+
+    private function observed(ExternalMovement $movement): AdoptionResult
+    {
         return DB::transaction(function () use ($movement) {
             $key = $movement->identityKey();
             $this->lockOrders($key, array_map(static fn (AdoptionTarget $c) => $c->order, $movement->candidates));
@@ -130,6 +150,10 @@ final class ExternalMoneyLedger
                 $row = $this->insert($movement);
 
                 if ($row !== null) {
+                    if ($this->reporter !== null) {
+                        $this->event($row, 'reported', $movement->money->amount_minor, 0, $movement->evidence);
+                    }
+
                     return $this->classify($row, $movement);
                 }
 
@@ -1022,6 +1046,10 @@ final class ExternalMoneyLedger
 
     private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null): void
     {
+        if ($actor === null && $this->reporter !== null) {
+            [$actor, $reason] = $this->reporter;
+        }
+
         // The counter on the movement's row, which every caller holds locked, numbers the events: a read of the events
         // themselves would take a gap lock on an empty range that deadlocks two first events on InnoDB. Read again with
         // the lock, as $row may come from a snapshot taken before this call waited for it (MySQL repeatable read).

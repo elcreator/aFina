@@ -30,6 +30,7 @@ Route::post('/connections/save', [ModuleController::class, 'connectionSave'])->n
 Route::post('/connections/test', [ModuleController::class, 'connectionTest'])->name('afina.manager.connection_test');
 Route::post('/payments/refund-requests/approve', [ModuleController::class, 'refundRequestApprove'])->name('afina.manager.refund_request_approve');
 Route::post('/payments/cancel', [ModuleController::class, 'paymentCancel'])->name('afina.manager.payment_cancel');
+Route::post('/payments/external-money/report', [ModuleController::class, 'externalMoneyReport'])->name('afina.manager.external_money_report');
 Route::post('/payments/refund-requests/reject', [ModuleController::class, 'refundRequestReject'])->name('afina.manager.refund_request_reject');
 Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWaive'])->name('afina.manager.deadline_waive');
 Route::post('/setup/advice', [ModuleController::class, 'adviceRecord'])->name('afina.manager.advice_record');
