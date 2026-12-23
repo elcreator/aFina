@@ -131,6 +131,18 @@ it('lists requests and answers without names or texts, and gives them for one re
         ->and(($this->events)())->toBe($before);
 });
 
+it('lists and reads requests for a manager without the view permission, and for nobody without the manage one', function () {
+    $id = ($this->shared)();
+    $as = fn (array $permissions, array $args = []): array => ($this->agent)(AdviceAnswersTool::class, $args, 5, $permissions);
+    $list = $as([Permissions::MANAGE]);
+
+    expect($list['ok'])->toBeTrue()->and(array_column($list['data']['requests'], 'id'))->toBe([$id])
+        ->and($list['json'])->not->toContain('Jana')->not->toContain('recipient')
+        ->and($as([Permissions::MANAGE], ['request' => $id])['data']['request']['recipient'])->toBe('Jana Novakova')
+        ->and($as([Permissions::VIEW])['data']['error'])->toBe('forbidden')
+        ->and($as([Permissions::VIEW], ['request' => $id])['data']['error'])->toBe('forbidden');
+});
+
 it('masks a proposed value of a secret field in the list and for one request', function () {
     $id = ($this->shared)();
     $answer = ($this->answered)($id);

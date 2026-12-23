@@ -60,14 +60,13 @@ final class QuestionnaireAdmin
     public function list(array $a): array
     {
         $this->access->require(Permissions::VIEW);
-        [$connection, $environment] = [self::text($a, 'connection', 800), self::text($a, 'environment', 800)];
         $manages = $this->access->can(Permissions::MANAGE);
-        $requests = array_filter($this->guard(fn (Questionnaires $q) => $q->list($connection ?: null)), static fn (array $r) => $environment === '' || $r['environment'] === $environment);
+        $requests = $this->requests($a);
 
         return [
             'installed' => $this->guard(fn (Questionnaires $q) => $q->installed()),
             'can_manage' => $manages,
-            'requests' => array_map(static fn (array $r) => $manages ? $r : array_diff_key($r, ['recipient' => 0, 'recipient_user_id' => 0]), array_values($requests)),
+            'requests' => array_map(static fn (array $r) => $manages ? $r : array_diff_key($r, ['recipient' => 0, 'recipient_user_id' => 0]), $requests),
             'today' => Questionnaires::day(0),
             'default_day' => Questionnaires::day(Questionnaires::DEFAULT_DAYS),
             'last_day' => Questionnaires::day(Questionnaires::MAX_DAYS),
@@ -284,7 +283,7 @@ final class QuestionnaireAdmin
             return ['request' => array_diff_key($request, ['hash' => 0]) + ['answers' => array_map(fn (array $answer) => $this->agentAnswer($answer, true), $answers)]];
         }
 
-        $requests = $this->list($a)['requests'];
+        $requests = $this->requests($a);
 
         if (self::flag($a, 'waiting')) {
             $requests = array_values(array_filter($requests, static fn (array $r) => $r['answers']['waiting'] > 0));
@@ -358,6 +357,19 @@ final class QuestionnaireAdmin
 
         return $this->guard(fn (Questionnaires $q) => $q->answer(self::text($a, 'id', 24), $this->access->userId, (int) ($a['revision'] ?? 0), self::text($a, 'subject', 320),
             self::text($a, 'explanation', 2000), array_key_exists('value', $a), $a['value'] ?? null));
+    }
+
+    /**
+     * The requests of list(), with no permission check of its own: the caller has made it.
+     *
+     * @param array<string, mixed> $a connection, environment
+     * @return list<array<string, mixed>>
+     */
+    private function requests(array $a): array
+    {
+        [$connection, $environment] = [self::text($a, 'connection', 800), self::text($a, 'environment', 800)];
+
+        return array_values(array_filter($this->guard(fn (Questionnaires $q) => $q->list($connection ?: null)), static fn (array $r) => $environment === '' || $r['environment'] === $environment));
     }
 
     /** @return array{preview: ?array<string, mixed>, preview_error: ?string} what applying an answer would change, without the whole settings of the connection */
