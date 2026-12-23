@@ -281,7 +281,7 @@ $stored = DB::transaction(function () use ($parking, $consumerId, $eventId, $rev
 - **`wakeHeld()`** makes a parked delivery due now. A running one is not interrupted: if it parks, it is due at once, also
   when its deadline has passed, even if its last check had begun. That is one run per wake: when that run parks past
   the deadline, the delivery ends `PARKED_EXPIRED`. A subscriber that wakes its own delivery during its run earns
-  none past the deadline. It returns false for any other status and changes nothing.
+  none past the deadline; a batch call runs all its deliveries, so waking any of them counts the same. It returns false for any other status and changes nothing.
 - **Order of locks.** Your own rows first, then any events you publish (the stream counter), then the held delivery as the
   last lock. The kernel's own calls lock the stream counter, the wake signal counter, the wake rows and the delivery in
   that order, and the worker takes no package row while it holds a delivery, so a holder that takes nothing after the

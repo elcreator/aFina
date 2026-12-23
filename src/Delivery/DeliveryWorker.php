@@ -626,9 +626,12 @@ final class DeliveryWorker
         $outcomes = [];
 
         try {
-            $outcomes = $lane === DeliveryLane::HISTORY && $subscriber instanceof LaneSubscriberInterface
-                ? $subscriber->handleHistoryBatch(array_column($ready, 1))
-                : $subscriber->handleBatch(array_column($ready, 1));
+            $outcomes = CurrentDelivery::duringBatch(
+                array_map(static fn (array $r) => $r[0]->deliveryId, $ready),
+                static fn () => $lane === DeliveryLane::HISTORY && $subscriber instanceof LaneSubscriberInterface
+                    ? $subscriber->handleHistoryBatch(array_column($ready, 1))
+                    : $subscriber->handleBatch(array_column($ready, 1)),
+            );
         } catch (\Throwable $e) {
             $failure = self::failure($e);
         }

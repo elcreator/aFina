@@ -145,7 +145,7 @@ final class Parking
     /**
      * Wakes the one delivery the caller holds (hold()), touching no other row. A parked one is due now. A running one is
      * due at once if it parks, and gets that run also when its park deadline has passed, once; a run that calls this for
-     * its own delivery earns none past the deadline, or it could go on for ever.
+     * its own delivery, or one of its batch, earns none past the deadline, or it could go on for ever.
      *
      * @return bool whether it was parked or running; any other status is left alone
      * @throws \LogicException outside a transaction on the kernel's connection
@@ -160,7 +160,7 @@ final class Parking
         if ($status === DeliveryStatus::PARKED) {
             $row->clone()->where('next_at', '>', $now)->update(['next_at' => $now, 'updated_at' => $now]);
         } elseif ($status === DeliveryStatus::RUNNING) {
-            $row->clone()->update(['wake_pending_at' => $now] + (CurrentDelivery::id() === $delivery->id ? [] : ['wake_held_at' => $now]));
+            $row->clone()->update(['wake_pending_at' => $now] + (CurrentDelivery::handling($delivery->id) ? [] : ['wake_held_at' => $now]));
         } else {
             return false;
         }

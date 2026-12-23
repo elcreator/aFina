@@ -2,6 +2,8 @@
 
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\BatchRecordSubscriberInterface;
+use Elcreator\aFina\Delivery\CurrentDelivery;
 use Elcreator\aFina\Delivery\ConsumerPauses;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Delivery\DeliveryOperations;
@@ -14,6 +16,7 @@ use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\RowLocks;
+use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Outbox\EventStore;
@@ -43,6 +46,49 @@ final class AfinaHoldSubscriber implements EventSubscriberInterface
     public function handle(IntegrationEvent $event): DeliveryOutcome
     {
         return ($this->handler)($event, ++$this->calls);
+    }
+}
+
+/** The same in batches: the closure gets the records of one call and its 1-based number. */
+final class AfinaHoldBatchSubscriber implements BatchRecordSubscriberInterface
+{
+    /** @var list<int> the records of each call */
+    public array $sizes = [];
+
+    public function __construct(private Closure $handler)
+    {
+    }
+
+    public function id(): string
+    {
+        return 'erp';
+    }
+
+    public function eventTypes(): array
+    {
+        return [SubscriptionRegistry::ALL];
+    }
+
+    public function handle(IntegrationEvent $event): DeliveryOutcome
+    {
+        throw new LogicException('Batched.');
+    }
+
+    public function handleRecord(EventRecord $record): DeliveryOutcome
+    {
+        throw new LogicException('Batched.');
+    }
+
+    public function maxBatchSize(): int
+    {
+        return 10;
+    }
+
+    public function handleBatch(array $records): array
+    {
+        $this->sizes[] = count($records);
+
+        return ($this->handler)($records, count($this->sizes));
     }
 }
 
@@ -299,6 +345,53 @@ it('does not run for ever when each run holds and wakes its own delivery', funct
     expect($subscriber->calls)->toBe(2)
         ->and(afinaHoldRow($eventId)->status)->toBe(DeliveryStatus::DEAD);
 });
+
+it('does not run for ever when a batch holds and wakes its own deliveries', function (string $whom) {
+    $this->subscriptions->register($subscriber = new AfinaHoldBatchSubscriber(function (array $records) use ($whom) {
+        $ids = array_map(static fn (EventRecord $record) => $record->event->event_id, $records);
+        // Each delivery wakes itself, or the other one of the same call.
+        foreach ($whom === 'itself' ? $ids : array_reverse($ids) as $id) {
+            DB::transaction(fn () => $this->parking->wakeHeld($this->parking->hold('erp', $id)));
+        }
+
+        return array_combine($ids, array_map(static fn () => afinaHoldPark(), $ids));
+    }));
+    $events = [($this->publish)('r-1'), ($this->publish)('r-2')];
+    $this->worker->run();
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    $this->worker->run();
+    $this->worker->run();
+
+    expect($subscriber->sizes)->toBe([2, 2]);
+    foreach ($events as $eventId) {
+        expect(afinaHoldRow($eventId))->toMatchObject(['status' => DeliveryStatus::DEAD, 'error_code' => 'PARKED_EXPIRED']);
+    }
+})->with(['itself', 'each other']);
+
+it('counts a delivery as woken by its holder again once the batch call is over', function (bool $throws) {
+    ($this->subscribe)(fn () => afinaHoldPark());
+    $eventId = ($this->publish)();
+    $lease = $this->worker->claimNext();
+    $wake = fn () => DB::transaction(fn () => $this->parking->wakeHeld($this->parking->hold('erp', $eventId)));
+
+    // A batch of other deliveries is a holder like any other.
+    CurrentDelivery::duringBatch(['other'], $wake);
+    expect(afinaHoldRow($eventId)->wake_held_at)->not->toBeNull();
+    DB::table('afina_deliveries')->where('id', $lease->deliveryId)->update(['wake_held_at' => null]);
+
+    try {
+        CurrentDelivery::duringBatch([$lease->deliveryId], function () use ($wake, $throws) {
+            $wake();
+            $throws && throw new RuntimeException('The call failed.');
+        });
+    } catch (RuntimeException) {
+    }
+    expect(afinaHoldRow($eventId)->wake_held_at)->toBeNull();
+
+    $wake();
+    expect(afinaHoldRow($eventId)->wake_held_at)->not->toBeNull();
+})->with(['returns' => [false], 'throws' => [true]]);
 
 it('keeps the worker from claiming or expiring a held delivery', function () {
     $path = AFINA_TEST_ROOT . '/hold-peer.sqlite';

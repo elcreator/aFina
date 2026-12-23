@@ -4,11 +4,14 @@ namespace Elcreator\aFina\Delivery;
 
 /**
  * The delivery DeliveryWorker is handing to a subscriber in this process, so a kernel service the subscriber calls
- * can remember which delivery asked. Null outside a delivery and in a batch, where one call serves several.
+ * can remember which delivery asked. Null outside a delivery and in a batch, where one call serves several
+ * (handling() knows those too).
  */
 final class CurrentDelivery
 {
     private static ?string $id = null;
+    /** @var list<string> the deliveries of the batch call in progress */
+    private static array $batch = [];
     /** @var array<string, list<int>> wake signals a run sent about what it did itself, by delivery id */
     private static array $ownSignals = [];
 
@@ -32,6 +35,30 @@ final class CurrentDelivery
             return $work();
         } finally {
             self::$id = $outer;
+        }
+    }
+
+    /** Whether the subscriber is running for this delivery now, alone or as one of a batch. */
+    public static function handling(string $deliveryId): bool
+    {
+        return self::$id === $deliveryId || in_array($deliveryId, self::$batch, true);
+    }
+
+    /**
+     * @template T
+     * @param list<string> $deliveryIds
+     * @param \Closure(): T $work
+     * @return T
+     */
+    public static function duringBatch(array $deliveryIds, \Closure $work): mixed
+    {
+        $outer = self::$batch;
+        self::$batch = [...$outer, ...$deliveryIds];
+
+        try {
+            return $work();
+        } finally {
+            self::$batch = $outer;
         }
     }
 
