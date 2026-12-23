@@ -312,6 +312,92 @@ it('asks once about each unlinked invoice that may be the one of a movement', fu
         ->and(afinaUnbReview())->toBeNull();
 });
 
+/** A decision sent from the page that showed $review. */
+function afinaUnbDecideShown(ReviewItem $review, string $action = ExternalMoneyLedger::SETTLED): void
+{
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWithInputs($review->id, $action, 'manager:7', '', []);
+}
+
+/** A payment of an order with two invoices, adopted before the ledger kept which. */
+function afinaUnbUnknownOfTwo(): void
+{
+    afinaUnbBind('A', '8');
+    afinaUnbObserve();
+    afinaUnbForget();
+}
+
+it('keeps a second unlinked invoice pending and asks about each on its own, the first one first', function () {
+    afinaUnbUnknownOfTwo();
+    afinaUnbUnlink('A', '8');
+    $first = afinaUnbReview();
+    afinaUnbUnlink('A', '7');
+    $both = afinaUnbReview();
+
+    expect(fn () => afinaUnbDecideShown($first))->toThrow(ReviewException::class);
+
+    afinaUnbDecide(ExternalMoneyLedger::SETTLED);
+    $second = afinaUnbReview();
+
+    expect([$first->details['invoice_unlinked'], $both->details['invoice_unlinked'], $second?->details['invoice_unlinked']])
+        ->toBe(['zoho invoice 8', 'zoho invoice 8', 'zoho invoice 7'])
+        ->and($second->id)->not->toBe($both->id)
+        ->and(fn () => afinaUnbDecideShown($both))->toThrow(ReviewException::class)
+        ->and([afinaUnbUnlink('A', '8')[0]->status, afinaUnbUnlink('A', '7')[0]->status])->toBe([AdoptionResult::UNCHANGED, AdoptionResult::UNCHANGED]);
+
+    afinaUnbDecide(ExternalMoneyLedger::SETTLED);
+
+    expect(afinaUnbReview())->toBeNull()
+        ->and([afinaUnbUnlink('A', '8')[0]->status, afinaUnbUnlink('A', '7')[0]->status])->toBe([AdoptionResult::UNCHANGED, AdoptionResult::UNCHANGED])
+        ->and(afinaUnbPosition()->cashMinor)->toBe(10000)
+        ->and(afinaUnbEvents())->toBe(['adopted', 'unbound', 'unbound', 'settled', 'settled']);
+});
+
+it('asks about a change of the payment only after the last pending invoice', function () {
+    afinaUnbUnknownOfTwo();
+    afinaUnbUnlink('A', '8');
+    // Reported on the unlinked invoice: one on a bound invoice would end the questions.
+    afinaUnbObserve(amount: 9000, invoice: '8');
+    afinaUnbUnlink('A', '7');
+    afinaUnbDecide(ExternalMoneyLedger::SETTLED);
+    $second = afinaUnbReview();
+    afinaUnbDecide(ExternalMoneyLedger::SETTLED);
+
+    expect([$second->code, $second->details['invoice_unlinked']])->toBe([ExternalMoneyLedger::UNBOUND, 'zoho invoice 7'])
+        ->and(afinaUnbReview()?->code)->toBe(ExternalMoneyLedger::CASH_CHANGED);
+});
+
+it('asks about each invoice unlinked while the payment was withdrawn, and once more after a later return', function () {
+    afinaUnbUnknownOfTwo();
+    afinaUnbWithdraw();
+    afinaUnbUnlink('A', '8');
+    afinaUnbUnlink('A', '7');
+    afinaUnbObserve();
+    $asked = [afinaUnbReview()->details['invoice_unlinked']];
+    afinaUnbDecide(ExternalMoneyLedger::SETTLED);
+    $asked[] = afinaUnbReview()?->details['invoice_unlinked'];
+    afinaUnbDecide(ExternalMoneyLedger::SETTLED);
+    $closed = afinaUnbReview();
+    afinaUnbWithdraw();
+    afinaUnbObserve();
+    $asked[] = afinaUnbReview()?->details['invoice_unlinked'];
+    afinaUnbDecide(ExternalMoneyLedger::SETTLED);
+
+    expect($asked)->toBe(['zoho invoice 8', 'zoho invoice 7', 'zoho invoice 7'])
+        ->and([$closed, afinaUnbReview()])->toBe([null, null]);
+});
+
+it('ends every pending question when the money is taken off', function (string $kind) {
+    afinaUnbBind('A', '8');
+    afinaUnbObserve($kind);
+    afinaUnbForget();
+    afinaUnbUnlink('A', '8');
+    afinaUnbUnlink('A', '7');
+    afinaUnbDecide(ExternalMoneyLedger::TAKE_OUT);
+
+    expect(afinaUnbReview())->toBeNull()
+        ->and(afinaUnbPosition()->openMinor)->toBe(10000);
+})->with([ExternalMovement::PAYMENT, ExternalMovement::CREDIT]);
+
 it('closes a review about an unknown invoice when the movement turns out to be on one still bound', function () {
     afinaUnbBind('A', '8');
     afinaUnbObserve();

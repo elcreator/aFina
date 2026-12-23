@@ -9,7 +9,8 @@ use Illuminate\Support\Facades\Schema;
  *
  * - `bound_through`: the reference that bound the invoice to the order, as JSON [provider, entity type, external id];
  *   '' when the order was not bound to it. Null means unknown: existing rows stay null.
- * - `unbound_from`: JSON list of the invoices unlinked from the order since; null while none is.
+ * - `unbound_from`: JSON list of the invoices unlinked from the order since, oldest first; null while none is. One a
+ *   person kept the money for has a fourth element, 'kept'.
  * - `waiting_code`: the review the one about the unlinked invoice stands in front of; it opens again after that.
  *
  * An adopted payment itself stays in afina_payments as it is; only a person's decision refunds it.

@@ -456,7 +456,7 @@ final class ExternalMoneyLedger
         $from = $row->unbound_from === null ? [] : json_decode((string) $row->unbound_from, true);
 
         // With an unknown invoice, each one unlinked may be the one: a person is asked once about each.
-        if ($from !== [] && ($known || in_array(self::named($invoice), $from, true))) {
+        if ($from !== [] && ($known || in_array(self::named($invoice), array_map(static fn (array $entry) => array_slice($entry, 0, 3), $from), true))) {
             return $this->result(AdoptionResult::UNCHANGED, $row);
         }
 
@@ -531,11 +531,28 @@ final class ExternalMoneyLedger
             if ($action === self::SETTLED) {
                 $this->event($row, 'settled', (int) $row->amount_minor, 0, null, $actor, $reason);
                 // Both reviews name the two days; one of a withdrawn payment does not ask about them.
-                $days = $this->dated() && in_array($row->code, [self::CASH_CHANGED, self::CASH_REDATED], true)
+                $values = $this->dated() && in_array($row->code, [self::CASH_CHANGED, self::CASH_REDATED], true)
                     ? ['settled_occurred_at' => $this->shownAt($row)] : [];
-                // The unlinked invoice is settled, not the change that was asked about before it.
-                $waiting = $row->code === self::UNBOUND ? $row->waiting_code : null;
-                $this->update($row, $days + ($waiting === null ? $this->closed() : $this->opened($row, (string) $waiting)));
+                $next = null;
+
+                // Keeping the money decides only the invoice shown: not the next one, nor the change asked about before.
+                if ($row->code === self::UNBOUND) {
+                    $from = json_decode((string) $row->unbound_from, true);
+
+                    if (($shown = self::pendingAt($from)) !== null) {
+                        $from[$shown][] = 'kept';
+                        $values['unbound_from'] = self::json($from);
+                    }
+
+                    if (self::pendingAt($from) !== null) {
+                        $next = self::UNBOUND;
+                        $values['waiting_code'] = $row->waiting_code;
+                    } else {
+                        $next = $row->waiting_code;
+                    }
+                }
+
+                $this->update($row, $values + ($next === null ? $this->closed() : $this->opened($row, (string) $next)));
 
                 return $this->result(AdoptionResult::CHANGED, $this->reload($row));
             }
@@ -1083,7 +1100,25 @@ final class ExternalMoneyLedger
     {
         $from = $this->isUnbound($row) ? json_decode((string) $row->unbound_from, true) : [];
 
-        return $from === [] ? null : implode(' ', $from[array_key_last($from)]);
+        // With none pending, the question is about the money's return: the last one unlinked names it.
+        return $from === [] ? null : implode(' ', array_slice($from[self::pendingAt($from) ?? array_key_last($from)], 0, 3));
+    }
+
+    /**
+     * Where the oldest unlinked invoice nobody decided on is in `unbound_from`; null when none is left. A decided entry
+     * has a fourth element.
+     *
+     * @param list<list<string>> $from
+     */
+    private static function pendingAt(array $from): ?int
+    {
+        foreach ($from as $i => $entry) {
+            if (count($entry) === 3) {
+                return $i;
+            }
+        }
+
+        return null;
     }
 
     /** An adopted movement reported again. */

@@ -250,7 +250,9 @@ and answers one `AdoptionResult` for each:
 | done before | nothing, also after a person decided | `UNCHANGED` |
 
 aFina keeps the invoice with each movement it adopts since migration `2027_01_14_000001`; for older ones it is unknown.
-With an unknown invoice, a person is asked once about each invoice unlinked from the order. Money a person counted for an
+With an unknown invoice, a person is asked once about each invoice unlinked from the order. Invoices unlinked before the
+review is decided wait their turn: the review names the oldest one first, and keeping the money opens the next as a new
+revision. Money a person counted for an
 order that was not bound to its invoice is not looked at: they chose the order without it.
 
 A person closes the review with one of these decisions:
@@ -259,10 +261,10 @@ A person closes the review with one of these decisions:
 |---|---|---|
 | *Take it out of Finance* (`take_out`) | a payment that is a capture of the movement's source, while Finance still holds some of it | refunds it as under [Later changes](#later-changes), with the reason `external_money_unbound` |
 | *Take it off the order* (`take_out`) | a credit or write-off | it stops counting for the order; Finance has nothing of it |
-| *Keep it on the order* (`settled`) | always | closes the review; the money keeps counting |
+| *Keep it on the order* (`settled`) | always | decides the invoice shown, then closes the review or asks about the next one; the money keeps counting |
 
-`take_out` needs the `afina_capture` permission and a confirmation. When the amount or day changed too, that question
-waits behind this one and opens after *Keep it on the order*.
+`take_out` needs the `afina_capture` permission and a confirmation, and ends the questions about every invoice. When the
+amount or day changed too, that question waits behind these and opens after the last *Keep it on the order*.
 
 What the next reports do:
 
