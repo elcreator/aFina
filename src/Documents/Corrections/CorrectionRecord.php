@@ -22,6 +22,7 @@ final readonly class CorrectionRecord
     /**
      * @param list<CorrectionLine> $lines
      * @param list<SettlementRecord> $settlements
+     * @param string|null $reissuedAs the correction an abandoned reservation was reissued as (CorrectionLedger::reissue())
      */
     public function __construct(
         public string $id,
@@ -46,6 +47,7 @@ final readonly class CorrectionRecord
         public ?string $withdrawnReason = null,
         public ?string $withdrawnBy = null,
         public ?string $documentExternalId = null,
+        public ?string $reissuedAs = null,
     ) {
     }
 

@@ -1169,6 +1169,46 @@ it('leaves the reservation pending when the reissued correction is refused or ca
         ->and(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]]);
 });
 
+it('never takes an unrelated correction under the key as the reservation reissued', function () {
+    $pending = $this->ledger->reserve(($this->credit)('fk-cn-1', 2000, 460));
+    $unrelated = ($this->credit)('fk-cn-2', 1500, 345);
+    $recorded = $this->ledger->record($unrelated);
+    $remaining = ($this->position)()->remainingMinor;
+
+    // A pending reservation is not abandoned for a correction recorded on its own.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->reissue($pending->id, 'issuer_amount', $unrelated)))->toBe('conflict')
+        ->and((new CorrectionQueries())->find($pending->id)->status)->toBe(CorrectionRecord::PENDING)
+        ->and(($this->position)()->remainingMinor)->toBe($remaining);
+
+    // Nor does an abandoned one with the same reason count as reissued by it.
+    $this->ledger->abandon($pending->id, 'issuer_amount');
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->reissue($pending->id, 'issuer_amount', $unrelated)))->toBe('not_pending')
+        ->and((new CorrectionQueries())->find($pending->id)->reissuedAs)->toBeNull();
+
+    $next = $this->ledger->reserve(($this->credit)('fk-cn-3', 2000, 460));
+    [$abandoned, $issued] = $this->ledger->reissue($next->id, 'issuer_amount', ($this->credit)('fk-cn-4', 1000, 230));
+
+    expect([$abandoned->reissuedAs, $recorded->reissuedAs])->toBe([$issued->id, null]);
+});
+
+it('refuses a named document that is not the reservation\'s expected one', function () {
+    $lines = [new CorrectionLine('23', -1000, -230, 'S')];
+    $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-1'));
+    $expected = afinaCreditNote($this->invoice, 'ef-cn-1', 1000, 230);
+    $wrong = afinaCreditNote($this->invoice, 'ef-cn-2', 1000, 230);
+    $foreign = afinaCreditNote($this->invoice, 'ef-cn-1', 1000, 230, provider: 'fakturoid', number: 'FK-1');
+    $remaining = ($this->position)()->remainingMinor;
+    $record = fn (string $documentId, ?string $externalId = null) => afinaCorrectionRefused(fn () => $this->ledger->record(
+        new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentId: $documentId, documentExternalId: $externalId)));
+
+    expect([$record($wrong), $record($foreign), ($this->position)()->remainingMinor])->toBe(['conflict', 'conflict', $remaining])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'manager', 'refund-8', 'EUR', $lines,
+            documentId: $wrong, documentExternalId: 'ef-cn-9'))))->toBe('conflict')
+        ->and($record($expected))->toBe('accepted')
+        ->and((new CorrectionQueries())->find($this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines))->id)->documentId)->toBe($expected);
+});
+
 it('tells whether the ledger is installed, and never throws', function () {
     $queries = new CorrectionQueries();
 
