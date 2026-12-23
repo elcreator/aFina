@@ -5,6 +5,8 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Events\Payments\PaymentContract;
+use Elcreator\aFina\Finance\Internal\CaptureTreatment;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\ProviderException;
@@ -371,3 +373,89 @@ it('records a first internal refund without a locking read of the refunds it is 
         ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_refunds') && str_contains($sql, 'for update')))->toBe([])
         ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_payments') && str_contains($sql, 'for update')))->not->toBe([]);
 });
+
+/** The payment row and journal values record() builds, with fixed ids, for a payload pinned before ACC-19a. */
+function afinaInternalPinnedEvent(array $transaction = []): Elcreator\aFina\Events\IntegrationEvent
+{
+    $payment = (object) ['uuid' => '0192a4f0-0000-7000-8000-000000000001', 'connection_id' => '', 'provider' => 'giftcard', 'account_key' => '',
+        'environment' => 'test', 'commerce_source' => 'scommerce', 'order_local_type' => 'order', 'order_local_id' => '813', 'ledger_kind' => 'final'];
+    $context = new Elcreator\aFina\Finance\Data\ExecutionContext('test', '', '', '0192a4f0-0000-7000-8000-000000000002', null,
+        'giftcard:0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e51');
+
+    return Elcreator\aFina\Finance\Events\PaymentCaptured::event($payment, (object) ($transaction + ['uuid' => '0192a4f0-0000-7000-8000-000000000003',
+        'fact_id' => '0192a4f0-0000-7000-8000-000000000004', 'provider_fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e51', 'amount_minor' => 2500,
+        'currency' => 'EUR', 'method_code' => 'giftcard']), $context, '0192a4f0-0000-7000-8000-000000000005', '2026-12-06T09:59:30.000Z', '2026-12-06T10:00:00.000Z');
+}
+
+it('builds the payload of a capture without treatment as before treatments existed', function () {
+    $event = afinaInternalPinnedEvent();
+
+    expect(Elcreator\aFina\Events\Jcs::hash($event->payload))->toBe('sha256:6ad18374d011059b84482dd8f14f32e3589d372428eafdb95ec00c17e4ab7ebc')
+        ->and($event->payloadHash())->toBe('sha256:6ad18374d011059b84482dd8f14f32e3589d372428eafdb95ec00c17e4ab7ebc');
+});
+
+it('publishes the treatment a source gives, and keeps it with the capture', function () {
+    $treatment = new CaptureTreatment('discount', 'promotional', 'redemption:0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e60');
+    $result = afinaInternalRecord(['treatment' => $treatment]);
+    $event = (new EventStore())->after(0)[0]->event;
+    $metadata = json_decode((string) DB::table('afina_transactions')->where('uuid', $result->transactionId)->value('metadata'), true);
+
+    expect($event->payload['treatment'])->toEqual(['role' => 'discount', 'voucher_treatment' => 'promotional', 'movement_ref' => 'redemption:0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e60'])
+        ->and(PaymentContract::errors($event->event_type, $event->payload))->toBe([])
+        ->and($metadata)->toEqualCanonicalizing(['method_code' => 'giftcard', 'treatment' => $treatment->toArray()])
+        ->and(CaptureTreatment::fromArray($event->payload['treatment']))->toEqual($treatment)
+        ->and(afinaInternalPinnedEvent(['treatment' => $treatment->toArray()])->payloadHash())
+        ->not->toBe('sha256:6ad18374d011059b84482dd8f14f32e3589d372428eafdb95ec00c17e4ab7ebc');
+});
+
+it('records a capture without treatment as before: no treatment member, the method code alone in the metadata', function () {
+    $result = afinaInternalRecord();
+    $event = (new EventStore())->after(0)[0]->event;
+
+    expect($event->payload)->not->toHaveKey('treatment')
+        ->and(json_decode((string) DB::table('afina_transactions')->where('uuid', $result->transactionId)->value('metadata'), true))->toBe(['method_code' => 'giftcard'])
+        ->and(CaptureTreatment::fromArray($event->payload['treatment'] ?? null))->toBeNull();
+});
+
+it('returns a repeated capture with the same treatment, and refuses another, a new or a dropped one', function (?array $first, ?array $second) {
+    $make = static fn (?array $t) => $t === null ? null : new CaptureTreatment(...$t);
+    $recorded = afinaInternalRecord(['treatment' => $make($first)]);
+
+    expect(afinaInternalRecord(['treatment' => $make($first)])->paymentId)->toBe($recorded->paymentId)
+        ->and(fn () => afinaInternalRecord(['treatment' => $make($second)]))->toThrow(FinanceException::class, 'another treatment')
+        ->and(afinaInternalCounts())->toBe(['payments' => 1, 'transactions' => 1, 'events' => 1, 'deliveries' => 1]);
+})->with([
+    'role' => [['payment', 'multi_purpose', 'redemption:1'], ['discount', 'multi_purpose', 'redemption:1']],
+    'voucher treatment' => [['payment', 'multi_purpose', 'redemption:1'], ['payment', 'single_purpose', 'redemption:1']],
+    'movement' => [['payment', 'multi_purpose', 'redemption:1'], ['payment', 'multi_purpose', 'redemption:2']],
+    'added' => [null, ['payment', 'multi_purpose', 'redemption:1']],
+    'dropped' => [['review', 'unknown', 'redemption:1'], null],
+]);
+
+it('takes only the listed treatments, and review exactly for an unknown one', function (array $values) {
+    expect(fn () => new CaptureTreatment(...$values))->toThrow(FinanceException::class)
+        ->and(CaptureTreatment::fromArray(array_combine(['role', 'voucher_treatment', 'movement_ref'], $values)))->toBeNull();
+})->with([
+    'role' => [['refund', 'multi_purpose', 'm1']],
+    'voucher treatment' => [['payment', 'gift', 'm1']],
+    'unknown booked as a payment' => [['payment', 'unknown', 'm1']],
+    'known sent to review' => [['review', 'promotional', 'm1']],
+    'no movement' => [['payment', 'multi_purpose', '']],
+    'long movement' => [['payment', 'multi_purpose', str_repeat('m', 192)]],
+    'long multibyte movement' => [['payment', 'multi_purpose', str_repeat('ž', 192)]],
+    'invalid UTF-8 movement' => [['payment', 'multi_purpose', "m\xC3"]],
+]);
+
+it('takes a multibyte movement of 191 characters, as the payment contract does', function () {
+    $treatment = new CaptureTreatment('payment', 'multi_purpose', str_repeat('ž', 191));
+
+    expect(CaptureTreatment::fromArray($treatment->toArray()))->toEqual($treatment);
+});
+
+it('takes every listed treatment with a movement of 191 characters', function (string $role, string $voucherTreatment) {
+    $treatment = new CaptureTreatment($role, $voucherTreatment, str_repeat('m', 191));
+
+    expect(CaptureTreatment::fromArray($treatment->toArray()))->toEqual($treatment);
+})->with([
+    ['payment', 'single_purpose'], ['payment', 'multi_purpose'], ['discount', 'promotional'], ['payment', 'customer_credit'], ['review', 'unknown'],
+]);

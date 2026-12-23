@@ -411,7 +411,11 @@ it('keeps the JSON Schema and the PHP contract in step', function () {
         ->and($defs['fees']['items']['required'])->toBe(['amount_minor', 'currency', 'kind'])
         ->and($defs['fees']['items']['properties']['direction']['enum'])->toBe(PaymentContract::FEE_DIRECTIONS)
         ->and('/' . $defs['fees']['items']['properties']['kind']['pattern'] . '/D')->toBe(PaymentContract::FEE_KIND)
-        ->and('/' . $defs['provider']['pattern'] . '/D')->toBe(PaymentContract::PROVIDER);
+        ->and('/' . $defs['provider']['pattern'] . '/D')->toBe(PaymentContract::PROVIDER)
+        ->and(array_keys($defs['treatment']['properties']))->toBe(PaymentContract::TREATMENT_MEMBERS)
+        ->and($defs['treatment']['required'])->toBe(PaymentContract::TREATMENT_MEMBERS)
+        ->and($defs['treatment']['properties']['role']['enum'])->toBe(PaymentContract::TREATMENT_ROLES)
+        ->and($defs['treatment']['properties']['voucher_treatment']['enum'])->toBe(PaymentContract::VOUCHER_TREATMENTS);
 
     foreach (PaymentContract::TYPES as $type) {
         expect($defs[$type]['required'])->toBe(PaymentContract::REQUIRED)
@@ -419,6 +423,23 @@ it('keeps the JSON Schema and the PHP contract in step', function () {
             ->and($defs[$type]['additionalProperties'])->toBeFalse();
     }
 });
+
+it('checks the treatment of a capture and takes none on a refund', function (mixed $treatment, array $pointers) {
+    $payload = ['amount_minor' => 2500, 'currency' => 'EUR', 'ledger_kind' => 'final', 'provider' => 'giftcard', 'provider_ref' => 'r1',
+        'environment' => 'live', 'allocations' => [], 'fees' => [], 'treatment' => $treatment];
+
+    expect(array_keys(PaymentContract::errors(PaymentContract::CAPTURED, $payload)))->toBe($pointers)
+        ->and(array_keys(PaymentContract::errors(PaymentContract::REFUNDED, $payload + ['parent_fact_id' => 'f1'])))->toContain('/treatment');
+})->with([
+    'valid' => [['role' => 'discount', 'voucher_treatment' => 'promotional', 'movement_ref' => 'm1'], []],
+    'unknown, waiting' => [['role' => 'review', 'voucher_treatment' => 'unknown', 'movement_ref' => 'm1'], []],
+    'unknown booked' => [['role' => 'payment', 'voucher_treatment' => 'unknown', 'movement_ref' => 'm1'], ['/treatment/role']],
+    'other role' => [['role' => 'refund', 'voucher_treatment' => 'multi_purpose', 'movement_ref' => 'm1'], ['/treatment/role']],
+    'other treatment' => [['role' => 'payment', 'voucher_treatment' => 'gift', 'movement_ref' => 'm1'], ['/treatment/voucher_treatment']],
+    'no movement' => [['role' => 'payment', 'voucher_treatment' => 'multi_purpose'], ['/treatment/movement_ref']],
+    'other member' => [['role' => 'payment', 'voucher_treatment' => 'multi_purpose', 'movement_ref' => 'm1', 'rate' => '23'], ['/treatment/rate']],
+    'null' => [null, ['/treatment']],
+]);
 
 it('masks with a wildcard inside extras a policy allows', function () {
     $record = EventRecord::forEvent(afinaK38Donation(['extras' => ['family' => 'donation', 'email' => 'jana.novak@example.com']]), 1, 'eu', 1);
