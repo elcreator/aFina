@@ -29,7 +29,7 @@ final class LedgerSubscriber implements EventSubscriberInterface
 {
     public const ID = 'afina/scommerce/ledger.v1';
 
-    /** Minimisation policy: the money movement and its order link, no execution context, provider account or reason. */
+    /** Minimisation policy: the money movement, its order link and treatment, no execution context, provider account or reason. */
     public const MINIMISATION = [
         'mode' => 'allowlist',
         'allow' => ['/payment_id', '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency', '/captured_at',

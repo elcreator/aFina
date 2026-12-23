@@ -78,8 +78,9 @@ What a consumer does with each value:
 
 - **`role: payment`** the money pays the order, like a card payment, but its counter-account is the source's liability
   (gift cards outstanding), not a bank.
-- **`role: discount`** the money lowers the price of the order: book a price reduction, not a payment, and lower the tax
-  base of the order's lines by it. Finance and the shop ledger still count it as captured money of the order.
+- **`role: discount`** the money lowers the price of the order: book a price reduction, not a payment. How the reduction
+  changes the order's tax is the accountant's call. Finance and the shop ledger still count it as captured money of the
+  order.
 - **`role: review`** book nothing. The source does not know the treatment yet: ask the accountant, and book the capture
   once the source has a decision (it tells its own consumers, e.g. by a later movement). `unknown` is never a default
   for another value, and a consumer never picks one.

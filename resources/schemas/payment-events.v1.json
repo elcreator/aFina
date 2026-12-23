@@ -161,7 +161,10 @@
         "role": {"enum": ["payment", "discount", "review"], "description": "payment settles the order, discount lowers its price, review waits for the accountant."},
         "voucher_treatment": {"enum": ["single_purpose", "multi_purpose", "promotional", "customer_credit", "unknown"]},
         "movement_ref": {"type": "string", "minLength": 1, "maxLength": 191, "description": "The source's id of the movement behind this capture, e.g. a liability movement."}
-      }
+      },
+      "if": {"properties": {"voucher_treatment": {"const": "unknown"}}},
+      "then": {"properties": {"role": {"const": "review"}}},
+      "else": {"properties": {"role": {"enum": ["payment", "discount"]}}}
     },
     "reference": {
       "type": "object",
