@@ -12,7 +12,8 @@
   goes on. The ledger consumer skips `PaymentRefunded` of the source `scommerce`. `InternalPayments::refund()` throws
   `InternalRefundExceedsCapture`, a `FinanceException`, for more than the capture holds; `InternalPayments::refundKey()`
   names a refund's idempotency key. The review list
-  `shop_manual_money` is now called *Money recorded by hand in the shop*.
+  `shop_manual_money` is now called *Money recorded by hand in the shop*. Counting a paid status as received records
+  the refunds the shop recorded of it in the same transaction: a failure refuses the decision and keeps it open.
 - Added: [money reported by a person](docs/external-money.md#reported-by-a-person). A manager with `afina_capture`
   reports a payment, credit or write-off seen in an accounting service no package reads, with evidence, for one order:
   Payments tab or the MCP tool `afina.external_money.report` (destructive, money, `confirm=true`, reason optional). It

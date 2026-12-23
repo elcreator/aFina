@@ -57,7 +57,7 @@ final class ManualMoney
 
     public const MAX_REF = 191;
 
-    /** @param (\Closure(int): void)|null $counted called with the ledger row id once a paid status is counted as received */
+    /** @param (\Closure(int): void)|null $counted called with the ledger row id in the transaction that counts a paid status as received */
     public function __construct(
         private SCommerceAdapter $adapter,
         private InternalPayments $payments,
@@ -422,13 +422,15 @@ final class ManualMoney
             DB::table(self::TABLE)->where('id', $id)->update(['state' => self::CAPTURED, 'method_code' => $method, 'paid_on' => $paidOn,
                 'transaction_ref' => $ref === '' ? null : $ref, 'payment_uuid' => $capture->paymentId] + $closed);
 
+            // Refunds the shop recorded of it while it waited, with the capture or not at all: the scan may be past them.
+            try {
+                $this->counted === null || ($this->counted)((int) $entry->ledger_row_id);
+            } catch (\Throwable $e) {
+                throw new ReviewException('aFina could not record the refunds the shop recorded of this payment, so nothing was recorded. Try again.', 0, $e);
+            }
+
             return self::CAPTURED;
         });
-
-        if ($state === self::CAPTURED && $this->counted !== null) {
-            // After the commit: refunds the shop recorded of it while it waited.
-            ($this->counted)((int) DB::table(self::TABLE)->where('id', $id)->value('ledger_row_id'));
-        }
 
         return $refused === null ? (string) $state : throw new ReviewException($refused);
     }

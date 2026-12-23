@@ -2676,6 +2676,39 @@ it('records a return of a paid status once a person says the money was received'
         ->and(afinaShopCaptures())->toHaveCount(1);
 });
 
+it('counts a paid status only with the refunds the shop recorded of it, so a failure leaves the review open', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    afinaShopScan();
+    afinaAdvance(60);
+    $order = afinaBridgeOrder();
+    $row = afinaPaidFlagRow($order, 'turned');
+    $return = afinaShopRefund($order, $row, 10.00, "return/{$order->id}/a", report: false);
+    // The scan goes past both rows long before anyone decides.
+    afinaShopScan();
+    afinaAdvance(400);
+    afinaShopScan();
+    $armed = true;
+    DB::listen(static function ($query) use (&$armed) {
+        if ($armed && preg_match('/^insert into [`"]?afina_refunds/i', $query->sql)) {
+            $armed = false;
+
+            throw new RuntimeException('connection lost');
+        }
+    });
+    $decide = fn () => afinaPaidFlags()->resolveWithInputs(afinaPaidFlags()->open(1)[0]->id, ManualMoney::RECEIVED, 'manager:5', '', ['method' => 'cash', 'paid_on' => afinaDaysAgo(1)]);
+
+    expect($decide)->toThrow(Elcreator\aFina\Review\ReviewException::class, 'nothing was recorded')
+        ->and(afinaShopCaptures())->toBe([])
+        ->and(afinaPaidFlags()->open(1))->toHaveCount(1);
+
+    $decide();
+    afinaShopScan();
+
+    expect(array_column(afinaShopRefunds(), 'provider_ref'))->toBe(['ledger:' . $return])
+        ->and(afinaShopCaptures())->toHaveCount(1)
+        ->and(afinaShopCash($order))->toBe(3990);
+});
+
 it('closes the review of a refund above the capture by itself when the shop takes the refund back', function () {
     [$order, $row] = afinaShopCashReceipt();
     $above = afinaShopRefund($order, $row, 120.00, 'ret-1');

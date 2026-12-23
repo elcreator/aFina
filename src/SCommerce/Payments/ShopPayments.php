@@ -309,7 +309,8 @@ final class ShopPayments
     }
 
     /**
-     * A paid status a person said was received (ManualMoney::decide()): refunds the shop recorded of it meanwhile.
+     * A paid status a person said was received (ManualMoney::decide()): refunds the shop recorded of it meanwhile, in the
+     * transaction of its capture. A failure is thrown, so the decision rolls back and stays open.
      */
     public function counted(int $rowId): void
     {
@@ -319,7 +320,9 @@ final class ShopPayments
         try {
             $row === null || $this->refundsOf($row, $cursor);
         } catch (\Throwable $e) {
-            $this->logger->warning('aFina could not record the sCommerce refunds of a payment just counted; a person records them.', ['ledger_row' => $rowId, 'exception' => $e::class]);
+            $this->logger->warning('aFina could not record the sCommerce refunds of a payment being counted; the decision is not saved.', ['ledger_row' => $rowId, 'exception' => $e::class]);
+
+            throw $e;
         }
     }
 

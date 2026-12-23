@@ -619,7 +619,8 @@ only the order's method; "record external refund" (its PHP API) names the paymen
   get one `PaymentRefunded` of the source `scommerce`. The sCommerce ledger gets no second row. A repeat of the scan or
   of sCommerce's event changes nothing.
 - The scan reads refund rows in the same pass and checkpoint as captures. A refund met before its capture is recorded
-  right after the capture, also when a person counts a paid status as received later.
+  right after the capture, also when a person counts a paid status as received later: then in the same transaction,
+  so a refund that cannot be recorded leaves the review open and nothing counted; the person tries again.
 - A refund row from before the first scan, or written while the import was off, is left alone, as payments are.
 - A refund of a row aFina wrote (a gateway payment) is not a refund of a shop payment: it is still only taken off what
   aFina lets refund of that capture, see **Refunds** above.
