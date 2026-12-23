@@ -113,6 +113,33 @@ for paid statuses a person confirmed (see [Choosing how it was paid](scommerce-a
 A gateway payment or a gift card of the same amount is not such a payment. Two recorded payments of the amount are never
 matched by guess.
 
+## Reported by a person
+
+When no package reads the service, or the package cannot read its payments (efaktura.sk may show only a paid status),
+a manager with `afina_capture` reports what they see there: Payments tab, *Report money recorded in an accounting
+service*, or the MCP tool `afina.external_money.report`. They name:
+
+- the aFina connection of the service, or the service's name when aFina has none (the movement's connection is then
+  `service:<name>`, lowercase);
+- the organization in the service (optional), the kind (payment, credit or write-off), the service's id of it, the
+  amount and currency, the day the service shows;
+- the evidence, where the proof is, such as the bank statement and its line (needed);
+- the payer's or bank's reference (optional) and the shop order it belongs to.
+
+aFina reports it with `observe()` on the evidence basis, from its own internal source `manual_evidence`
+(`ManualEvidence::SOURCE`), with that order as the only candidate. The order's environment, currency and total come
+from the shop; a connection of another environment is refused. The rules above decide, as for a package: the order is
+bound when aFina's references bind it on the named connection (`ExternalReferenceRepository::ofLocal()`), so money of
+exactly what it still owes is adopted, and a payment becomes one capture of `manual_evidence` in Finance. Anything else
+opens the review below, such as more than the order owes (`EXTERNAL_MONEY_EXCESS`) or an order the connection does not
+bind (`EXTERNAL_MONEY_UNMATCHED`). The form never forces an adoption.
+
+The form first checks the values and asks to confirm the amount and the order; the tool needs `confirm=true` and names
+both in its refusal without it. The reason may be skipped and is then stored as none. The person and the reason are kept
+with every event the report writes, starting with a `reported` event of a new movement. The same id reported again
+changes nothing; another amount follows the rules of [Later changes](#later-changes). A package passes the person to
+`observe($movement, $actor, $reason)` the same way.
+
 ## Chosen by a person
 
 Everything else waits in the Reviews tab under *Money recorded in an accounting service* (`external_money`) and does not
@@ -233,5 +260,5 @@ Money received, credit applied and written off are never added into one paid fig
 - A payment whose amount changed (`EXTERNAL_MONEY_CASH_CHANGED`) is not corrected in Finance: a person settles it.
 - A payment linked to a receipt of the shop that the service reversed is only settled here; refunding a shop receipt is
   another workflow.
-- The manager has no form yet to report a movement with evidence for a service no package reads; a package or a tool
-  calls `observe()` with the evidence basis.
+- Money a person reports from a service without an aFina connection always waits for a person once more: nothing
+  binds the order there.

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: [money reported by a person](docs/external-money.md#reported-by-a-person). A manager with `afina_capture`
+  reports a payment, credit or write-off seen in an accounting service no package reads, with evidence, for one order:
+  Payments tab or the MCP tool `afina.external_money.report` (destructive, money, `confirm=true`, reason optional). It
+  goes through `ExternalMoneyLedger::observe()` on the evidence basis from aFina's internal source `manual_evidence`
+  (`ManualEvidence`), so the ledger's rules decide; it is adopted only when aFina's references bind the order on the
+  named connection. `observe()` takes an optional actor and reason, kept with the events it writes (a new `reported`
+  event for a person's report). `ExternalReferenceRepository::ofLocal()` lists the live bindings of a local entity on a
+  connection.
 - Changed: the external money ledger numbers a movement's events from the movement's row, which keeps the number and id
   of its last event (`last_event_seq`, `last_event_id`; migration `2027_01_11_000001` fills them from the existing
   events). Writing an event reads no events and takes no lock on the events table. Before, the first event of a
