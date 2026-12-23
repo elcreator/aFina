@@ -62,6 +62,49 @@ final class CorrectionLedger
         return $this->move($correctionId, $code, ['blocked_code' => $code]);
     }
 
+    /**
+     * abandon() of a reservation and record() of the correcting document under another key, in one transaction under
+     * the original's lock: such as when the issuer issued another amount than was reserved. When the record is refused,
+     * nothing is stored and the reservation stays pending. Repeated after it succeeded, it returns both as stored.
+     *
+     * @return array{0: CorrectionRecord, 1: CorrectionRecord} the abandoned reservation and the issued correction
+     * @throws CorrectionException not_pending, and what record() refuses
+     */
+    public function reissue(string $pendingId, string $reasonCode, Correction $correction): array
+    {
+        self::assertCodes($reasonCode, null);
+        $originalId = $this->originalOf($pendingId);
+
+        return $this->db()->transaction(function (DbConnection $db) use ($originalId, $pendingId, $reasonCode, $correction) {
+            [$original, $row] = $this->lockCorrection($db, $originalId, $pendingId);
+
+            if ($original->uuid !== $correction->originalId) {
+                throw new \InvalidArgumentException("The correction corrects {$correction->originalId}, not {$original->uuid}.");
+            }
+
+            if ($row->source === $correction->source && $row->correction_key === $correction->key) {
+                throw new \InvalidArgumentException('A reservation is reissued under another key.');
+            }
+
+            $done = $row->status === CorrectionRecord::ABANDONED && $row->reason_code === $reasonCode
+                && $db->table('afina_document_corrections')->where('original_id', $original->id)->where('source', $correction->source)
+                    ->where('correction_key', $correction->key)->where('status', CorrectionRecord::ISSUED)->exists();
+
+            if (!$done) {
+                if ($row->status !== CorrectionRecord::PENDING) {
+                    throw new CorrectionException('not_pending', "Correction {$pendingId} is {$row->status}.");
+                }
+
+                $db->table('afina_document_corrections')->where('id', $row->id)->update(['status' => CorrectionRecord::ABANDONED, 'reason_code' => $reasonCode,
+                    'status_at' => self::now(), 'updated_at' => self::now()]);
+            }
+
+            $issued = $this->writeLocked($db, $original, $correction, CorrectionRecord::ISSUED);
+
+            return [$this->queries->records($db, [$db->table('afina_document_corrections')->where('id', $row->id)->first()])[0], $issued];
+        });
+    }
+
     /** Takes back a reservation that will not be issued; what it held is free again. */
     public function abandon(string $correctionId, string $reasonCode): CorrectionRecord
     {
@@ -188,15 +231,19 @@ final class CorrectionLedger
     /** write() with the original locked already. */
     private function writeLocked(DbConnection $db, object $original, Correction $c, string $status): CorrectionRecord
     {
-        $document = $this->correctingDocument($db, $original, $c);
+        if ($c->inPlace()) {
+            self::assertCancelledInPlace($original, $status);
+        }
+
         $existing = $db->table('afina_document_corrections')->where('original_id', $original->id)->where('source', $c->source)
             ->where('correction_key', $c->key)->first();
+        $document = $this->correctingDocument($db, $original, $c, $existing?->document_external_id ?? null);
 
         if ($existing !== null) {
             return $this->again($db, $existing, $c, $status, $document);
         }
 
-        if ($status === CorrectionRecord::ISSUED) {
+        if ($status === CorrectionRecord::ISSUED && !$c->inPlace()) {
             self::assertIssued($document);
         }
 
@@ -253,7 +300,7 @@ final class CorrectionLedger
             'relation' => $c->relation, 'direction' => CorrectionRecord::directionOf($net), 'currency' => $c->currency, 'net_minor' => $net,
             'status' => $status, 'route' => $c->route, 'issued_on' => $c->issuedOn, 'evidence' => $c->evidence, 'actor' => $c->actor,
             'reason_code' => $c->reasonCode, 'status_at' => $now, 'created_at' => $now, 'updated_at' => $now,
-        ]);
+        ] + ($c->documentExternalId === null ? [] : ['document_external_id' => $c->documentExternalId]));
 
         if ($lines !== []) {
             $db->table('afina_document_correction_lines')->insert(array_map(static fn (CorrectionLine $l) => ['correction_id' => $id] + $l->toRow(), $lines));
@@ -268,7 +315,8 @@ final class CorrectionLedger
         $stored = $this->queries->records($db, [$row])[0];
         $same = $stored->relation === $c->relation && $stored->currency === $c->currency
             && ($c->lines === [] || array_map(static fn (CorrectionLine $l) => $l->toRow(), $stored->lines) == array_map(static fn (CorrectionLine $l) => $l->toRow(), $c->lines))
-            && ($document === null || $row->document_id === null || (int) $row->document_id === (int) $document->id);
+            && ($document === null || $row->document_id === null || (int) $row->document_id === (int) $document->id)
+            && ($c->documentExternalId === null || ($row->document_external_id ?? null) === null || $row->document_external_id === $c->documentExternalId);
 
         if (!$same) {
             throw new CorrectionException('conflict', "Correction {$c->source}:{$c->key} is recorded with other content.");
@@ -285,14 +333,16 @@ final class CorrectionLedger
 
         // Fills in what was not known when it was reserved; never moves an issued one back.
         $update = array_filter(['document_id' => $row->document_id === null ? $document?->id : null, 'issued_on' => $row->issued_on === null ? $c->issuedOn : null,
-            'evidence' => $row->evidence === null ? $c->evidence : null, 'actor' => $row->actor === null ? $c->actor : null], static fn ($v) => $v !== null);
+            'evidence' => $row->evidence === null ? $c->evidence : null, 'actor' => $row->actor === null ? $c->actor : null,
+            'document_external_id' => ($row->document_external_id ?? null) === null ? $c->documentExternalId : null], static fn ($v) => $v !== null);
 
         $issuing = $status === CorrectionRecord::ISSUED && $stored->status === CorrectionRecord::PENDING;
 
         if ($issuing || ($stored->status === CorrectionRecord::ISSUED && $document !== null && $row->document_id === null)) {
             // A reservation may name a draft; it is issued, or gets a document after issue, only with an issued one.
             $effective = $document ?? ($row->document_id === null ? null : $db->table('afina_documents')->where('id', $row->document_id)->first());
-            self::assertIssued($effective);
+            // A cancellation reserved before the issuer cancelled the original is issued in place by the cancelled original.
+            $c->inPlace() || self::assertIssued($effective);
 
             if ($issuing && $effective !== null) {
                 // A draft named at reservation may have changed before it was issued.
@@ -419,12 +469,18 @@ final class CorrectionLedger
 
     /**
      * The correcting document: the one named, which must be recorded in the same environment, by the same issuer, and
-     * link the original; else the source's own document of that key when it links the original.
+     * link the original; else the source's own document of the expected external id (given, or stored at reservation),
+     * or of the key, when it links the original. A cancellation in place has the original itself.
      */
-    private function correctingDocument(DbConnection $db, object $original, Correction $c): ?object
+    private function correctingDocument(DbConnection $db, object $original, Correction $c, ?string $storedExternalId = null): ?object
     {
+        if ($c->inPlace()) {
+            return $original;
+        }
+
         $document = $c->documentId !== null ? $db->table('afina_documents')->where('uuid', $c->documentId)->first()
-            : $db->table('afina_documents')->where('provider', $c->source)->where('environment', $original->environment)->where('external_id', $c->key)->first();
+            : $db->table('afina_documents')->where('provider', $c->source)->where('environment', $original->environment)
+                ->where('external_id', $c->documentExternalId ?? $storedExternalId ?? $c->key)->first();
         $linked = $document !== null && $db->table('afina_document_links')->where('document_id', $document->id)->where('type', DocumentLink::DOCUMENT)
             ->where('relation', $c->relation)->where('target_id', $original->uuid)->exists();
 
@@ -443,6 +499,20 @@ final class CorrectionLedger
         }
 
         return $document;
+    }
+
+    /**
+     * The issuer cancelled the original itself and made no correcting document (a non-payer's storno): recorded, never
+     * reserved, and only once the original is cancelled in aFina's documents.
+     */
+    private static function assertCancelledInPlace(object $original, string $status): void
+    {
+        match (true) {
+            $original->lifecycle === DocumentStatus::DRAFT => throw new CorrectionException('original_not_issued', "Document {$original->uuid} is a draft: it changes itself, it is not corrected."),
+            $status !== CorrectionRecord::ISSUED => throw new CorrectionException('in_place_not_reserved', "A cancellation in place of {$original->uuid} is recorded once made, not reserved."),
+            $original->lifecycle !== DocumentStatus::CANCELLED => throw new CorrectionException('original_not_cancelled', "Document {$original->uuid} is {$original->lifecycle}: record its cancellation first."),
+            default => null,
+        };
     }
 
     /** A correction counts as issued only with its correcting document issued, never a draft or a cancelled one. */
@@ -531,6 +601,11 @@ final class CorrectionLedger
         }
 
         $lifecycle = $row->document_id === null ? null : $db->table('afina_documents')->where('id', $row->document_id)->value('lifecycle');
+
+        if ((int) $row->document_id === (int) $row->original_id) {
+            // Its "correcting document" is the original, and a cancelled document never leaves that state.
+            throw new CorrectionException('cancelled_in_place', "Correction {$correctionId} records the original's own cancellation: it stays.");
+        }
 
         if ($lifecycle !== DocumentStatus::CANCELLED) {
             throw new CorrectionException('document_not_cancelled', "Correction {$correctionId} stands while its correcting document is not cancelled.");

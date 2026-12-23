@@ -1021,3 +1021,174 @@ it('applies a cancellation of an invoice whose order has no payment at all', fun
         ->and(($this->duties)())->toBe([])
         ->and([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([true, 0]);
 });
+
+it('counts a reserved credit note once while its document is recorded before the ledger hears of it', function () {
+    $lines = [new CorrectionLine('23', -8130, -1870, 'S')];
+    // The source's key is its refund; the credit note will get the issuer's own id.
+    $reserved = $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-1'));
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 8130, 1870);
+    $position = ($this->position)();
+
+    expect($reserved->documentExternalId)->toBe('ef-cn-1')
+        ->and([$position->remainingMinor, $position->documents, ($this->duties)()])->toBe([2300, [], [[CorrectionDuty::ISSUE, 10000]]]);
+
+    // Another worker reserves the rest in that window: it fits.
+    $rest = $this->ledger->reserve(new Correction($this->invoice, 'manager', 'refund-8', 'EUR', [new CorrectionLine('23', -1870, -430, 'S')]));
+    // Recorded without documentId: the document of the stored external id is its own.
+    $issued = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, issuedOn: '2027-01-20'));
+
+    expect([$rest->status, $issued->id, $issued->status, $issued->documentId])->toBe([CorrectionRecord::PENDING, $reserved->id, CorrectionRecord::ISSUED, $note])
+        ->and(($this->position)()->remainingMinor)->toBe(0)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->reserve(new Correction($this->invoice, 'manager', 'refund-9', 'EUR', [new CorrectionLine('23', -1, 0, 'S')]))))->toBe('exceeds_correctable')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines, documentExternalId: 'ef-cn-2'))))->toBe('conflict');
+});
+
+it('still counts a document apart from a reservation that did not name its external id', function () {
+    $lines = [new CorrectionLine('23', -8130, -1870, 'S')];
+    $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', $lines));
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 8130, 1870);
+
+    expect(($this->position)()->documents)->toBe([$note])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->reserve(new Correction($this->invoice, 'manager', 'refund-8', 'EUR', [new CorrectionLine('23', -1870, -430, 'S')]))))->toBe('exceeds_correctable');
+});
+
+it('skips a document of another source, and a followed one, under the expected external id', function () {
+    $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', [new CorrectionLine('23', -1000, -230, 'S')], documentExternalId: 'ef-cn-1'));
+    afinaDocRegistry()->observe($this->invoice, DocumentObservation::followedBy(new ObservedBy('efaktura.poll', '2027-01-20T10:00:00.000Z'), 'corrects', 'ef-cn-1', 'DB-1'));
+
+    expect(($this->position)()->remainingMinor)->toBe(11070);
+
+    $other = afinaCreditNote($this->invoice, 'ef-cn-1', 1000, 230, provider: 'fakturoid');
+
+    expect(($this->position)()->documents)->toBe([$other]);
+});
+
+it('stores an expected external id of the widest size', function () {
+    $id = str_repeat('e', 191);
+    $reserved = $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'refund-7', 'EUR', [new CorrectionLine('23', -1000, -230, 'S')], documentExternalId: $id));
+
+    expect((new CorrectionQueries())->find($reserved->id)->documentExternalId)->toBe($id)
+        ->and(fn () => new Correction($this->invoice, 'efaktura', 'refund-8', 'EUR', documentExternalId: $id . 'e'))->toThrow(InvalidArgumentException::class);
+});
+
+/** The invoice cancelled by its issuer in place, as a non-payer's storno does, recorded the way the package records it. */
+function afinaStornoInPlace(object $test, string $key = 'fk-storno-1', ?string $original = null): Correction
+{
+    return new Correction($original ?? $test->invoice, 'fakturoid', $key, 'EUR', relation: Correction::CANCELS, documentId: $original ?? $test->invoice,
+        route: Correction::EXTERNAL, evidence: 'FA-2027-0001', actor: 'fakturoid', issuedOn: '2027-01-22');
+}
+
+it('records a storno that cancelled the invoice in place, and settles the refund it took back', function () {
+    $refund = afinaCorrectionRefund($this->payment, 12300);
+    afinaDocRegistry()->transition($this->invoice, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+
+    expect(($this->duties)())->toBe([[CorrectionDuty::CORRECT, 12300]]);
+
+    $storno = $this->ledger->record(afinaStornoInPlace($this));
+    $position = ($this->position)();
+
+    expect([$storno->status, $storno->documentId, $storno->inPlace(), $storno->netMinor, $storno->route])
+        ->toBe([CorrectionRecord::ISSUED, $this->invoice, true, -12300, Correction::EXTERNAL])
+        ->and([$position->closed, $position->remainingMinor])->toBe([true, 0])
+        // The cancelled original is what it records: no review of a cancelled correcting document.
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 12300], [CorrectionDuty::CORRECT, 12300]]);
+
+    $this->ledger->settle($storno->id, new Settlement(Settlement::REFUND, $refund, 12300, 'EUR', '2027-01-22'));
+
+    expect(($this->position)()->duties)->toBe([])
+        // Reported again it changes nothing; another storno of the same original is refused.
+        ->and($this->ledger->record(afinaStornoInPlace($this))->id)->toBe($storno->id)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(afinaStornoInPlace($this, 'fk-storno-2'))))->toBe('conflict')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->withdraw($storno->id, 'issuer_voided')))->toBe('cancelled_in_place');
+});
+
+it('refuses a storno in place of an invoice still issued, of a draft, or reserved', function () {
+    $draft = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: null, lifecycle: DocumentStatus::DRAFT))->document->id;
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(afinaStornoInPlace($this))))->toBe('original_not_cancelled')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(afinaStornoInPlace($this, original: $draft))))->toBe('original_not_issued');
+
+    afinaDocRegistry()->transition($this->invoice, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->reserve(afinaStornoInPlace($this))))->toBe('in_place_not_reserved')
+        ->and(DB::table('afina_document_corrections')->count())->toBe(0)
+        // Only a cancellation by the external route, with its evidence, names the original as its own document.
+        ->and(fn () => new Correction($this->invoice, 'fakturoid', 'k', 'EUR', documentId: $this->invoice, route: Correction::EXTERNAL, evidence: 'e', actor: 'a'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => new Correction($this->invoice, 'fakturoid', 'k', 'EUR', relation: Correction::CANCELS, documentId: $this->invoice))->toThrow(InvalidArgumentException::class);
+});
+
+it('issues a cancellation reserved before the issuer cancelled the invoice in place', function () {
+    $reserved = $this->ledger->reserve(new Correction($this->invoice, 'fakturoid', 'fk-storno-1', 'EUR', relation: Correction::CANCELS));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(afinaStornoInPlace($this))))->toBe('original_not_cancelled');
+
+    afinaDocRegistry()->transition($this->invoice, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $issued = $this->ledger->record(afinaStornoInPlace($this));
+
+    expect([$issued->id, $issued->status, $issued->documentId, $issued->evidence])->toBe([$reserved->id, CorrectionRecord::ISSUED, $this->invoice, 'FA-2027-0001'])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 12300]]);
+});
+
+it('reissues a reservation at what the issuer issued, in one call', function () {
+    $pending = $this->ledger->reserve(($this->credit)('fk-cn-1', 2000, 460));
+    $note = afinaCreditNote($this->invoice, 'fk-cn-2', 1500, 345);
+    $issued = new Correction($this->invoice, 'efaktura', 'fk-cn-2', 'EUR', documentId: $note, issuedOn: '2027-01-20');
+    [$abandoned, $recorded] = $this->ledger->reissue($pending->id, 'issuer_amount', $issued);
+
+    expect([$abandoned->id, $abandoned->status, $abandoned->reasonCode, $recorded->status, $recorded->netMinor, $recorded->documentId])
+        ->toBe([$pending->id, CorrectionRecord::ABANDONED, 'issuer_amount', CorrectionRecord::ISSUED, -1845, $note])
+        ->and(($this->position)()->remainingMinor)->toBe(10455)
+        // A lost response: the same call again returns both as stored.
+        ->and(array_map(static fn (CorrectionRecord $r) => [$r->id, $r->status], $this->ledger->reissue($pending->id, 'issuer_amount', $issued)))
+        ->toBe([[$pending->id, CorrectionRecord::ABANDONED], [$recorded->id, CorrectionRecord::ISSUED]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->reissue($pending->id, 'other_reason', $issued)))->toBe('not_pending')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->reissue($recorded->id, 'issuer_amount', ($this->credit)('fk-cn-3', 1, 0))))->toBe('not_pending')
+        ->and(fn () => $this->ledger->reissue($pending->id, 'issuer_amount', ($this->credit)('fk-cn-1', 2000, 460)))->toThrow(InvalidArgumentException::class);
+});
+
+it('leaves the reservation pending when the reissued correction is refused or cannot be stored', function () {
+    $pending = $this->ledger->reserve(($this->credit)('fk-cn-1', 2000, 460));
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->reissue($pending->id, 'issuer_amount', ($this->credit)('fk-cn-2', 20000, 4600))))->toBe('exceeds_correctable')
+        ->and(fn () => $this->ledger->reissue($pending->id, 'issuer_amount', new Correction($other, 'efaktura', 'fk-cn-2', 'EUR', [new CorrectionLine('23', -1, 0, 'S')])))
+        ->toThrow(InvalidArgumentException::class);
+
+    // The database fails after the abandon, on the insert of the new correction.
+    $stop = afinaRefuseInserts('afina_document_corrections', 'correction_key', 'fk-cn-2');
+
+    try {
+        expect(fn () => $this->ledger->reissue($pending->id, 'issuer_amount', ($this->credit)('fk-cn-2', 1500, 345)))->toThrow(Illuminate\Database\QueryException::class);
+    } finally {
+        $stop();
+    }
+
+    $stored = (new CorrectionQueries())->find($pending->id);
+
+    expect([$stored->status, $stored->reasonCode, DB::table('afina_document_corrections')->count()])->toBe([CorrectionRecord::PENDING, null, 1])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]]);
+});
+
+it('tells whether the ledger is installed, and never throws', function () {
+    $queries = new CorrectionQueries();
+
+    expect($queries->installed())->toBeTrue()
+        ->and((new CorrectionQueries('no_such_connection'))->installed())->toBeFalse();
+
+    $schema = DB::connection()->getSchemaBuilder();
+    $schema->dropColumns('afina_document_corrections', ['document_external_id']);
+
+    expect($queries->installed())->toBeFalse();
+
+    foreach (['afina_document_correction_settlements', 'afina_document_correction_lines', 'afina_document_corrections'] as $table) {
+        $schema->drop($table);
+    }
+
+    expect($queries->installed())->toBeFalse();
+
+    foreach (glob(afinaPath('database/migrations/*_afina_document_correction*.php')) as $file) {
+        (require $file)->up();
+    }
+
+    expect($queries->installed())->toBeTrue();
+});

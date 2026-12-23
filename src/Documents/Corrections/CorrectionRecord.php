@@ -45,7 +45,14 @@ final readonly class CorrectionRecord
         public array $settlements,
         public ?string $withdrawnReason = null,
         public ?string $withdrawnBy = null,
+        public ?string $documentExternalId = null,
     ) {
+    }
+
+    /** Whether it records the original's own cancellation by the issuer (Correction::inPlace()). */
+    public function inPlace(): bool
+    {
+        return $this->documentId === $this->originalId;
     }
 
     /** What settlements that did not fail cover, in minor units. */

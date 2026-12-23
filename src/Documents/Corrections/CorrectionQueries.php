@@ -34,6 +34,23 @@ final class CorrectionQueries
         return $original === null ? null : $this->positionOf($db, $original);
     }
 
+    /**
+     * Whether the ledger's tables exist and hold every column this version writes, so a package can tell an aFina whose
+     * migrations have not run yet. Never throws: a database it cannot ask is not installed either.
+     */
+    public function installed(): bool
+    {
+        try {
+            $schema = $this->db()->getSchemaBuilder();
+
+            return $schema->hasTable('afina_document_corrections') && $schema->hasTable('afina_document_correction_lines')
+                && $schema->hasTable('afina_document_correction_settlements')
+                && $schema->hasColumns('afina_document_corrections', ['withdrawn_reason', 'withdrawn_by', 'document_external_id']);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     public function find(string $correctionId): ?CorrectionRecord
     {
         $db = $this->db();
@@ -55,7 +72,8 @@ final class CorrectionQueries
             ->where('lifecycle', DocumentStatus::CANCELLED)->pluck('uuid')->all();
 
         foreach ($records as $r) {
-            if ($r->status === CorrectionRecord::ISSUED && in_array($r->documentId, $cancelled, true)) {
+            // A cancellation in place names the cancelled original itself: that is what it records, nothing to review.
+            if ($r->status === CorrectionRecord::ISSUED && !$r->inPlace() && in_array($r->documentId, $cancelled, true)) {
                 // Still counted: whether the cancelled correction is in force again is for a person to tell.
                 $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, abs($r->netMinor), $r->currency, $r->id, $r->documentId, code: 'correcting_document_cancelled');
             }
@@ -307,7 +325,8 @@ final class CorrectionQueries
             ->where('d.lifecycle', DocumentStatus::ISSUED)->orderBy('d.id')
             ->get(['d.uuid', 'd.provider', 'd.external_id', 'd.kind', 'd.currency', 'd.totals', 'l.relation'])->all();
         $held = array_filter([...array_map(static fn (CorrectionRecord $r) => $r->documentId, $records), $for?->documentId]);
-        $keys = [...array_map(static fn (CorrectionRecord $r) => $r->source . "\n" . $r->key, $records), ...($for === null ? [] : [$for->source . "\n" . $for->key])];
+        $keys = [...array_map(static fn (CorrectionRecord $r) => $r->source . "\n" . $r->key, $records), ...($for === null ? [] : [$for->source . "\n" . $for->key]),
+            ...self::expected($records, $for, true)];
         $found = [];
 
         foreach ($rows as $row) {
@@ -319,6 +338,25 @@ final class CorrectionQueries
         }
 
         return array_values($found);
+    }
+
+    /**
+     * The external ids correcting documents will have, of corrections with no document yet (Correction::$documentExternalId).
+     *
+     * @param list<CorrectionRecord> $records
+     * @return list<string> each as `source\nid`, or the id alone
+     */
+    private static function expected(array $records, ?Correction $for, bool $withSource): array
+    {
+        $ids = [];
+
+        foreach ([...$records, ...($for === null ? [] : [$for])] as $c) {
+            if ($c->documentId === null && $c->documentExternalId !== null) {
+                $ids[] = ($withSource ? $c->source . "\n" : '') . $c->documentExternalId;
+            }
+        }
+
+        return $ids;
     }
 
     /**
@@ -336,7 +374,7 @@ final class CorrectionQueries
 
         $followers = array_filter(ObservationStore::forDocuments($db, [(int) $original->id])[(int) $original->id] ?? [],
             static fn (RecordedObservation $o) => $o->kind === RecordedObservation::FOLLOWED);
-        $keys = [...array_map(static fn (CorrectionRecord $r) => $r->key, $records), ...($for === null ? [] : [$for->key])];
+        $keys = [...array_map(static fn (CorrectionRecord $r) => $r->key, $records), ...($for === null ? [] : [$for->key]), ...self::expected($records, $for, false)];
         $linked = $db->table('afina_document_links as l')->join('afina_documents as d', 'd.id', '=', 'l.document_id')
             ->where('l.type', DocumentLink::DOCUMENT)->where('l.target_id', $original->uuid)->get(['d.uuid', 'd.external_id'])->all();
         $open = [];
@@ -533,6 +571,7 @@ final class CorrectionQueries
             $settlements[(int) $r->id] ?? [],
             $r->withdrawn_reason ?? null,
             $r->withdrawn_by ?? null,
+            $r->document_external_id ?? null,
         ), $rows);
     }
 
