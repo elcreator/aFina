@@ -15,7 +15,9 @@
   events). Writing an event reads no events and takes no lock on the events table. Before, the first event of a
   movement held for review took a gap lock on InnoDB, so two people deciding two held movements at once could
   deadlock. An adoption that waited for the order lock still never reuses a sequence number. Until the migration has
-  run, the ledger numbers events from the last event as before.
+  filled a movement's row (a null `last_event_seq`), the ledger numbers its events from the last event as before and
+  fills the row itself, so events written while the migration runs keep their numbers. Deploy this version to every
+  worker before running the migration: an older worker writes events without the counter.
 - Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
   records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
   refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's

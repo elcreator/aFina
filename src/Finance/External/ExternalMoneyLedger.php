@@ -99,7 +99,7 @@ final class ExternalMoneyLedger
     /** @var list<\Closure(string): ?string> */
     private array $recognisers = [];
 
-    /** Whether the movement rows keep their last event (migration 2027_01_11_000001); only a yes is remembered. */
+    /** Whether the movement rows have both counter columns (migration 2027_01_11_000001); only a yes is remembered. */
     private bool $counted = false;
 
     /** @var array{0: string, 1: ?string}|null the person and reason of the observe() call running, for its events */
@@ -948,7 +948,8 @@ final class ExternalMoneyLedger
 
         try {
             // A savepoint: a lost race rolls back only this insert.
-            DB::transaction(static fn () => DB::table(self::TABLE)->insert([
+            $counter = $this->counted() ? ['last_event_seq' => 0] : [];
+            DB::transaction(static fn () => DB::table(self::TABLE)->insert($counter + [
                 'uuid' => (string) Str::uuid(),
                 'identity_key' => $movement->identityKey(),
                 'source' => $movement->source,
@@ -973,7 +974,10 @@ final class ExternalMoneyLedger
             return null;
         }
 
-        return $this->lock($movement->identityKey());
+        $row = $this->lock($movement->identityKey());
+        $row->insertedHere = true;
+
+        return $row;
     }
 
     /** The movement's row, locked: inserted now, or the one another worker inserted first. */
@@ -1033,7 +1037,10 @@ final class ExternalMoneyLedger
 
     private function reload(object $row): object
     {
-        return DB::table(self::TABLE)->where('id', $row->id)->first();
+        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first();
+        $fresh->insertedHere = $row->insertedHere ?? false;
+
+        return $fresh;
     }
 
     /** @param array<string, mixed> $values */
@@ -1053,11 +1060,17 @@ final class ExternalMoneyLedger
         // The counter on the movement's row, which every caller holds locked, numbers the events: a read of the events
         // themselves would take a gap lock on an empty range that deadlocks two first events on InnoDB. Read again with
         // the lock, as $row may come from a snapshot taken before this call waited for it (MySQL repeatable read).
-        $this->counted = $this->counted || DB::getSchemaBuilder()->hasColumn(self::TABLE, 'last_event_seq');
-        $last = $this->counted
-            ? DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq as seq', 'last_event_id as id'])
-            // Before the migration: the last event itself, with a current read.
-            : DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->lockForUpdate()->first(['seq', 'id']);
+        $counted = $this->counted();
+        $last = $counted ? DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq as seq', 'last_event_id as id']) : null;
+
+        if ($last?->seq === null) {
+            // Not counted yet (before the migration filled the row): the last event itself. A row this transaction
+            // inserted has no events of others, so a plain read sees them all without a gap lock; any other row needs a
+            // current read, as a snapshot may miss an event a concurrent call appended.
+            $query = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq');
+            $last = (($row->insertedHere ?? false) ? $query : $query->lockForUpdate())->first(['seq', 'id']);
+        }
+
         $seq = (int) ($last?->seq ?? 0) + 1;
         $id = DB::table(self::EVENTS)->insertGetId([
             'money_id' => $row->id,
@@ -1072,11 +1085,17 @@ final class ExternalMoneyLedger
             'created_at' => Carbon::now(),
         ]);
 
-        if ($this->counted) {
+        if ($counted) {
             DB::table(self::TABLE)->where('id', $row->id)->update(['last_event_seq' => $seq, 'last_event_id' => $id]);
             $row->last_event_seq = $seq;
             $row->last_event_id = $id;
         }
+    }
+
+    /** Both columns, as a migration stopped halfway may have added only the first. */
+    private function counted(): bool
+    {
+        return $this->counted = $this->counted || DB::getSchemaBuilder()->hasColumns(self::TABLE, ['last_event_seq', 'last_event_id']);
     }
 
     private function result(string $status, object $row, ?string $code = null): AdoptionResult
