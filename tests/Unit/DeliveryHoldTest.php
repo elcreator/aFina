@@ -436,6 +436,55 @@ it('claims a history delivery when no live one can be claimed', function () {
     expect($lease?->eventId)->toBe($history)->and($lease->lane)->toBe(DeliveryLane::HISTORY);
 });
 
+it('keeps the probe due when no delivery could be claimed for it', function () {
+    $subscriber = ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $eventId = ($this->publish)('r-1');
+    DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'erp', 'paused_at' => Carbon::now(), 'probe_at' => Carbon::now(), 'waits' => 2,
+        'reason' => 'inactive', 'updated_at' => Carbon::now()]);
+    $release = afinaHoldTaken([$eventId]);
+
+    $this->worker->run();
+
+    expect($subscriber->calls)->toBe(0)
+        ->and($this->pauses->paused(['erp'])['erp']->lessThanOrEqualTo(Carbon::now()))->toBeTrue();
+
+    $release();
+    $this->worker->run();
+
+    expect($subscriber->calls)->toBe(1)->and(afinaHoldRow($eventId)->status)->toBe(DeliveryStatus::SUCCEEDED);
+});
+
+it('probes a delivery behind a whole page it cannot claim, within the run limit', function () {
+    $subscriber = ($this->subscribe)(fn () => DeliveryOutcome::retry('still failing'));
+    $taken = array_map(fn (int $i) => ($this->publish)("r-{$i}"), range(1, 6)); // a probe reads 5 at a time
+    $free = ($this->publish)('r-7');
+    DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'erp', 'paused_at' => Carbon::now(), 'probe_at' => Carbon::now(), 'waits' => 2,
+        'reason' => 'inactive', 'updated_at' => Carbon::now()]);
+    afinaHoldTaken($taken);
+
+    $this->worker->run(6);
+
+    expect($subscriber->calls)->toBe(0);
+
+    $this->worker->run(7);
+
+    expect($subscriber->calls)->toBe(1)->and(afinaHoldRow($free)->status)->toBe(DeliveryStatus::RETRY);
+});
+
+it('gives back only the probe slot it took', function () {
+    $taken = Carbon::now();
+    DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'erp', 'paused_at' => $taken, 'probe_at' => $taken, 'waits' => 2,
+        'reason' => 'inactive', 'updated_at' => $taken]);
+    expect($this->pauses->takeProbe('erp', $taken))->toBeTrue();
+    // A pause set after the take moves the probe further out.
+    $later = $taken->copy()->addSeconds($this->pauses->probeSeconds() + 60);
+    DB::table('afina_consumer_pauses')->update(['probe_at' => $later]);
+
+    $this->pauses->releaseProbe('erp', $taken);
+
+    expect($this->pauses->paused(['erp'])['erp']->equalTo($later))->toBeTrue();
+});
+
 it('skips held rows only where the server can', function (string $driver, bool $maria, string $version, string|bool $lock) {
     $fake = new class (new PDO('sqlite::memory:'), $driver, $maria, $version) extends Illuminate\Database\SQLiteConnection {
         public function __construct(PDO $pdo, private string $driver, private bool $maria, private string $version)

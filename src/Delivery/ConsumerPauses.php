@@ -113,6 +113,16 @@ final class ConsumerPauses
             ->update(['probe_at' => $now->copy()->addSeconds($this->probeSeconds), 'updated_at' => $now]) === 1;
     }
 
+    /** Gives back a probe slot taken at $takenAt that no probe used; a later probe time is left as it is. */
+    public function releaseProbe(string $consumerId, Carbon $takenAt): void
+    {
+        $this->db()->table('afina_consumer_pauses')
+            ->where('consumer_id', $consumerId)
+            ->whereNotNull('paused_at')
+            ->where('probe_at', '<=', $takenAt->copy()->addSeconds($this->probeSeconds))
+            ->update(['probe_at' => $takenAt, 'updated_at' => $takenAt]);
+    }
+
     /** Whether a success has anything to reset, read without a lock to keep plain successes cheap. */
     public function tracks(string $consumerId): bool
     {

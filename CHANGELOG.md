@@ -10,7 +10,7 @@
   ending `PARKED_EXPIRED` when it parks after the deadline.
 - Changed: the delivery worker skips deliveries locked by another transaction (PostgreSQL 9.5, MySQL 8.0.1, MariaDB
   10.6 and later) instead of waiting for them, and `claimNext()` and a paused consumer's probe go on to the next due
-  delivery. Migration `2027_01_13_000013_add_afina_delivery_wake_held` (column `wake_held_at` of `afina_deliveries`):
+  delivery; a probe that could claim none stays due. Migration `2027_01_13_000013_add_afina_delivery_wake_held` (column `wake_held_at` of `afina_deliveries`):
   run the migrations before the worker starts on this version.
 - Added: [refunds of shop payments](docs/scommerce-adapter.md#refunds-of-shop-payments). A refund a person records in
   the shop against a payment aFina counted from the shop (cash, transfer, *How was it paid?*), by "Record return" or

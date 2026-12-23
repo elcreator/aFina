@@ -59,7 +59,8 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   throws retryable errors during an outage keeps running and spends its attempts. An `inactive` answer pauses the
   consumer at once, and so do `delivery.pause.after_waits` waits in a row without a success. No worker claims a paused
   consumer's deliveries, except one probe delivery every `delivery.pause.probe_minutes` (5 by default), taken by
-  exactly one worker. Any answer to the probe other than a wait lifts the pause: a success, but also an error of that
+  exactly one worker. A worker that can claim no delivery for it (held, or taken by another) leaves the probe due.
+  Any answer to the probe other than a wait lifts the pause: a success, but also an error of that
   one event, such as an unmapped product. The probe delivery then retries or goes dead as usual, and the other
   deliveries go on. The pause state lives in `afina_consumer_pauses` and is shared by every worker.
   `ConsumerPauses::all()` shows it. `DeliveryOperations::resume($consumerId, $actorId, $reason)` lifts a pause at once

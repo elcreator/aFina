@@ -90,7 +90,7 @@ final class DeliveryWorker
     /** Signals deleted per statement, and most statements per run(); a full last one prunes again at the next run(). */
     private const SIGNAL_PRUNE_BATCH = 1000;
     private const SIGNAL_PRUNE_BATCHES = 10;
-    /** Due deliveries a probe tries to claim: one that is held must not cost the consumer its probe. */
+    /** Due deliveries a probe reads at a time; it reads on while it cannot claim one. */
     private const PROBE_CANDIDATES = 5;
 
     private ConsumerPauses $pauses;
@@ -319,20 +319,21 @@ final class DeliveryWorker
      *
      * @param list<string> $consumers
      * @param int $page deliveries per read
+     * @param list<string> $exclude delivery ids
+     * @param bool $probe the caller holds the consumers' probe slot, so their pause does not hide them
      * @return \Generator<int, string>
      */
-    private function dueIds(array $consumers, int $page): \Generator
+    private function dueIds(array $consumers, int $page, array $exclude = [], bool $probe = false): \Generator
     {
-        $tried = [];
 
         foreach ([DeliveryLane::LIVE, DeliveryLane::HISTORY] as $lane) {
             do {
-                $open = array_values(array_diff($consumers, array_keys($this->pauses->paused($consumers))));
+                $open = $probe ? $consumers : array_values(array_diff($consumers, array_keys($this->pauses->paused($consumers))));
                 $open = $lane === DeliveryLane::HISTORY ? array_values(array_diff($open, $this->history->paused($open))) : $open;
-                $ids = array_column($this->candidates($page, $tried, $open, $lane), 'id');
+                $ids = array_column($this->candidates($page, $exclude, $open, $lane), 'id');
 
                 foreach ($ids as $id) {
-                    $tried[] = $id;
+                    $exclude[] = $id;
                     yield $id;
                 }
             } while ($ids !== []);
@@ -357,15 +358,19 @@ final class DeliveryWorker
             }
 
             // The slot is taken only with a due delivery, so a pass between probes cannot waste it.
-            $room = min(self::PROBE_CANDIDATES, $limit - count($seen));
-            $ids = array_column($this->candidates($room, $seen, [$consumerId], DeliveryLane::LIVE), 'id')
-                ?: ($this->history->paused([$consumerId]) === [] ? array_column($this->candidates($room, $seen, [$consumerId], DeliveryLane::HISTORY), 'id') : []);
+            $ids = $this->dueIds([$consumerId], self::PROBE_CANDIDATES, $seen, true);
 
-            if ($ids === [] || !$this->pauses->takeProbe($consumerId, $now)) {
+            if (!$ids->valid() || !$this->pauses->takeProbe($consumerId, $now)) {
                 continue;
             }
 
+            $probed = false;
+
             foreach ($ids as $id) {
+                if (count($seen) >= $limit) {
+                    break;
+                }
+
                 $seen[] = $id;
                 $lease = $this->claim($id, $report, true);
 
@@ -373,7 +378,7 @@ final class DeliveryWorker
                     continue;
                 }
 
-                $claimed = true;
+                $claimed = $probed = true;
                 $report->claimed++;
                 $this->runStats['probes']++;
                 $this->probing = $lease->deliveryId;
@@ -397,6 +402,11 @@ final class DeliveryWorker
                 ]]]);
 
                 break; // one probe
+            }
+
+            // Nothing could be claimed, so no probe ran: the next pass may try again at once.
+            if (!$probed) {
+                $this->pauses->releaseProbe($consumerId, $now);
             }
         }
 
