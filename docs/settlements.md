@@ -25,9 +25,12 @@ provider's id.
   itself has the kind `fee`.
 - **Dates.** `postedAt` is the moment the balance moved and says which period it belongs to. `date` is the calendar day of
   the event and `availableOn` the day the money can be paid out.
-- **Kinds**: `charge`, `refund`, `refund_reversal`, `dispute`, `dispute_reversal`, `fee`, `reserve_hold`,
+- **Kinds**: `charge`, `refund`, `charge_failure`, `refund_reversal`, `dispute`, `dispute_reversal`, `fee`, `reserve_hold`,
   `reserve_release`, `conversion`, `payout`, `payout_reversal`, `topup`, `adjustment`, `other`. `providerType` keeps the
   provider's own code. What has no kind is `other`: it counts, and the accountant says what it is.
+- **A failed charge** (`charge_failure`) is a charge that failed after it was booked, such as a bank debit returned
+  unpaid. It is negative and names the charge with `reverses`. It adds up by itself in the statement, as money that
+  left the balance, and is no refund to a customer.
 - **Payout.** An id says which payout carried the movement, `null` that none did yet, `Unavailable` that the provider does
   not tell. A payout is checked against its movements only when it is `itemized`, so that all of them are reported.
 - **Transfers.** Both sides of a conversion have one `transfer` key and their own currency, and each currency adds up by
@@ -38,7 +41,8 @@ provider's id.
 
 For the value of a conversion in the books, record it with `Fx\FxRegistry` too, with the movement's id as its event key;
 see [Foreign exchange](foreign-exchange.md). Here `original` and `rate` are kept as the provider quoted them and not
-compared.
+compared. A `rate` may come without `original` when the provider tells the rate only; one side of its pair is then the
+currency of the balance.
 
 ```php
 use Elcreator\aFina\Events\Money;
@@ -73,6 +77,9 @@ and, on any page, a `SettlementBalance` per balance and currency. The package us
   payout carried.
 - `asOf` is up to when the provider's data was complete. A reading from before the end of the period is partial.
 - Set `complete: false` when a row or an amount cannot be read. Throw when the provider cannot be asked.
+- An incomplete page may say why with `reason`, one of `SettlementPage::REASONS`: `permission_missing`,
+  `report_not_ready`, `unreadable_movement` or `other`, and a short `note`. Secrets in the note are masked and it is cut
+  to 200 bytes, but it is shown to the operator as it is: no names, addresses or other data of customers.
 - A balance the provider does not tell is `Unavailable`. Do not calculate it from the movements: it would always fit.
 
 ```php
@@ -89,6 +96,19 @@ Run it from a task of the package, outside a database transaction. Choose period
 months in the time zone of the provider's statement, and read each one again for a while. Every distinct period is a statement with its own
 reviews, so a window that moves every day makes many.
 
+## Resuming a reading
+
+Each stored page records the cursor to go on from: the next page's, or its own when it was incomplete. With
+`import(..., resume: true)` a reading carries on the newest one of the period when that one stopped before its last
+page: the source threw, a page was incomplete, or the process was killed. It asks the source from that cursor, and
+takes over the pages, movements, balances and `asOf` read before, so a complete resumed reading counts every page once
+and lacks none of the earlier movements. The stopped reading stays recorded as it was. A period whose newest reading is
+complete, went round in circles or stopped before its first page is read from the start, as without `resume`.
+
+`maxPages` counts the pages of one call. A killed reading cannot be told from one still running: resuming
+one that still runs reads the rest of the period twice, which changes nothing recorded. Before the migration
+`2027_01_12_000001_add_afina_settlement_import_resume` a reading is never resumed and keeps no reason.
+
 ## Reading again
 
 - The same movement again changes nothing, in a repeated page as in another period.
@@ -99,6 +119,8 @@ reviews, so a window that moves every day makes many.
 - A movement that a newer complete reading lacks is not deleted. It counts until a person says that the provider took it
   back.
 - Each reading is recorded with its balances. The newest complete one applies, and a partial one after it does not undo it.
+- The statement's `problem` says why the newest reading is partial, and `reason` and `note` what the source said of the
+  page that cut it short.
 
 `SettlementQueries` reads statements, movements, payouts, reversals and the history. A statement is calculated from the
 recorded movements every time.
@@ -110,7 +132,7 @@ currency of a period. They close by themselves once nothing is open, or by a dec
 
 | Code | Meaning | Decisions |
 | --- | --- | --- |
-| `SETTLEMENT_PARTIAL` | no reading got the whole period | the accountant handles it |
+| `SETTLEMENT_PARTIAL` | no reading got the whole period; with the source's reason and note, when it gave one | the accountant handles it |
 | `SETTLEMENT_BALANCE_UNKNOWN` | the opening or closing balance was not told | the same |
 | `SETTLEMENT_MOVEMENT_UNKNOWN` | neither fees nor net of a movement are known | the same |
 | `SETTLEMENT_DIFFERENCE` | the closing balance is not what the movements make | explain it, or the accountant handles it |

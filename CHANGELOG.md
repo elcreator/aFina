@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added: [resuming settlement readings](docs/settlements.md#resuming-a-reading). Every stored page records the cursor
+  to go on from; `SettlementImporter::import(resume: true)` carries on the newest reading of the period that stopped
+  before its last page, with its pages, movements, balances and time, and asks no page again that was stored complete.
+  A page is now stored only after its balances were checked against those told before. New migration
+  `2027_01_12_000001_add_afina_settlement_import_resume` (columns of `afina_settlement_imports`).
+- Added: `SettlementPage` takes a `reason` for an incomplete page (`SettlementPage::REASONS`: `permission_missing`,
+  `report_not_ready`, `unreadable_movement`, `other`) and a short `note`, masked. The reading keeps them,
+  `SettlementStatement` has `reason` and `note`, and the `SETTLEMENT_PARTIAL` review names the reason in its title and
+  remedy and shows the note. A source that gives no reason gets the review as before.
+- Added: `SettlementEntry` takes a `rate` without `original` when one side of its pair is the balance's currency, and the
+  kind `charge_failure` (negative) for a charge that failed after it was booked. Content hashes of entries that use
+  neither stay the same.
 - Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
   records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
   refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's
