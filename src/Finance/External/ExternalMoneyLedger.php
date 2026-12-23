@@ -949,7 +949,10 @@ final class ExternalMoneyLedger
             return null;
         }
 
-        return $this->lock($movement->identityKey());
+        $row = $this->lock($movement->identityKey());
+        $row->insertedHere = true;
+
+        return $row;
     }
 
     /** The movement's row, locked: inserted now, or the one another worker inserted first. */
@@ -1009,7 +1012,10 @@ final class ExternalMoneyLedger
 
     private function reload(object $row): object
     {
-        return DB::table(self::TABLE)->where('id', $row->id)->first();
+        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first();
+        $fresh->insertedHere = $row->insertedHere ?? false;
+
+        return $fresh;
     }
 
     /** @param array<string, mixed> $values */
@@ -1026,10 +1032,15 @@ final class ExternalMoneyLedger
         // themselves would take a gap lock on an empty range that deadlocks two first events on InnoDB. Read again with
         // the lock, as $row may come from a snapshot taken before this call waited for it (MySQL repeatable read).
         $counted = $this->counted();
-        $last = $counted
-            ? DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq as seq', 'last_event_id as id'])
-            // Before the migration: the last event itself, with a current read.
-            : DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->lockForUpdate()->first(['seq', 'id']);
+        $last = $counted ? DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq as seq', 'last_event_id as id']) : null;
+
+        if (!$counted) {
+            // Before the migration: the last event itself. A row this transaction inserted has no events of others, so a
+            // plain read sees them all without a gap lock; any other row needs a current read, as a snapshot may miss an
+            // event a concurrent call appended.
+            $query = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq');
+            $last = (($row->insertedHere ?? false) ? $query : $query->lockForUpdate())->first(['seq', 'id']);
+        }
         $seq = (int) ($last?->seq ?? 0) + 1;
         $id = DB::table(self::EVENTS)->insertGetId([
             'money_id' => $row->id,

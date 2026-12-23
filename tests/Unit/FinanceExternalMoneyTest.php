@@ -1636,3 +1636,12 @@ it('numbers events from the last event while the counter migration has added onl
     expect(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2])
         ->and((int) $events[1]->follows_id)->toBe((int) $events[0]->id);
 });
+
+it('adopts a first payment before the counter migration without a locking read of the movement events', function () {
+    afinaExtCounterMigration()->down();
+    $statements = afinaLockedStatements();
+
+    expect(afinaExtLedger()->observe(afinaExtMovement())->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaExtEventSelects($statements))->not->toBe([])
+        ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, ExternalMoneyLedger::EVENTS) && str_contains($sql, 'for update')))->toBe([]);
+});
