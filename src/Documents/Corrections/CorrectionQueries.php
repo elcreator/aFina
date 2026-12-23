@@ -58,6 +58,32 @@ final class CorrectionQueries
         return $row === null ? null : $this->records($db, [$row])[0];
     }
 
+    /**
+     * The correction a correcting document stands for, found by the document's aFina id, whatever its status; null when
+     * none is recorded. A credit note of several invoices stands for one correction of each: name the original, or it is
+     * `document_ambiguous`. A cancellation in place is found by the cancelled original's own id.
+     *
+     * @throws CorrectionException document_ambiguous
+     */
+    public function forDocument(string $documentId, ?string $originalId = null): ?CorrectionRecord
+    {
+        $db = $this->db();
+        $ids = $db->table('afina_documents')->whereIn('uuid', array_filter([$documentId, $originalId], static fn (?string $id) => $id !== null))->pluck('id', 'uuid')->all();
+
+        if (!isset($ids[$documentId]) || ($originalId !== null && !isset($ids[$originalId]))) {
+            return null;
+        }
+
+        $rows = $db->table('afina_document_corrections')->where('document_id', $ids[$documentId])
+            ->when($originalId !== null, static fn ($q) => $q->where('original_id', $ids[$originalId]))->orderBy('id')->limit(2)->get()->all();
+
+        if (count($rows) > 1) {
+            throw new CorrectionException('document_ambiguous', "Document {$documentId} stands for corrections of several originals: name the original.");
+        }
+
+        return $rows === [] ? null : $this->records($db, $rows)[0];
+    }
+
     /** @internal for the ledger, under the original's lock */
     public function positionOf(DbConnection $db, object $original): CorrectionPosition
     {
@@ -237,13 +263,17 @@ final class CorrectionQueries
             $refundedInTotals += (int) $p->refunded_minor;
         }
 
-        $viaAfina = 0;
+        $viaAfina = [];
         $external = 0;
 
         foreach ($records as $r) {
             foreach ($r->settlements as $s) {
                 // Money refunded for a withdrawn correction is in the payment totals too.
-                $viaAfina += $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED ? $s->amountMinor : 0;
+                if ($s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED) {
+                    $refund = (string) Settlement::refundId($s->ref);
+                    $viaAfina[$refund] = ($viaAfina[$refund] ?? 0) + $s->amountMinor;
+                }
+
                 $external += $r->status !== CorrectionRecord::WITHDRAWN && $s->kind === Settlement::EXTERNAL_REFUND ? $s->amountMinor : 0;
             }
 
@@ -257,7 +287,20 @@ final class CorrectionQueries
 
         // An external refund carries no id of a payment refund, so a refund the totals show beyond those settled through aFina
         // may be it or another one: the open amount is then not known, rather than guessed from the totals.
-        return $external > 0 && $refundedInTotals > $viaAfina ? null : $open;
+        return $external > 0 && $refundedInTotals > $this->refundedOnce($db, $viaAfina) ? null : $open;
+    }
+
+    /**
+     * What the refunds settled, each counted at most at its own amount: a withdrawn correction and its replacement may
+     * both name the same refund.
+     *
+     * @param array<string, int> $byRefund amount settled per refund uuid
+     */
+    private function refundedOnce(DbConnection $db, array $byRefund): int
+    {
+        $amounts = $byRefund === [] ? [] : $db->table('afina_refunds')->whereIn('uuid', array_keys($byRefund))->pluck('amount_minor', 'uuid')->all();
+
+        return array_sum(array_map(static fn (string $uuid, int $sum) => min($sum, (int) ($amounts[$uuid] ?? $sum)), array_keys($byRefund), $byRefund));
     }
 
     private static function appliedMinor(CorrectionRecord $r): int
@@ -464,8 +507,12 @@ final class CorrectionQueries
 
         $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))->where('status', 'confirmed')->orderBy('id')
             ->get(['uuid', 'amount_minor', 'currency'])->all();
-        $allocated = $refunds === [] ? [] : $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)
-            ->whereIn('ref', array_column($refunds, 'uuid'))->groupBy('ref')->selectRaw('ref, sum(amount_minor) as total')->pluck('total', 'ref')->all();
+        $allocated = [];
+
+        foreach ($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')) as $s) {
+            $allocated[$s['refund']] = ($allocated[$s['refund']] ?? 0) + $s['amount'];
+        }
+
         $open = [];
 
         foreach ($refunds as $r) {
@@ -477,6 +524,34 @@ final class CorrectionQueries
         }
 
         return $open;
+    }
+
+    /**
+     * REFUND settlements of the refunds, untagged or tagged, of any correction.
+     *
+     * @param list<string> $uuids
+     * @return list<array{refund: string, amount: int}>
+     */
+    private function refundSettlements(DbConnection $db, array $uuids): array
+    {
+        $rows = $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)->where(static function ($q) use ($uuids) {
+            $q->whereIn('ref', $uuids);
+
+            foreach ($uuids as $uuid) {
+                $q->orWhere('ref', 'like', $uuid . '#%');
+            }
+        })->get(['ref', 'amount_minor'])->all();
+        $out = [];
+
+        foreach ($rows as $r) {
+            $refund = Settlement::refundId((string) $r->ref);
+
+            if ($refund !== null && in_array($refund, $uuids, true)) {
+                $out[] = ['refund' => $refund, 'amount' => (int) $r->amount_minor];
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -536,7 +611,8 @@ final class CorrectionQueries
             $status = SettlementRecord::SETTLED;
 
             if ($s->kind === Settlement::REFUND) {
-                $refund = $hasRefunds ? $db->table('afina_refunds')->where('uuid', $s->ref)->value('status') : null;
+                $refundId = Settlement::refundId((string) $s->ref);
+                $refund = $hasRefunds && $refundId !== null ? $db->table('afina_refunds')->where('uuid', $refundId)->value('status') : null;
                 $status = match ($refund) {
                     'confirmed' => SettlementRecord::SETTLED,
                     'failed' => SettlementRecord::VOID,
