@@ -273,7 +273,8 @@ $stored = DB::transaction(function () use ($parking, $consumerId, $eventId, $rev
 
 - **While it is held** the worker can neither claim the delivery nor record an outcome for it, so it cannot expire. The
   worker goes on with other deliveries on PostgreSQL 9.5, MySQL 8.0.1 and MariaDB 10.6 or later, whose claims skip locked
-  rows; elsewhere it waits for the lock. A worker that has just run the held delivery waits to record the outcome, on
+  rows; elsewhere it waits for the lock. Only a later event of the same aggregate waits for a held delivery that was
+  settled already. A worker that has just run the held delivery waits to record the outcome, on
   every database. SQLite locks the whole database. So keep the transaction short, with no remote call in it.
 - **`wakeHeld()`** makes a parked delivery due now. A running one is not interrupted: if it parks, it is due at once, also
   when its deadline has passed, even if its last check had begun. That is one run per wake: when that run parks past

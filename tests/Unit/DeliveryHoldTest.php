@@ -3,6 +3,7 @@
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\ConsumerPauses;
+use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\DeliveryRecord;
@@ -185,6 +186,14 @@ it('runs once more when a run that began before the deadline was woken and parks
         'holder' => DB::transaction(fn () => $this->parking->wakeHeld($this->parking->hold('erp', $eventId))),
         'mark', 'signal' => $this->parking->wake(AFINA_HOLD_REVIEW),
         'event' => $this->publisher->publish(afinaHoldEvent('rv-1', 'review', 'package')),
+        // Marks the running delivery and leaves no signal.
+        'mark only' => (new DeliveryOperations())->wakeParked('erp'),
+        // Between the check for signals and events and the statement that buries it.
+        'late mark' => DB::listen(function ($query) {
+            if (str_contains($query->sql, 'afina_wake_signals') && str_starts_with($query->sql, 'select')) {
+                Parking::markPending(DB::connection(), DB::table('afina_deliveries')->where('status', DeliveryStatus::RUNNING)->pluck('id')->all(), Carbon::now());
+            }
+        }),
         'none' => null,
     };
     // Only the first delivery is under test, not the one of the event.
@@ -210,7 +219,25 @@ it('runs once more when a run that began before the deadline was woken and parks
 
     expect($subscriber->calls)->toBe($calls + 1)
         ->and(afinaHoldRow($eventId))->toMatchObject(['status' => DeliveryStatus::DEAD, 'error_code' => 'PARKED_EXPIRED']);
-})->with(['holder', 'mark', 'signal', 'event', 'none']);
+})->with(['holder', 'mark', 'mark only', 'late mark', 'signal', 'event', 'none']);
+
+it('runs once more when the wait for publishers gives up at the deadline, as a wake may have been missed', function () {
+    ($this->subscribe)(fn () => afinaHoldPark());
+    ($this->publish)();
+    $lease = $this->worker->claimNext();
+    $thrown = false;
+    DB::listen(function ($query) use (&$thrown) {
+        if (!$thrown && str_starts_with($query->sql, 'select') && in_array(Parking::SIGNALS, $query->bindings, true)) {
+            $thrown = true;
+            throw new Illuminate\Database\QueryException('default', $query->sql, [], new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'));
+        }
+    });
+    Carbon::setTestNow('2026-12-06 10:11:00');
+
+    expect($this->worker->complete($lease, afinaHoldPark()))->toBe(DeliveryStatus::PARKED)
+        ->and($thrown)->toBeTrue()
+        ->and($this->worker->complete($this->worker->claimNext(), afinaHoldPark()))->toBe(DeliveryStatus::DEAD);
+});
 
 it('runs once more when its holder wakes it during the last check, which any other wake does not earn', function (bool $holder) {
     $subscriber = ($this->subscribe)(fn () => afinaHoldPark());
@@ -298,6 +325,9 @@ it('keeps the worker from claiming or expiring a held delivery', function () {
 it('goes on with other deliveries at once while one is held', function () {
     ($this->setup)(AFINA_TEST_ROOT . '/hold-peer.sqlite'); // on a server database the path only adds the `peer` session
     ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    // An earlier settled event of the other aggregate: its claim locks that delivery too.
+    ($this->publish)('r-2');
+    $this->worker->run();
     $held = ($this->publish)('r-1');
     $other = ($this->publish)('r-2');
     // Longer than the test may take: only a skipped row lets the pass end in time.

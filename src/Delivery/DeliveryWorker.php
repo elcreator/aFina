@@ -719,6 +719,7 @@ final class DeliveryWorker
         $values += self::counted($outcome) ? ['waits' => $lease->waits + 1, 'first_wait_at' => $lease->firstWaitAt ?? $now] : [];
         $code = $outcome->code;
         $runAgain = null;
+        $wakeable = false;
 
         if ($outcome->kind === DeliveryOutcome::SUCCEEDED) {
             $status = DeliveryStatus::SUCCEEDED;
@@ -1381,20 +1382,22 @@ final class DeliveryWorker
             ->pluck('event_id')
             ->all();
 
-        if ($earlier === []) {
-            return false;
+        // Status is checked here, not in SQL, so settled rows are locked too (READ COMMITTED unlocks non-matching rows).
+        foreach (array_chunk($earlier, 500) as $chunk) {
+            $statuses = $db->table('afina_deliveries')
+                ->whereIn('event_id', $chunk)
+                ->where('consumer_id', $row->consumer_id)
+                ->where('lane', DeliveryLane::LIVE)
+                ->sharedLock()
+                ->pluck('status')
+                ->all();
+
+            if (array_diff($statuses, DeliveryStatus::SETTLED) !== []) {
+                return true;
+            }
         }
 
-        // Status is checked here, not in SQL, so settled rows are locked too (READ COMMITTED unlocks non-matching rows).
-        $statuses = $db->table('afina_deliveries')
-            ->whereIn('event_id', $earlier)
-            ->where('consumer_id', $row->consumer_id)
-            ->where('lane', DeliveryLane::LIVE)
-            ->sharedLock()
-            ->pluck('status')
-            ->all();
-
-        return array_diff($statuses, DeliveryStatus::SETTLED) !== [];
+        return false;
     }
 
     /** Class and message only: traces and request bodies stay out of the stored error. */

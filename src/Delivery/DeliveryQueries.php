@@ -67,6 +67,15 @@ final class DeliveryQueries
     public function locked(string $consumerId, string $eventId): ?DeliveryRecord
     {
         $db = $this->db();
+        // First, as the delivery is the last lock. An event's identity never changes; the shared read finds one stored
+        // after the transaction's snapshot.
+        $event = static fn () => $db->table('afina_events')->where('event_id', $eventId)->select(['event_type', 'source', 'source_entity_type', 'source_entity_id']);
+        $identity = $event()->first() ?? $event()->sharedLock()->first();
+
+        if ($identity === null) {
+            return null;
+        }
+
         $delivery = static fn () => $db->table('afina_deliveries')->where('event_id', $eventId)->where('consumer_id', $consumerId);
 
         if ($db->getDriverName() === 'sqlite') {
@@ -76,15 +85,7 @@ final class DeliveryQueries
 
         $row = $delivery()->lockForUpdate()->first();
 
-        if ($row === null) {
-            return null;
-        }
-
-        // An event's identity never changes. The shared read finds one stored after the transaction's snapshot.
-        $event = static fn () => $db->table('afina_events')->where('event_id', $eventId)->select(['event_type', 'source', 'source_entity_type', 'source_entity_id']);
-        $identity = $event()->first() ?? $event()->sharedLock()->first();
-
-        return $identity === null ? null : $this->record((object) ((array) $row + (array) $identity), false);
+        return $row === null ? null : $this->record((object) ((array) $row + (array) $identity), false);
     }
 
     /**
