@@ -531,7 +531,8 @@ final class CorrectionLedger
             ? $db->table('afina_refunds')->where('uuid', $refundId)->lockForUpdate()->first() : null;
 
         match (true) {
-            $refund === null => throw new CorrectionException('refund_unknown', "No refund {$settlement->ref}."),
+            // A database may compare ids without case: the ref names the refund exactly, or its parts would not add up.
+            $refund === null || $refund->uuid !== $refundId => throw new CorrectionException('refund_unknown', "No refund {$settlement->ref}."),
             $refund->status === 'failed' => throw new CorrectionException('refund_failed', "Refund {$settlement->ref} failed: no money went back."),
             $refund->currency !== $settlement->currency => throw new CorrectionException('currency_mismatch', "Refund {$settlement->ref} is in {$refund->currency}."),
             !in_array((int) $refund->payment_id, $this->queries->relatedPayments($db, $original), true) => throw new CorrectionException('refund_not_related',
@@ -541,11 +542,12 @@ final class CorrectionLedger
 
         // Every part of the refund, untagged or tagged, held by a correction that stands: a withdrawn one no longer holds it.
         // The corrections are read, not locked: they may be of other originals, and the refund's lock serialises its allocation.
+        // Withdrawn ones are left out, not standing ones kept, so a correction an older snapshot misses still counts.
         $allocated = 0;
 
         foreach ($db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)
             ->where(static fn ($q) => $q->where('ref', $refund->uuid)->orWhere('ref', 'like', $refund->uuid . '#%'))
-            ->whereIn('correction_id', static fn ($q) => $q->select('id')->from('afina_document_corrections')->where('status', '!=', CorrectionRecord::WITHDRAWN))
+            ->whereNotIn('correction_id', static fn ($q) => $q->select('id')->from('afina_document_corrections')->where('status', CorrectionRecord::WITHDRAWN))
             ->lockForUpdate()->get(['ref', 'amount_minor']) as $s) {
             $allocated += Settlement::refundId((string) $s->ref) === $refund->uuid ? (int) $s->amount_minor : 0;
         }

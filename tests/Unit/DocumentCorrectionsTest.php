@@ -1222,6 +1222,8 @@ it('settles a top-up of the same refund under a tagged ref, each part kept on it
         ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $refund, 1, 'EUR'))))->toBe('refund_exhausted')
         ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $refund . '#a b', 1, 'EUR'))))->toBe('refund_unknown')
         ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $refund . '#', 1, 'EUR'))))->toBe('refund_unknown')
+        // Only the refund's exact id: another spelling would escape its cap where ids compare without case.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, strtoupper($refund) . '#2', 1, 'EUR'))))->toBe('refund_unknown')
         ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 1230]]);
 });
 
