@@ -166,7 +166,7 @@ final class DeliveryWorker
             $handled = $this->subscriptions->handledConsumers();
             $paused = $this->pauses->paused($handled);
 
-            if ($this->probe($paused, $limit, $seen, $report)) {
+            if ($this->probe($paused, $limit, $seen, $report, $shouldStop)) {
                 $paused = $this->pauses->paused($handled);
             }
 
@@ -207,7 +207,8 @@ final class DeliveryWorker
             $this->beat($report);
 
             // Nothing left to try: the rest is not due, blocked or lingering. A round that claimed nothing goes on.
-            if ($stopped || count($seen) === $tried) {
+            // A stop is asked again here, as a probe that found nothing to claim may have ended on it.
+            if ($stopped || count($seen) === $tried || ($shouldStop !== null && $shouldStop())) {
                 break;
             }
         }
@@ -344,15 +345,16 @@ final class DeliveryWorker
      *
      * @param array<string, Carbon|null> $paused
      * @param list<string> $seen
+     * @param (callable(): bool)|null $shouldStop checked after a delivery it cannot claim
      * @return bool whether a probe delivery was claimed
      */
-    private function probe(array $paused, int $limit, array &$seen, DeliveryReport $report): bool
+    private function probe(array $paused, int $limit, array &$seen, DeliveryReport $report, ?callable $shouldStop): bool
     {
         $now = Carbon::now();
         $claimed = false;
 
         foreach ($paused as $consumerId => $probeAt) {
-            if (count($seen) >= $limit || ($probeAt !== null && $probeAt->greaterThan($now))) {
+            if ($report->claimed >= $limit || ($probeAt !== null && $probeAt->greaterThan($now))) {
                 continue;
             }
 
@@ -365,15 +367,16 @@ final class DeliveryWorker
 
             $probed = false;
 
+            // Those it cannot claim do not count for the limit: the next pass would start with the same ones.
             foreach ($ids as $id) {
-                if (count($seen) >= $limit) {
-                    break;
-                }
-
                 $seen[] = $id;
                 $lease = $this->claim($id, $report, true);
 
                 if ($lease === null) {
+                    if ($shouldStop !== null && $shouldStop()) {
+                        break;
+                    }
+
                     continue;
                 }
 

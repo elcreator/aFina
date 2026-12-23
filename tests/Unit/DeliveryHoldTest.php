@@ -378,6 +378,35 @@ it('goes on with other deliveries at once while one is held', function () {
         ->and(afinaHoldRow($held)->status)->toBe(DeliveryStatus::SUCCEEDED);
 })->skip(afinaServerConnection() === null, 'SQLite has no row locks');
 
+it('goes past more held deliveries than a batch and the run limit', function (bool $probe) {
+    ($this->setup)(AFINA_TEST_ROOT . '/hold-peer.sqlite');
+    ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $held = array_map(fn (int $i) => ($this->publish)("r-{$i}"), range(1, 11)); // the worker reads 10 at a time
+    $free = ($this->publish)('r-12');
+
+    if ($probe) {
+        DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'erp', 'paused_at' => Carbon::now(), 'probe_at' => Carbon::now(), 'waits' => 2,
+            'reason' => 'inactive', 'updated_at' => Carbon::now()]);
+    }
+
+    $peer = DB::connection('peer');
+    $peer->beginTransaction();
+
+    try {
+        foreach ($held as $eventId) {
+            (new Parking(connection: 'peer'))->hold('erp', $eventId);
+        }
+
+        $this->worker->run(1);
+        $status = [afinaHoldRow($held[0])->status, afinaHoldRow($free)->status];
+    } finally {
+        $peer->rollBack();
+        DB::disconnect('peer');
+    }
+
+    expect($status)->toBe([DeliveryStatus::QUEUED, DeliveryStatus::SUCCEEDED]);
+})->with(['pass' => [false], 'probe' => [true]])->skip(afinaServerConnection() === null, 'SQLite has no row locks');
+
 it('claims or probes the next due delivery when the first one is taken', function (bool $probe) {
     $subscriber = ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
     $first = ($this->publish)('r-1');
@@ -398,14 +427,10 @@ it('claims or probes the next due delivery when the first one is taken', functio
     });
 
     if ($probe) {
+        // The run's limit does not count the one that was taken.
         $this->worker->run(1);
-        // The run's limit counts the one that was taken.
-        expect($subscriber->calls)->toBe(0);
-        DB::table('afina_deliveries')->where('event_id', $first)->update(['next_at' => Carbon::now()]);
-        DB::table('afina_consumer_pauses')->update(['probe_at' => Carbon::now()]);
-        $taken = false;
-        $this->worker->run(2);
         expect($taken)->toBeTrue()
+            ->and($subscriber->calls)->toBe(1)
             ->and(afinaHoldRow($second)->status)->toBe(DeliveryStatus::SUCCEEDED);
 
         return;
@@ -483,7 +508,7 @@ it('keeps the probe due when no delivery could be claimed for it', function () {
     expect($subscriber->calls)->toBe(1)->and(afinaHoldRow($eventId)->status)->toBe(DeliveryStatus::SUCCEEDED);
 });
 
-it('probes a delivery behind a whole page it cannot claim, within the run limit', function () {
+it('probes a delivery behind a whole page it cannot claim, whatever the run limit', function (int $limit) {
     $subscriber = ($this->subscribe)(fn () => DeliveryOutcome::retry('still failing'));
     $taken = array_map(fn (int $i) => ($this->publish)("r-{$i}"), range(1, 6)); // a probe reads 5 at a time
     $free = ($this->publish)('r-7');
@@ -491,13 +516,27 @@ it('probes a delivery behind a whole page it cannot claim, within the run limit'
         'reason' => 'inactive', 'updated_at' => Carbon::now()]);
     afinaHoldTaken($taken);
 
-    $this->worker->run(6);
-
-    expect($subscriber->calls)->toBe(0);
-
-    $this->worker->run(7);
+    $this->worker->run($limit);
 
     expect($subscriber->calls)->toBe(1)->and(afinaHoldRow($free)->status)->toBe(DeliveryStatus::RETRY);
+})->with([1, 6, 100]);
+
+it('stops looking for a probe delivery when the run has to stop, and keeps the probe due', function () {
+    $subscriber = ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $taken = [($this->publish)('r-1'), ($this->publish)('r-2')];
+    ($this->publish)('r-3');
+    DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'erp', 'paused_at' => Carbon::now(), 'probe_at' => Carbon::now(), 'waits' => 2,
+        'reason' => 'inactive', 'updated_at' => Carbon::now()]);
+    afinaHoldTaken($taken);
+    $asked = 0;
+
+    $this->worker->run(100, function () use (&$asked) {
+        return ++$asked >= 1;
+    });
+
+    expect($subscriber->calls)->toBe(0)
+        ->and((int) afinaHoldRow($taken[1])->attempts)->toBe(0)
+        ->and($this->pauses->paused(['erp'])['erp']->lessThanOrEqualTo(Carbon::now()))->toBeTrue();
 });
 
 it('gives back only the probe slot it took', function () {
