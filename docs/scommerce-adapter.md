@@ -600,7 +600,7 @@ it waits in the Reviews tab under *Money recorded by hand in the shop* (`shop_ma
 *Money received* is refused when aFina counts other money for the order since, such as the same transfer adopted from
 the accounting service, and the total would be more than the order costs. It is refused as well when the shop changed
 the payment's amount or currency since the review was shown: the review then shows the new amount to decide on. Resolve and Dismiss are refused. The review id carries a revision, so a page shown before a decision is refused. When the
-shop takes the status back, the review closes by itself and nothing was counted. `scommerce.paid_status` set to
+shop takes the status back, the review closes by itself (sCommerce's event or the next scan) and nothing was counted. `scommerce.paid_status` set to
 `capture` in `config/aFina.php` counts a paid status at once with the order's method, as earlier versions did. Captures
 made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,
 oldest first, a page of up to 200 at a time (`--after` takes the cursor it prints), so an accountant can compare them
@@ -629,7 +629,8 @@ only the order's method; "record external refund" (its PHP API) names the paymen
   Reviews tab under *Money recorded by hand in the shop*, code `SHOP_REFUND_ABOVE_CAPTURE`, with the ledger row, the
   refund, what was captured, what was refunded and what the payment still holds; the scan goes on. If the money
   really went back, the accountant records it in the accounting service; *Dealt with outside aFina* closes the review
-  and records nothing. When the shop takes the refund back, the review closes by itself.
+  and records nothing. When the shop takes the refund back, the review closes by itself, through sCommerce's event or
+  the next scan.
 
 Known limit: a payment row a manager sets to Refunded as a whole, instead of recording a return, is not taken back in
 Finance.

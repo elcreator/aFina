@@ -2676,6 +2676,25 @@ it('records a return of a paid status once a person says the money was received'
         ->and(afinaShopCaptures())->toHaveCount(1);
 });
 
+it('closes reviews of rows the shop took back in the scan when their event was missed', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    [$order, $row] = afinaShopCashReceipt();
+    $above = afinaShopRefund($order, $row, 120.00, 'ret-1');
+    $flag = afinaPaidFlagRow(afinaBridgeOrder());
+    expect(afinaPaidFlags()->open(1))->toHaveCount(2);
+
+    afinaAdvance(5);
+    $now = Carbon::now()->format('Y-m-d H:i:s');
+    DB::table('s_order_payments')->where('id', $above)->update(['status' => 'canceled', 'updated_at' => $now]);
+    DB::table('s_order_payments')->where('id', $flag)->update(['status' => 'pending', 'updated_at' => $now]);
+    afinaShopScan();
+
+    expect(afinaPaidFlags()->open(1))->toBe([])
+        ->and(DB::table(ManualMoney::TABLE)->whereIn('ledger_row_id', [$above, $flag])->pluck('state')->unique()->all())->toBe([ManualMoney::WITHDRAWN])
+        ->and(afinaShopRefunds())->toBe([])
+        ->and(afinaShopCaptures())->toHaveCount(1);
+});
+
 it('counts a paid status only with the refunds the shop recorded of it, so a failure leaves the review open', function () {
     $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
     afinaShopScan();

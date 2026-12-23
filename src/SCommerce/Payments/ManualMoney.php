@@ -199,10 +199,10 @@ final class ManualMoney
      * The row is not captured any more (marked unpaid again): its open review closes, nothing was counted. A decision of
      * no money ends with it too, so marking the order paid again asks again.
      */
-    public function withdraw(int $rowId): void
+    public function withdraw(int ...$rowIds): void
     {
-        if ($this->installed()) {
-            DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', $rowId)->whereIn('state', [self::HELD, self::DECLINED])
+        if ($rowIds !== [] && $this->installed()) {
+            DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->whereIn('ledger_row_id', $rowIds)->whereIn('state', [self::HELD, self::DECLINED])
                 ->update(['state' => self::WITHDRAWN, 'code' => null, 'revision' => DB::raw('revision + 1'), 'updated_at' => Carbon::now()]);
         }
     }

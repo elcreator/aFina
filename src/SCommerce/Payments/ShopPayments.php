@@ -83,7 +83,7 @@ final class ShopPayments
             return;
         }
 
-        if (!in_array($row->status, $row->kind === 'refund' ? self::REFUNDED : ['captured'], true)) {
+        if (!self::isMoney($row)) {
             // Marked unpaid again, or a refund taken back: a question still waiting for a decision is gone.
             $this->manual?->withdraw((int) $row->id);
         }
@@ -123,11 +123,12 @@ final class ShopPayments
 
         $at = (string) $cursor['updated_at'];
         $id = (int) $cursor['id'];
+        // Every status: refunds in the same pass and checkpoint (record() still takes a capture before its refund), and
+        // rows the shop took back, whose questions close also when their event was missed.
         $rows = $this->rows()
-            // Refunds in the same pass and checkpoint; record() still takes a capture before its refund.
-            ->where(static fn ($q) => $q->where('status', 'captured')->orWhere(static fn ($q) => $q->where('kind', 'refund')->whereIn('status', self::REFUNDED)))
             ->where(static fn ($q) => $q->where('updated_at', '>', $at)->orWhere(static fn ($q) => $q->where('updated_at', $at)->where('id', '>', $id)))
             ->orderBy('updated_at')->orderBy('id')->limit(max(1, $limit))->get();
+        $this->manual?->withdraw(...$rows->reject(self::isMoney(...))->map(static fn ($row) => (int) $row->id)->values()->all());
         $recorded = 0;
         $next = null;
         $failed = false;
@@ -359,6 +360,12 @@ final class ShopPayments
         return (int) $row->id > (int) $cursor['baseline_id']
             || ($row->captured_at !== null && SCommerceAdapter::keysetTime($row->captured_at) >= (string) $cursor['baseline_at']
                 && !in_array((int) $row->id, (array) ($cursor['baseline_captured'] ?? []), true));
+    }
+
+    /** A captured payment row, or a refund row whose money went back. */
+    private static function isMoney(object $row): bool
+    {
+        return in_array($row->status, $row->kind === 'refund' ? self::REFUNDED : ['captured'], true);
     }
 
     /** The payment row a refund row names: same order and provider, the parent's provider reference. */
