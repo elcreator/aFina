@@ -23,6 +23,8 @@ as `overflow`, with a `next` cursor to page on. The row content is never include
 and without `--force`) print or return the list, the admin and MCP subject tools return it, and each erasure keeps it
 in `afina_erasures.needs_review`.
 
+The note a manager left on a [decision about a correction](legal-documents.md#decisions-by-hand) is blanked with the document; the
+evidence they named stays, as proof of the settlement, so it should hold a reference and no name.
 What a person wrote when they recorded an [obligation](obligations.md) as done by hand (`afina_obligation_marks`: reason,
 evidence, reason to reopen) is blanked for the deadlines of a document that an erasure restricts. The statements about
 other sources have no subject to follow and need none of it.
@@ -55,7 +57,7 @@ Reviewing the rows:
   therefore stores every row it left (not just the first page) in `afina_erasure_review`, and
   `afina:subject:review --erasure=<erasure id> --location=...` lists its outstanding rows, and `--show=<id>` prints
   one listed row's stored content (personal data) with its `version`, a hash of the whole
-  row and of the dependent rows its erase changes (an event's deliveries; a document's statuses, deadlines and files).
+  row and of the dependent rows its erase changes (an event's deliveries; a document's statuses, deadlines, files and decisions about its corrections).
   An erasure made before `afina_erasure_review` existed stored only the first page per location; the migration copies
   those entries in, but rows past that first page are not known: run a new subject find for them.
 - Each row of an erasure gets one decision: `--keep=<id> --reason=...` (the reason is mandatory) or

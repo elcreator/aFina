@@ -174,3 +174,21 @@ it('erases only the document status rows the review version covered: a status re
         ->and(DB::table('afina_document_statuses')->where('id', $late)->value('actor'))->toBe('Late Actor')
         ->and(DB::table('afina_documents')->value('recipient'))->toBeNull();
 });
+
+it('blanks the note of a decision about a correction, keeps none later, and leaves the evidence', function () {
+    $ledger = new Elcreator\aFina\Documents\Corrections\CorrectionLedger();
+    $decisions = new Elcreator\aFina\Documents\Corrections\CorrectionDecisions();
+    $credit = $ledger->record(new Elcreator\aFina\Documents\Corrections\Correction($this->id, 'efaktura', 'cn-1', 'EUR',
+        [new Elcreator\aFina\Documents\Corrections\CorrectionLine('23', -4000, -920, 'S')]));
+    $settle = fn (string $evidence) => $decisions->settleOutside($credit->id, 100, '2027-01-14', $evidence, $decisions->options($this->id)[$credit->id]['seen'], 'manager:7', 'Asked by Jana Nováková');
+    $settle('Statement 1');
+    $before = $decisions->history([$credit->id])[$credit->id][0]['note'];
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+    $settle('Statement 2');
+    $after = $decisions->history([$credit->id])[$credit->id];
+
+    expect($before)->toBe('Asked by Jana Nováková')
+        ->and(array_column($after, 'note'))->toBe([null, null])
+        ->and(array_column($after, 'evidence'))->toBe(['Statement 1', 'Statement 2'])
+        ->and(array_column($after, 'actor'))->toBe(['manager:7', 'manager:7']);
+});

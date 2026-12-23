@@ -46,7 +46,7 @@ use Illuminate\Support\Str;
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
  * document (only afina_manage then downloads its files), blanks the copies of personal data aFina made
- * (recipient, recipient checks, reasons and actors of statuses and later observations, deadline waiver reasons) and removes
+ * (recipient, recipient checks, reasons and actors of statuses and later observations, deadline waiver reasons, notes on correction decisions) and removes
  * the bytes of visual renderings.
  */
 final class SubjectData
@@ -213,16 +213,20 @@ final class SubjectData
             $dependents[] = $rows($db->table('afina_document_statuses')->where('document_id', $row['id']));
             $dependents[] = DeadlineStore::installed($db) ? $rows($db->table(DeadlineStore::TABLE)->where('document_id', $row['id'])) : [];
             $dependents[] = $rows($db->table('afina_document_files')->where('document_id', $row['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'));
-            $observations = ObservationStore::installed($db) ? $rows($db->table(ObservationStore::TABLE)->where('document_id', $row['id'])) : [];
+            $tables = ['statuses', 'deadlines', 'files'];
+            $later = [
+                'observations' => ObservationStore::installed($db) ? $rows($db->table(ObservationStore::TABLE)->where('document_id', $row['id'])) : [],
+                'decisions' => $db->getSchemaBuilder()->hasTable('afina_document_correction_decisions') ? $rows(self::decisions($db, (int) $row['id'])) : [],
+            ];
 
             // Only when there are any, so the version of every other document stays what it was.
-            if ($observations !== []) {
-                $dependents[] = $observations;
+            foreach (array_filter($later) as $table => $set) {
+                $dependents[] = $set;
+                $tables[] = $table;
             }
         }
 
-        $tables = $location === 'events' ? ['deliveries'] : ['statuses', 'deadlines', 'files', 'observations'];
-        $scope = array_combine(array_slice($tables, 0, count($dependents)), array_map(static fn (array $set) => array_column($set, 'id'), $dependents));
+        $scope = $dependents === [] ? [] : array_combine($location === 'events' ? ['deliveries'] : $tables, array_map(static fn (array $set) => array_column($set, 'id'), $dependents));
 
         $normal = static function (array $r): array {
             ksort($r);
@@ -231,6 +235,13 @@ final class SubjectData
         };
 
         return hash('sha256', serialize([$normal($row), array_map(static fn (array $set) => array_map($normal, $set), $dependents)]));
+    }
+
+    /** What people decided about the corrections of a document (CorrectionDecisions). */
+    private static function decisions(DbConnection $db, int $documentId): Builder
+    {
+        return $db->table('afina_document_correction_decisions')
+            ->whereIn('correction_id', static fn ($q) => $q->select('id')->from('afina_document_corrections')->where('original_id', $documentId));
     }
 
     /** The outstanding review rows of an erasure in one location. */
@@ -707,7 +718,7 @@ final class SubjectData
      * except visual renderings.
      *
      * @param array<string, mixed> $document
-     * @param array<string, list<mixed>>|null $scope only these dependent rows, by table (statuses, deadlines, files, observations); null for all
+     * @param array<string, list<mixed>>|null $scope only these dependent rows, by table (statuses, deadlines, files, observations, decisions); null for all
      * @return list<DocumentFile> renderings whose bytes no other file row still needs
      */
     private function restrict(DbConnection $db, array $document, Carbon $now, ?array $scope = null): array
@@ -722,6 +733,7 @@ final class SubjectData
         ($scope === null || ($scope['deadlines'] ?? []) !== []) && $db->getSchemaBuilder()->hasTable('afina_obligation_marks')
             && $db->table('afina_obligation_marks')->where('source', 'deadlines')->where('ref', 'like', $document['uuid'] . ':%')->update(['reason' => null, 'evidence' => null, 'reopen_reason' => null]);
         ObservationStore::installed($db) && $only($db->table(ObservationStore::TABLE)->where('document_id', $document['id']), 'observations')->update(['reason' => null, 'actor' => null]);
+        $db->getSchemaBuilder()->hasTable('afina_document_correction_decisions') && $only(self::decisions($db, (int) $document['id']), 'decisions')->update(['note' => null]);
         $visuals = $only($db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'), 'files')->get();
         $removed = [];
 

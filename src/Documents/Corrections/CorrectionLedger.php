@@ -369,7 +369,9 @@ final class CorrectionLedger
         }
 
         if ($issuing) {
-            $update += ['status' => CorrectionRecord::ISSUED, 'route' => $c->route, 'blocked_code' => null, 'status_at' => self::now()];
+            // Issued outside: the evidence and the person of that, whatever the package put on its reservation.
+            $update = ($c->route === Correction::EXTERNAL ? ['evidence' => $c->evidence, 'actor' => $c->actor] : []) + $update
+                + ['status' => CorrectionRecord::ISSUED, 'route' => $c->route, 'blocked_code' => null, 'status_at' => self::now()];
         }
 
         if ($update !== []) {

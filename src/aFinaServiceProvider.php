@@ -341,6 +341,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(DocumentQueries::class);
         $this->app->singleton(Documents\Corrections\CorrectionQueries::class);
         $this->app->singleton(Documents\Corrections\CorrectionLedger::class, static fn ($app) => new Documents\Corrections\CorrectionLedger($app->make(Documents\Corrections\CorrectionQueries::class)));
+        $this->app->singleton(Documents\Corrections\CorrectionDecisions::class, static fn ($app) => new Documents\Corrections\CorrectionDecisions(
+            $app->make(Documents\Corrections\CorrectionQueries::class), $app->make(Documents\Corrections\CorrectionLedger::class)));
         $this->app->singleton(DocumentRegistry::class, static fn ($app) => new DocumentRegistry(
             $app->make(EventPublisher::class),
             DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),

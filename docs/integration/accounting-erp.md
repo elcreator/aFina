@@ -747,6 +747,11 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   leaves the reservation pending. The abandoned reservation names the correction it was reissued as (`reissuedAs`), and
   the same call again returns both as stored. A reservation no longer pending is `not_pending`, a key already recorded
   for another correction is `conflict`, and the reservation's own key is refused (`InvalidArgumentException`).
+- **A person may decide first.** On the Documents tab a manager can settle an issued credit, issue your reservation by the
+  external route, or release one you blocked ([decisions by hand](../legal-documents.md#decisions-by-hand)); no event says so.
+  Your later call then meets it as any other worker's: `record()` with another document is `conflict`, a released key is
+  `not_pending`, and `settle()` of a refund the person named with another amount is `conflict`. Read the correction again
+  with `CorrectionQueries` and follow what it says; do not issue or settle past it.
 - **A cancellation in place.** When the issuer cancelled the invoice itself, without a correcting document, record the
   cancellation in aFina's documents (`DocumentRegistry::transition()`), then
   `record(new Correction($invoiceId, 'example', $key, 'EUR', relation: Correction::CANCELS, documentId: $invoiceId, route: Correction::EXTERNAL, evidence: $number, actor: 'example'))`.

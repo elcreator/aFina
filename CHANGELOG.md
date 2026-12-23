@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: [decisions about corrections by hand](docs/legal-documents.md#decisions-by-hand). The Documents tab shows the
+  corrections of a document, what settled them and the open duties. A manager with `afina_refund` records what settled a
+  credit (an aFina refund, money returned elsewhere, or the document's own open amount), records a reserved correction as
+  issued by hand, or releases a blocked reservation (`CorrectionDecisions`, new table
+  `afina_document_correction_decisions`). Each needs a confirmation, keeps who decided, is refused when the
+  correction changed since the page was shown, and moves no money. Agents have no tool for them.
+- Changed: a reservation issued by the external route takes the evidence and actor of that route also when the package had
+  put its own on the reservation.
 - Added: [previews, tables and notices of reviews](docs/integration/operator.md#previews-tables-and-notices), all optional for a package. An action
   can have a preview (`PreviewsReviewAction`) and then runs only with its token, which is refused once an input or what the
   preview shows has changed. An action can be for people only: `afina.review.act` previews it and refuses to run it. An
