@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Added: four [correction ledger](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled) calls, all
+  optional. `Correction` takes `documentExternalId`, the id the correcting document will have: while the correction has
+  no document, a document of its source under that id is not counted apart from it, so a reserve between
+  `DocumentRegistry::record()` and `CorrectionLedger::record()` is no longer refused for room that is free, and
+  `record()` finds the document by it (`CorrectionRecord::$documentExternalId`). A `CANCELS` correction whose
+  `documentId` is the original records the issuer's cancellation of the original itself (external route; `inPlace()`):
+  only once the original is cancelled (`original_not_cancelled`, `original_not_issued`, `in_place_not_reserved`), once,
+  never withdrawn (`cancelled_in_place`); a refund settles it. `CorrectionLedger::reissue()` abandons a reservation and
+  records the issued correction under another key in one transaction. `CorrectionQueries::installed()` tells whether
+  the ledger's tables and columns exist, without throwing.
+  Upgrade: run the migrations (new nullable column `afina_document_corrections.document_external_id`). Corrections
+  without the new arguments are stored and counted as before; until the column exists, only a reserve that names
+  `documentExternalId` fails.
+
 - Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
   records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
   refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's
