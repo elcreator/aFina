@@ -442,9 +442,17 @@ it('takes only the listed treatments, and review exactly for an unknown one', fu
     'known sent to review' => [['review', 'promotional', 'm1']],
     'no movement' => [['payment', 'multi_purpose', '']],
     'long movement' => [['payment', 'multi_purpose', str_repeat('m', 192)]],
+    'long multibyte movement' => [['payment', 'multi_purpose', str_repeat('ž', 192)]],
+    'invalid UTF-8 movement' => [['payment', 'multi_purpose', "m\xC3"]],
 ]);
 
-it('takes every listed treatment with a movement of 191 bytes', function (string $role, string $voucherTreatment) {
+it('takes a multibyte movement of 191 characters, as the payment contract does', function () {
+    $treatment = new CaptureTreatment('payment', 'multi_purpose', str_repeat('ž', 191));
+
+    expect(CaptureTreatment::fromArray($treatment->toArray()))->toEqual($treatment);
+});
+
+it('takes every listed treatment with a movement of 191 characters', function (string $role, string $voucherTreatment) {
     $treatment = new CaptureTreatment($role, $voucherTreatment, str_repeat('m', 191));
 
     expect(CaptureTreatment::fromArray($treatment->toArray()))->toEqual($treatment);

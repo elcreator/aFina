@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Finance\Internal;
 
+use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Finance\FinanceException;
 
@@ -20,7 +21,7 @@ final readonly class CaptureTreatment
     /**
      * @param string $role payment, discount, or review exactly when the voucher treatment is unknown
      * @param string $voucherTreatment single_purpose, multi_purpose, promotional, customer_credit or unknown
-     * @param string $movementRef the source's id of the movement behind the capture, 1 to 191 bytes
+     * @param string $movementRef the source's id of the movement behind the capture, 1 to 191 characters
      */
     public function __construct(
         public string $role,
@@ -39,8 +40,8 @@ final readonly class CaptureTreatment
             throw new FinanceException('A capture whose voucher treatment is unknown has the role review, and only such a capture.');
         }
 
-        if ($movementRef === '' || strlen($movementRef) > 191) {
-            throw new FinanceException('A capture treatment names its movement in 1 to 191 bytes.');
+        if (!EventValidator::boundedString($movementRef, 1, 191)) {
+            throw new FinanceException('A capture treatment names its movement in 1 to 191 characters.');
         }
     }
 
