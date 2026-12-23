@@ -17,7 +17,8 @@
   The scan reads ledger rows of every status, so a review closes by itself when the shop took its row back even if
   sCommerce's event was missed.
   A return chooses its payment under the order's lock against balances read under it, so a concurrent refund does
-  not open a review when another payment of the method holds all of it.
+  not open a review when another payment of the method holds all of it. It checks under that lock that the return
+  itself was not recorded meanwhile by an event or a scan, so it never takes it from another payment or opens a review.
   The oldest payment is the oldest row of the shop's ledger, also when Finance counted a later one first.
   A return waits for another payment of its method only when the scan will count that one by itself; for one in
   another currency, held for a person's decision or decided not to be money it opens the review at once.

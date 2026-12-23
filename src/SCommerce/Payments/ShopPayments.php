@@ -295,6 +295,17 @@ final class ShopPayments
                 });
                 // By id, as InternalPayments locks them: a locking read by reference would take gap locks on InnoDB.
                 $locked = DB::table('afina_payments')->whereIn('id', $payments->pluck('id')->all())->orderBy('id')->lockForUpdate()->get()->keyBy('remote_payment_id');
+
+                // Recorded by another process (an event, a scan) since the check above: never a second choice or a review. A plain
+                // read, as a locking one of no rows takes a gap lock; a locking one once a balance moved meanwhile, which a
+                // snapshot taken before the lock (MySQL) does not show.
+                $moved = $locked->contains(static fn ($p) => (int) $p->refunded_minor !== (int) $payments->firstWhere('id', $p->id)?->refunded_minor);
+                $seen = DB::table('afina_refunds')->where('idempotency_key', InternalPayments::refundKey(self::SOURCE, $reference));
+
+                if ($moved ? $seen->lockForUpdate()->first() !== null : $seen->exists()) {
+                    return false;
+                }
+
                 // Oldest in the shop's ledger first, whichever Finance counted first.
                 $payments = $parents->map(static fn ($p) => $locked->get('ledger:' . $p->id))->filter()->keyBy('remote_payment_id');
                 $payment = $payments->first(static fn ($p) => $holds($p) >= $money->amount_minor);

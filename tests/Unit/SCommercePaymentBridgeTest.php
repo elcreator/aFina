@@ -2730,6 +2730,43 @@ it('chooses the payment of a return against what its payments hold once a concur
         ->and(afinaPaidFlags()->open(1))->toBe([]);
 });
 
+it('records a return once when another process records it before this one holds the order lock', function (string $when, float $second, float $amount) {
+    [$order, $first] = afinaShopCashReceipt();
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => (string) (100 + $second)]);
+    afinaShopRow($order, ['kind' => 'final', 'amount' => $second, 'provider' => 'cash', 'ref' => "receive/{$order->id}/def"]);
+    $armed = true;
+    $sql = [];
+    // A scan records this very return from the first payment after the event checked it was not recorded yet.
+    DB::listen(function ($query) use (&$armed, &$sql, $first, $when, $amount) {
+        $sql[] = $query->sql;
+        $hit = $when === 'lock' ? preg_match('/afina_order_money/', $query->sql)
+            : preg_match('/^select exists.*afina_refunds.*idempotency_key/', $query->sql) && DB::transactionLevel() === 0;
+
+        if ($armed && $hit) {
+            $armed = false;
+            $sql = [];
+            $id = DB::table('s_order_payments')->where('kind', 'refund')->max('id');
+            DB::transaction(fn () => $this->app->make(InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+                ShopPayments::SOURCE, 'ledger:' . $id, 'ledger:' . $first, new Money((int) round($amount * 100), 'EUR'))));
+        }
+    });
+    $return = afinaShopRefund($order, $first, $amount, "return/{$order->id}/a");
+
+    expect($armed)->toBeFalse()
+        ->and(array_map(static fn ($r) => [$r['provider_ref'], $r['parent_provider_ref'], $r['amount_minor']], afinaShopRefunds()))
+        ->toBe([['ledger:' . $return, 'ledger:' . $first, (int) round($amount * 100)]])
+        ->and(afinaPaidFlags()->open(1))->toBe([])
+        ->and(array_column($this->log->records, 'message'))->toBe([])
+        // A balance moved under the lock: read by key with a lock, past a snapshot of MySQL.
+        ->and(count(preg_grep('/^select \* from "afina_refunds" where "idempotency_key" = \? limit 1$/', $sql)) > 0)->toBe($when === 'lock');
+})->with([
+    'before it reads the payments' => 'read',
+    'while it waits for the lock' => 'lock',
+])->with([
+    'no other payment holds it' => [50.00, 100.00],
+    'another payment holds it' => [100.00, 60.00],
+]);
+
 it('records a return of a paid status once a person says the money was received', function () {
     $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
     afinaShopScan();
