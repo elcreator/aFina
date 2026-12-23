@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Schema;
  * The days of an external money movement (ExternalMoneyLedger::redated()). `occurred_at` stays the day it was adopted
  * with; `reported_occurred_at` is the day the service showed last and `settled_occurred_at` the changed day a person
  * settled, both null while no other day was reported or settled. Existing rows need no filling. Each event keeps the
- * movement's day after it.
+ * movement's day after it. The day Finance has of the payment, in afina_transactions, never follows them.
  *
  * The ledger looks at days only once all three columns exist. Every step is checked on its own, so a run that stopped
  * halfway continues.
