@@ -438,7 +438,8 @@ methods. Its package registers it with `app(ProviderRegistry::class)->registerIn
 2 to 27 lowercase letters, digits or underscores and must not be a provider id.
 
 aFina records the payment, not its tax treatment. For gift cards, ask your accountant when tax is recorded (when the card
-is sold or when it is spent) and which account holds the unused balances. Payments are recorded either way.
+is sold or when it is spent) and which account holds the unused balances. Payments are recorded either way. A source
+that knows the treatment passes it with the capture (see below); aFina carries it and decides none.
 
 The source records a capture inside the same database transaction that takes the money, e.g. the card debit:
 
@@ -454,6 +455,11 @@ DB::transaction(function () use ($redemption, $order) {
         commerceSource: 'scommerce',
         orderLocalId: (string) $order->getKey(),
         methodCode: 'giftcard',                // defaults to the source id
+        treatment: new CaptureTreatment(       // optional, see below
+            role: 'payment',                   // payment, discount, or review for an unknown treatment
+            voucherTreatment: 'multi_purpose', // single_purpose, multi_purpose, promotional, customer_credit, unknown
+            movementRef: $movement->uuid,      // the source's movement behind the capture
+        ),
     ));
 });
 ```
@@ -470,6 +476,13 @@ DB::transaction(function () use ($redemption, $order) {
   reference as `providerRef`. A source that already wrote that row in its own transaction gets no second row.
 - `PaymentRefunder` refuses internal payments: no provider takes the money back. The source returns the money itself
   and records it with `InternalPayments::refund()`, in the same transaction (see below).
+- **Treatment.** An optional `CaptureTreatment` says how the source treats the money: its role, the voucher treatment
+  and the movement behind it. It is kept in the journal row's metadata and published as `PaymentCaptured.treatment`
+  ([what a consumer does with each value](payment-events.md#treatment)). Without one, the event and the journal row are
+  exactly as before. A repeat with another treatment, with one where the first had none or without one where the first
+  had one throws. The values are checked against fixed lists, and an unknown voucher treatment has the role `review`:
+  `unknown` means "ask the accountant", never a default. The sCommerce ledger consumer copies it into the row's metadata
+  (`treatment_role`, `voucher_treatment`, `treatment_movement`); a `discount` is still a ledger row of the order.
 - A source whose money is already in the order source's own ledger passes `shopRecorded: true`: the capture then does
   not wait for the lock of the next section. Only for a row the shop wrote itself before the capture.
 

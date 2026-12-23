@@ -11,6 +11,8 @@ final readonly class SettlementStatement
      * @param string|null $problem why the newest reading is partial, one of SettlementImporter's; null when it is complete
      * @param list<SettlementLine> $lines
      * @param array<string, array<string, string>> $findings about the period as a whole
+     * @param string|null $reason what the source said of the page that cut the newest reading short, one of SettlementPage::REASONS
+     * @param string|null $note the source's text to that reason, secrets masked
      */
     public function __construct(
         public string $id,
@@ -22,6 +24,8 @@ final readonly class SettlementStatement
         public ?string $problem,
         public array $lines,
         public array $findings,
+        public ?string $reason = null,
+        public ?string $note = null,
     ) {
     }
 

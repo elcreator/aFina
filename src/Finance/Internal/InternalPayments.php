@@ -32,6 +32,8 @@ use Illuminate\Support\Str;
  * The event has the gateway shape; `provider` is the source id, `provider_ref` the source
  * reference, `provider_account` empty and the envelope has no connection. One capture per
  * source and reference: a repeat with the same arguments returns the first, other arguments throw.
+ * A treatment the source gives is kept in the journal row's metadata and published as `treatment`; without one the
+ * event is as it always was.
  *
  * refund() records money of such a capture that went back to its source, or that the source took back, as a confirmed
  * afina_refunds row, a journal refund row naming the capture and a canonical `PaymentRefunded` with the gateway shape
@@ -150,6 +152,32 @@ final class InternalPayments
         return $capture->methodCode !== '' ? $capture->methodCode : $capture->source;
     }
 
+    /** @return array<string, string>|null sorted by key, so a database that reorders JSON keys compares equal */
+    private static function treatmentOf(InternalCapture $capture): ?array
+    {
+        if ($capture->treatment === null) {
+            return null;
+        }
+
+        $treatment = $capture->treatment->toArray();
+        ksort($treatment);
+
+        return $treatment;
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function storedTreatment(object $transaction): ?array
+    {
+        $metadata = is_string($transaction->metadata ?? null) ? json_decode($transaction->metadata, true) : null;
+        $treatment = is_array($metadata) && is_array($metadata['treatment'] ?? null) ? $metadata['treatment'] : null;
+
+        if ($treatment !== null) {
+            ksort($treatment);
+        }
+
+        return $treatment;
+    }
+
     private function record(InternalCapture $capture, string $key): InternalCaptureResult
     {
         $now = Carbon::now();
@@ -188,14 +216,14 @@ final class InternalPayments
         ]);
 
         $payment = DB::table('afina_payments')->where('create_operation_key', $key)->first();
-        $transaction = (object) [
+        $transaction = (object) ([
             'uuid' => (string) Str::uuid(),
             'fact_id' => IntegrationEvent::newId(),
             'provider_fact_id' => $capture->reference,
             'amount_minor' => $money->amount_minor,
             'currency' => $money->currency,
             'method_code' => $methodCode,
-        ];
+        ] + ($capture->treatment === null ? [] : ['treatment' => $capture->treatment->toArray()]));
         $eventId = IntegrationEvent::newId();
 
         try {
@@ -215,7 +243,7 @@ final class InternalPayments
             'occurred_at' => Timestamp::parse($occurredAt)->format('Y-m-d H:i:s.v'),
             'recorded_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v'),
             'evidence_hash' => Jcs::hash(['reference' => $capture->reference, 'source' => $capture->source]),
-            'metadata' => Jcs::encode(['method_code' => $methodCode]),
+            'metadata' => Jcs::encode(['method_code' => $methodCode] + ($capture->treatment === null ? [] : ['treatment' => $capture->treatment->toArray()])),
             'correlation_id' => $context->correlationId,
             'causation_id' => $context->causationId,
             'event_id' => $eventId,
@@ -241,6 +269,10 @@ final class InternalPayments
 
         // A locking read: after a lost race a plain read of the caller's older snapshot misses the winner's row.
         $transaction = TransactionJournal::findFor($payment, (string) $payment->remote_payment_id, FactKind::CAPTURE, true);
+
+        if (self::storedTreatment($transaction) !== self::treatmentOf($capture)) {
+            throw new FinanceException("Internal capture {$capture->source}/{$capture->reference} was already recorded with another treatment.");
+        }
 
         return new InternalCaptureResult(self::DUPLICATE, $payment->uuid, $transaction->uuid, $transaction->fact_id, (string) $transaction->event_id);
     }

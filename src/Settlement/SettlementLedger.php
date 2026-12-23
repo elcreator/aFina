@@ -28,31 +28,81 @@ final class SettlementLedger
     /** A decision and a page being stored may block each other; the database then ends one of them. */
     private const ATTEMPTS = 3;
 
+    /** Whether the columns of 2027_01_12_000001 are there; before that migration a reading neither resumes nor keeps a reason. */
+    private ?bool $resumable = null;
+
     public function __construct(private SettlementReconciler $reconciler = new SettlementReconciler(), private ?string $connection = null)
     {
     }
 
-    /** Starts a reading of a period. Until it is finished the period counts as it did before. @internal for SettlementImporter */
-    public function begin(SettlementRequest $request): int
+    /**
+     * Starts a reading of a period. Until it is finished the period counts as it did before.
+     *
+     * With $resume it carries on the newest reading of the period, when that one stopped before its last page: it takes
+     * over the pages, movements, balances and time it had read, and position() tells where to go on. The stopped reading
+     * stays as it was recorded.
+     *
+     * @internal for SettlementImporter
+     */
+    public function begin(SettlementRequest $request, bool $resume = false): int
     {
-        return $this->db()->transaction(function (DbConnection $db) use ($request) {
+        return $this->db()->transaction(function (DbConnection $db) use ($request, $resume) {
             $period = $request->scope->toArray() + ['period_from' => $request->from, 'period_to' => $request->to];
             $db->table(SettlementQueries::PERIODS)->insertOrIgnore($period + ['uuid' => (string) Str::uuid(), 'created_at' => Carbon::now()]);
             // Should this reading be killed, the next one of the account checks the period.
             $db->table(SettlementQueries::PERIODS)->where($period)->update(['dirty' => true]);
+            $periodId = $db->table(SettlementQueries::PERIODS)->where($period)->value('id');
+            $stopped = $resume && $this->resumable() ? $db->table(SettlementQueries::IMPORTS)->where('period_id', $periodId)->orderByDesc('id')->lockForUpdate()->first() : null;
 
-            return (int) $db->table(SettlementQueries::IMPORTS)->insertGetId(['period_id' => $db->table(SettlementQueries::PERIODS)->where($period)->value('id'),
-                'status' => 'running', 'started_at' => Carbon::now()]);
+            // A complete reading, one that went round in circles, and one that stopped before its first page leave nothing to go on with.
+            if ($stopped === null || $stopped->status === 'complete' || $stopped->resume_cursor === null) {
+                return (int) $db->table(SettlementQueries::IMPORTS)->insertGetId(['period_id' => $periodId, 'status' => 'running', 'started_at' => Carbon::now()]);
+            }
+
+            // Only its complete pages are taken over: an incomplete one is read again and counted then.
+            $state = self::state($stopped);
+            $id = (int) $db->table(SettlementQueries::IMPORTS)->insertGetId(['period_id' => $periodId, 'status' => 'running', 'started_at' => Carbon::now(),
+                'pages' => $state['pages'], 'as_of' => $state['as_of'], 'balances' => json_encode($state['balances'], JSON_THROW_ON_ERROR), 'resume_cursor' => $stopped->resume_cursor,
+                'resume_state' => $stopped->resume_state, 'resumed_from' => (int) $stopped->id]);
+            // Its sightings make the movements of the pages read before part of this reading, so a complete one lacks none of them.
+            $db->table(SettlementQueries::SIGHTINGS)->insertUsing(['entry_id', 'import_id', 'as_of', 'page'], $db->table(SettlementQueries::SIGHTINGS)
+                ->where('import_id', (int) $stopped->id)->where('page', '<=', $state['pages'])->select('entry_id')->selectRaw($id . ' as import_id')->addSelect('as_of', 'page'));
+
+            return $id;
         });
     }
 
-    /** Records a page. The same page again changes nothing. @internal for SettlementImporter */
-    public function store(int $importId, SettlementPage $page): void
+    /**
+     * Where a reading goes on: the cursor of its next page, [] for the first one, the balances told so far, and the keys of
+     * the cursors of its complete pages, as store() took them.
+     *
+     * @return array{cursor: array<string, mixed>, balances: list<array<string, int|string>>, read: list<string>}
+     * @internal for SettlementImporter
+     */
+    public function position(int $importId): array
     {
-        $this->db()->transaction(function (DbConnection $db) use ($importId, $page) {
+        $import = $this->db()->table(SettlementQueries::IMPORTS)->where('id', $importId)->first() ?? throw new SettlementException("The settlement reading {$importId} is unknown.");
+
+        return ['cursor' => SettlementQueries::decode($import->resume_cursor ?? null), 'balances' => array_values(SettlementQueries::decode($import->balances)),
+            'read' => $this->resumable() ? self::state($import)['read'] : []];
+    }
+
+    /**
+     * Records a page. The same page again changes nothing, and an incomplete one records none of its movements.
+     *
+     * @param array<string, mixed>|null $resumeAt the cursor to go on from should the reading stop now; null when nothing is left
+     * @param list<array<string, int|string>>|null $balances all told so far, as for finish(); null keeps those recorded
+     * @param string|null $cursor a key of the cursor the page was asked with, which position() lists once the page is complete
+     * @internal for SettlementImporter
+     */
+    public function store(int $importId, SettlementPage $page, ?array $resumeAt = null, ?array $balances = null, ?string $cursor = null): void
+    {
+        $this->db()->transaction(function (DbConnection $db) use ($importId, $page, $resumeAt, $balances, $cursor) {
             [$import, $period] = $this->running($db, $importId);
             $scope = SettlementScope::ofRow($period)->toArray();
-            $ids = array_values(array_unique(array_map(static fn (SettlementEntry $e) => $e->sourceId, $page->entries)));
+            // An incomplete page puts none of its movements in effect: they are recorded when it is read again complete.
+            $entries = $page->complete ? $page->entries : [];
+            $ids = array_values(array_unique(array_map(static fn (SettlementEntry $e) => $e->sourceId, $entries)));
             // One order for all, so that two readings wait for each other instead of blocking.
             sort($ids, SORT_STRING);
             $heads = $listed = [];
@@ -70,7 +120,7 @@ final class SettlementLedger
 
                     if (!isset($known[$head->id])) {
                         $listed[(string) $head->source_id] = true;
-                        $new[] = ['entry_id' => $head->id, 'import_id' => $importId, 'as_of' => $page->asOf];
+                        $new[] = ['entry_id' => $head->id, 'import_id' => $importId, 'as_of' => $page->asOf] + ($this->resumable() ? ['page' => (int) $import->pages + 1] : []);
                     }
                 }
 
@@ -79,7 +129,7 @@ final class SettlementLedger
 
             $touched = [];
 
-            foreach ($page->entries as $entry) {
+            foreach ($entries as $entry) {
                 $head = $heads[$entry->sourceId];
                 $before = [$head->posted_at, $head->payout_id, $head->transfer_id];
 
@@ -96,8 +146,13 @@ final class SettlementLedger
             }
 
             $this->markTouched($db, $scope, $touched);
-            $db->table(SettlementQueries::IMPORTS)->where('id', $importId)->update(['pages' => (int) $import->pages + 1,
-                'as_of' => $import->as_of === null || $page->asOf < $import->as_of ? $page->asOf : $import->as_of]);
+            $asOf = $import->as_of === null || $page->asOf < $import->as_of ? $page->asOf : $import->as_of;
+            $db->table(SettlementQueries::IMPORTS)->where('id', $importId)->update(['pages' => (int) $import->pages + 1, 'as_of' => $asOf]
+                + (!$this->resumable() ? [] : ['resume_cursor' => $resumeAt === null ? null : json_encode($resumeAt, JSON_THROW_ON_ERROR)]
+                    + (!$page->complete ? [] : ['resume_state' => json_encode(['pages' => (int) $import->pages + 1, 'as_of' => $asOf,
+                        'balances' => $balances ?? array_values(SettlementQueries::decode($import->balances)),
+                        'read' => [...self::state($import)['read'], ...($cursor === null ? [] : [$cursor])]], JSON_THROW_ON_ERROR)]))
+                + ($balances === null ? [] : ['balances' => json_encode($balances, JSON_THROW_ON_ERROR)]));
         }, self::ATTEMPTS);
     }
 
@@ -106,11 +161,13 @@ final class SettlementLedger
      *
      * @param string|null $problem why it is partial, null when every page was read
      * @param list<array<string, int|string>> $balances balance, currency, and opening and closing as far as told
+     * @param string|null $reason one of SettlementPage::REASONS, what the source said of the page that was incomplete
+     * @param string|null $note the source's note to it, masked already
      * @internal for SettlementImporter
      */
-    public function finish(int $importId, ?string $problem, array $balances): void
+    public function finish(int $importId, ?string $problem, array $balances, ?string $reason = null, ?string $note = null): void
     {
-        $scope = $this->db()->transaction(function (DbConnection $db) use ($importId, $problem, $balances) {
+        $scope = $this->db()->transaction(function (DbConnection $db) use ($importId, $problem, $balances, $reason, $note) {
             [$import, $period] = $this->running($db, $importId);
 
             if ($problem === null && ($import->as_of === null || $import->as_of < $period->period_to)) {
@@ -118,7 +175,9 @@ final class SettlementLedger
             }
 
             $db->table(SettlementQueries::IMPORTS)->where('id', $importId)->update(['status' => $problem === null ? 'complete' : 'partial', 'problem' => $problem,
-                'balances' => json_encode($balances, JSON_THROW_ON_ERROR), 'finished_at' => Carbon::now()]);
+                'balances' => json_encode($balances, JSON_THROW_ON_ERROR), 'finished_at' => Carbon::now()]
+                + (!$this->resumable() ? [] : ['reason' => in_array($reason, SettlementPage::REASONS, true) ? $reason : null,
+                    'reason_note' => $reason === null || $note === null ? null : mb_substr($note, 0, 255)]));
             $scope = SettlementScope::ofRow($period)->toArray();
             // A reading may have proven that a movement of another period is still there, and the period after it begins with its closing balance.
             $db->table(SettlementQueries::PERIODS)->where($scope)->where('period_from', '<=', $period->period_to)->where('period_to', '>', $period->period_from)->update(['dirty' => true]);
@@ -412,6 +471,23 @@ final class SettlementLedger
         }
 
         return [$import, $db->table(SettlementQueries::PERIODS)->where('id', $import->period_id)->first()];
+    }
+
+    private function resumable(): bool
+    {
+        return $this->resumable ??= $this->db()->getSchemaBuilder()->hasColumn(SettlementQueries::IMPORTS, 'resume_state');
+    }
+
+    /**
+     * What a reading had after its last complete page.
+     *
+     * @return array{pages: int, as_of: string|null, balances: list<array<string, int|string>>, read: list<string>}
+     */
+    private static function state(object $import): array
+    {
+        $state = SettlementQueries::decode($import->resume_state ?? null);
+
+        return ['pages' => (int) ($state['pages'] ?? 0), 'as_of' => $state['as_of'] ?? null, 'balances' => $state['balances'] ?? [], 'read' => $state['read'] ?? []];
     }
 
     private function db(): DbConnection

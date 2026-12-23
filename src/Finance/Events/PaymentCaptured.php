@@ -23,7 +23,7 @@ final class PaymentCaptured
 
     /**
      * @param object $payment afina_payments row
-     * @param object $transaction afina_transactions values just written
+     * @param object $transaction afina_transactions values just written; an internal capture's may hold `treatment`
      * @param list<PaymentFee> $fees what the provider reported for this capture
      */
     public static function event(object $payment, object $transaction, ExecutionContext $context, string $eventId, string $capturedAt, string $recordedAt, array $fees = []): IntegrationEvent
@@ -48,7 +48,7 @@ final class PaymentCaptured
                 'provider_account' => $payment->account_key,
                 'captured_at' => $capturedAt,
                 'context' => $context->toArray(),
-            ],
+            ] + (isset($transaction->treatment) ? ['treatment' => $transaction->treatment] : []),
         );
 
         // Internal payment sources have no connection; the envelope then omits it.
