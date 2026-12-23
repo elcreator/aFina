@@ -1330,6 +1330,21 @@ it('refuses a gift card row: an internal source refunds through its own package'
         ->and(DB::table('afina_refunds')->count())->toBe(0);
 });
 
+it('records a promotional card use given as a discount in the ledger, with its treatment in the row metadata', function () {
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+    $order = afinaBridgeOrder();
+    $reference = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e53';
+    $treatment = new Elcreator\aFina\Finance\Internal\CaptureTreatment('discount', 'promotional', 'redemption:0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e54');
+    DB::transaction(fn () => $this->app->make(InternalPayments::class)->capture(new InternalCapture('giftcard', $reference, new Money(4990, 'EUR'), 'live', 'final',
+        'scommerce', (string) $order->getKey(), treatment: $treatment)));
+    afinaBridgeWorker()->run(100);
+    $metadata = json_decode((string) DB::table('s_order_payments')->where('order_id', $order->id)->value('metadata'), true);
+
+    expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'giftcard-live', $reference]])
+        ->and($metadata)->toMatchArray(['method_code' => 'giftcard', 'treatment_role' => 'discount', 'voucher_treatment' => 'promotional',
+            'treatment_movement' => 'redemption:0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e54']);
+});
+
 /** A refund-capable provider that returns only whole captures (no `partial_refund`). */
 final class AfinaBridgeWholeProvider implements PaymentProviderInterface, Refundable
 {

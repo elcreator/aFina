@@ -114,7 +114,7 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
             new FinanceConnectionSource($app->make(ProviderRegistry::class), static fn () => $app->make(ConnectionTester::class)),
         ));
-        $this->callAfterResolving(CapabilityRegistry::class, static fn (CapabilityRegistry $registry) => $registry->register(FinanceCapabilities::PROVIDER, FinanceCapabilities::declaration(...)));
+        $this->callAfterResolving(CapabilityRegistry::class, static fn (CapabilityRegistry $registry) => $registry->registerKernel(FinanceCapabilities::PROVIDER, FinanceCapabilities::declaration(...)));
         $this->app->singleton(InternalPayments::class);
         $this->app->singleton(ExternalOrigins::class);
         $this->app->singleton(ExternalMoneyLedger::class);

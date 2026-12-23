@@ -18,6 +18,67 @@
   filled a movement's row (a null `last_event_seq`), the ledger numbers its events from the last event as before and
   fills the row itself, so events written while the migration runs keep their numbers. Deploy this version to every
   worker before running the migration: an older worker writes events without the counter.
+- Added: [resuming settlement readings](docs/settlements.md#resuming-a-reading). Every stored page records the cursor
+  to go on from; `SettlementImporter::import(resume: true)` carries on the newest reading of the period that stopped
+  before its last page, with the pages, movements, balances and time of its complete pages, and asks no page again that
+  was stored complete. A page is now stored only after its balances were checked against those told before. New migration
+  `2027_01_12_000001_add_afina_settlement_import_resume` (columns of `afina_settlement_imports`, and `page` of
+  `afina_settlement_sightings`).
+- Changed: an incomplete settlement page records none of its movements, in any reading: they are recorded, and correct
+  what is known, when the page is read again complete. Movements recorded from incomplete pages before stay as they are.
+- Added: `SettlementPage` takes a `reason` for an incomplete page (`SettlementPage::REASONS`: `permission_missing`,
+  `report_not_ready`, `unreadable_movement`, `other`) and a short `note`, masked. The reading keeps them,
+  `SettlementStatement` has `reason` and `note`, and the `SETTLEMENT_PARTIAL` review names the reason in its title and
+  remedy and shows the note. A source that gives no reason gets the review as before.
+- Added: `SettlementEntry` takes a `rate` without `original` when one side of its pair is the balance's currency, and the
+  kind `charge_failure` (negative) for a charge that failed after it was booked. Content hashes of entries that use
+  neither stay the same.
+- Added: [capabilities of a package without a connection](docs/accounting-capabilities.md#a-package-without-a-connection).
+  `CapabilityRegistry::registerPackage($provider, $areas, $declaration)` registers a declaration for the areas a package
+  answers on the site; a line of another area refuses it. `CapabilityRegistry::siteOverview()` shows, area by area, the
+  lines of such packages in place of the kernel's and Finance's, which stay where a package's declaration is refused or
+  has no line for the area. The kernel and Finance register theirs with `registerKernel()` (internal).
+- Added: an optional [treatment of internal captures](docs/payment-events.md#treatment). `InternalCapture` takes a
+  `CaptureTreatment` (role `payment`, `discount` or `review`; voucher treatment `single_purpose`, `multi_purpose`,
+  `promotional`, `customer_credit` or `unknown`; the source's movement reference), checked against fixed lists, with
+  `review` exactly for `unknown`. It is kept in the journal row's metadata and published as the new optional
+  `PaymentCaptured` member `treatment` (contract v1, JSON Schema updated). A capture without one publishes the same
+  payload and hash as before. A repeat capture with another treatment throws. The sCommerce ledger consumer copies it
+  into the row's metadata (`treatment_role`, `voucher_treatment`, `treatment_movement`) and its default minimisation
+  policy allows `/treatment`'s members. Legal basis: LB-VOUCHER-SPV and LB-VOUCHER-MPV (`unverified` for aFina).
+- Added: [a refund settled in parts](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled). A
+  `Settlement::REFUND` ref may be `<refund uuid>#<tag>`, so more of the same aFina refund, such as a top-up after an
+  approved difference, settles a correction later as its own settlement; `Settlement::refundId()` reads the refund from
+  a ref. A tag was chosen over raising the stored amount, as for `APPLIED`: stored settlements never change and a retry
+  of an earlier part still returns it. Untagged refs are stored and counted as before.
+- Changed: a refund settles at most its own amount across the corrections that stand: settlements of a withdrawn
+  correction no longer use it up, so its replacement can be settled by the same refund (it was `refund_exhausted`).
+  They stay in the withdrawn correction's history and its `withdrawn_settled` duty. What the invoice still has open
+  counts a refund named by both once, and so does the refund's unallocated amount (the larger of what the withdrawn and
+  the standing corrections settled counts, not their sum; of several withdrawn corrections the largest one counts, not
+  their sum), so the part they name is not taken as two parts refunded. When several corrections name a refund, aFina
+  cannot tell one replaced part from separate parts: if they may hold all of it the duty is a `review`
+  `refund_overlap_unknown` with no amount, and if some of it is open either way, a `correction_due` with no amount.
+- Added: `CorrectionQueries::forDocument($documentId, $originalId = null)` finds the correction a correcting document
+  stands for, or null; `document_ambiguous` for a credit note of several invoices when no invoice is named.
+
+- Added: four [correction ledger](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled) calls, all
+  optional. `Correction` takes `documentExternalId`, the id the correcting document will have: while the correction has
+  no document, a document of its source under that id is not counted apart from it (one of another relation or other
+  amounts leaves what is left unknown, `review` duty `expected_document_differs`), so a reserve between
+  `DocumentRegistry::record()` and `CorrectionLedger::record()` is no longer refused for room that is free, and
+  `record()` finds the document by it (`CorrectionRecord::$documentExternalId`) and refuses a `documentId` of another
+  document, a late expected id that contradicts the attached document, and an in-place cancellation (`conflict`). A `CANCELS` correction whose
+  `documentId` is the original records the issuer's cancellation of the original itself (external route; `inPlace()`):
+  only once the original is cancelled (`original_not_cancelled`, `original_not_issued`, `in_place_not_reserved`), once,
+  never withdrawn (`cancelled_in_place`); a refund settles it. `CorrectionLedger::reissue()` abandons a reservation and
+  records the issued correction under another key in one transaction (`CorrectionRecord::$reissuedAs`); a key already
+  recorded for another correction is `conflict`. `CorrectionQueries::installed()` tells whether
+  the ledger's tables exist, without throwing.
+  Upgrade: run the migrations (new nullable columns `afina_document_corrections.document_external_id` and
+  `reissued_as_id`). Corrections without the new arguments are stored and counted as before; until the columns exist,
+  only a reserve that names `documentExternalId`, and `reissue()`, fail.
+
 - Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
   records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
   refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's
@@ -143,6 +204,12 @@
   the same amount only, or when two payments of that amount were recorded, it waits as `EXTERNAL_MONEY_RECORDED` with
   the decision *Same as the recorded payment*.
 
+- Fixed: `ExternalReferenceRepository::attach()` inside a caller's MySQL transaction (repeatable read) gave up with
+  "keeps changing" after losing one race, because every re-read showed the transaction's old snapshot. The retry now
+  reads with a lock, and only a row known to exist (the row it lost on, by id, or the live row a unique violation
+  reported: its id alone with a shared lock, then the row by id), so it never takes a gap lock on a binding or remote id
+  that does not exist yet, and two losers updating the metadata never both upgrade a shared lock on one row. Outside a
+  transaction it takes no lock.
 - Fixed: a refund recorded in sCommerce on an aFina payment without aFina ("record external refund") counts against
   what aFina lets refund until the provider reports it, so a manager or a tool cannot refund the same money again.
   Packages report such refunds with `PaymentRefunder::countOutside()`.

@@ -44,11 +44,12 @@ final class SettlementReconciler
     public function statement(DbConnection $db, object $period): SettlementStatement
     {
         [$whole, $lines, $import] = $this->reconcile($db, $period);
-        $last = $db->table(SettlementQueries::IMPORTS)->where('period_id', $period->id)->orderByDesc('id')->first();
+        $last = $this->lastImport($db, $period);
+        $why = $this->why($last);
 
         return new SettlementStatement((string) $period->uuid, SettlementScope::ofRow($period), (string) $period->period_from, (string) $period->period_to, $import !== null,
             $import?->as_of, $last === null || $last->status === 'running' ? SettlementImporter::UNFINISHED : $last->problem,
-            array_map(static fn (array $line) => $line['line'], $lines), self::numbers($whole));
+            array_map(static fn (array $line) => $line['line'], $lines), self::numbers($whole), $why['reason'] ?? null, $why['note'] ?? null);
     }
 
     /**
@@ -78,7 +79,8 @@ final class SettlementReconciler
         }
 
         $whole = match (true) {
-            $import === null => self::finding([], self::PARTIAL, []),
+            // Only a reason the source gave adds numbers, so a review of a source that gives none stays as it was.
+            $import === null => self::finding([], self::PARTIAL, $this->why($this->lastImport($db, $period))),
             $lines === [] => self::finding([], self::BALANCE_UNKNOWN, []),
             default => [],
         };
@@ -249,6 +251,17 @@ final class SettlementReconciler
         }
 
         return self::these($findings, self::TRANSFER_OPEN, $open);
+    }
+
+    private function lastImport(DbConnection $db, object $period): ?object
+    {
+        return $db->table(SettlementQueries::IMPORTS)->where('period_id', $period->id)->orderByDesc('id')->first();
+    }
+
+    /** @return array<string, string|null> the reason a finished partial reading has from its source, and the note to it */
+    private function why(?object $import): array
+    {
+        return $import === null || $import->status !== 'partial' || ($import->reason ?? null) === null ? [] : ['reason' => $import->reason, 'note' => $import->reason_note];
     }
 
     private function completeImport(DbConnection $db, int $periodId): ?object

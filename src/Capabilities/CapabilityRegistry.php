@@ -25,6 +25,12 @@ final class CapabilityRegistry
     /** @var array<string, string> */
     private array $errors = [];
 
+    /** @var array<string, list<CapabilityArea>> packages without a connection, with the areas they answer for the site */
+    private array $packages = [];
+
+    /** @var list<string> the kernel's own declarations, which answer for the site where no package does */
+    private array $kernel = [];
+
     /**
      * Registers a package's declaration. It is built when first read: one that is refused leaves the provider
      * unverified, with the reason in error(), and never breaks the site.
@@ -46,6 +52,34 @@ final class CapabilityRegistry
         $this->registered[$provider] = ['make' => $declaration, 'live' => $live];
     }
 
+    /**
+     * Registers the declaration of a package that has no connection, such as a voucher package, for the areas it
+     * answers on the site: siteOverview() shows its lines there in place of the kernel's. A line of another area
+     * refuses the declaration, so a package never answers for what it did not register.
+     *
+     * @param list<CapabilityArea> $areas at least one
+     * @param \Closure(): CapabilityDeclaration $declaration
+     */
+    public function registerPackage(string $provider, array $areas, \Closure $declaration): void
+    {
+        $this->register($provider, $declaration);
+        $areas = array_values(array_filter($areas, static fn ($a) => $a instanceof CapabilityArea));
+
+        if ($areas === []) {
+            $this->built[$provider] = null;
+            $this->errors[$provider] ??= 'A package without a connection names the areas it declares.';
+        }
+
+        $this->packages[$provider] = array_values(array_unique([...$this->packages[$provider] ?? [], ...$areas], SORT_REGULAR));
+    }
+
+    /** @internal The kernel's and Finance's own declarations, the site's answer where no package registered for an area. */
+    public function registerKernel(string $provider, \Closure $declaration): void
+    {
+        $this->register($provider, $declaration);
+        $this->kernel[] = $provider;
+    }
+
     public function declaration(string $provider): ?CapabilityDeclaration
     {
         if (!isset($this->registered[$provider]) || array_key_exists($provider, $this->built)) {
@@ -57,6 +91,12 @@ final class CapabilityRegistry
 
             if (!$made instanceof CapabilityDeclaration || $made->provider !== $provider) {
                 throw new InvalidCapabilityException('The declaration is of another provider.');
+            }
+
+            foreach (isset($this->packages[$provider]) ? $made->capabilities : [] as $line) {
+                if (!in_array($line->area, $this->packages[$provider], true)) {
+                    throw new InvalidCapabilityException("The declaration names the area {$line->area->value}, which the package did not register.");
+                }
             }
         } catch (\Throwable $e) {
             // Another exception's text may hold anything; only its class is shown.
@@ -123,6 +163,50 @@ final class CapabilityRegistry
         }
 
         return $out;
+    }
+
+    /**
+     * What the site does without asking a connection: for each area the lines of the packages registered for it with
+     * registerPackage(), else the kernel's own. A package whose declaration is refused, or that has no line for the
+     * area, leaves the kernel's line in place (error() says why). Levels are the declared ones, as declared() gives them.
+     *
+     * @return list<CapabilityAnswer>
+     */
+    public function siteOverview(string $jurisdiction = '', ?string $entity = null, ?string $day = null): array
+    {
+        $out = [];
+        $packages = array_map('strval', array_keys($this->packages));
+        sort($packages, SORT_STRING);
+
+        foreach (CapabilityArea::cases() as $area) {
+            $providers = array_values(array_filter($packages, fn (string $p) => in_array($area, $this->packages[$p], true) && $this->types($p, $area) !== []));
+
+            if ($providers === []) {
+                $providers = array_values(array_filter($this->kernel, fn (string $p) => $this->types($p, $area) !== [])) ?: [$this->kernel[0] ?? KernelCapabilities::PROVIDER];
+            }
+
+            foreach ($providers as $provider) {
+                foreach ($this->types($provider, $area) ?: [TransactionType::ANY] as $type) {
+                    $out[] = $this->find($provider, new CapabilityQuery($area, $type, $jurisdiction, $entity, day: $day), $entity ?? '', '');
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return list<TransactionType> the types the provider's valid declaration names for the area, in its order */
+    private function types(string $provider, CapabilityArea $area): array
+    {
+        $types = [];
+
+        foreach ($this->declaration($provider)->capabilities ?? [] as $c) {
+            if ($c->area === $area) {
+                $types[$c->transaction->value] = $c->transaction;
+            }
+        }
+
+        return array_values($types);
     }
 
     /**

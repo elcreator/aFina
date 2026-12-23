@@ -32,7 +32,7 @@ final class PaymentContract
     public const MEMBERS = [
         self::CAPTURED => ['fact_id', 'parent_fact_id', 'payment_id', 'transaction_id', 'provider', 'provider_ref', 'provider_account',
             'amount_minor', 'currency', 'captured_at', 'ledger_kind', 'method_code', 'environment', 'context', 'allocations', 'fees',
-            'backfill', 'extras'],
+            'treatment', 'backfill', 'extras'],
         self::REFUNDED => ['fact_id', 'parent_fact_id', 'payment_id', 'transaction_id', 'refund_id', 'provider', 'provider_ref',
             'parent_provider_ref', 'refund_of', 'provider_account', 'amount_minor', 'currency', 'refunded_at', 'reason', 'ledger_kind',
             'method_code', 'environment', 'context', 'allocations', 'lines', 'invoice_ref', 'fees', 'backfill', 'extras'],
@@ -45,6 +45,11 @@ final class PaymentContract
     public const FEE_DIRECTIONS = [PaymentFee::CHARGED, PaymentFee::RETURNED];
     public const LINE_MEMBERS = ['line_key', 'quantity', 'amount_minor'];
     public const REFERENCE_MEMBERS = ['fact_id', 'provider_ref'];
+    public const TREATMENT_MEMBERS = ['role', 'voucher_treatment', 'movement_ref'];
+
+    /** What a consumer does with the money of a capture that carries a treatment (docs/payment-events.md#treatment). */
+    public const TREATMENT_ROLES = ['payment', 'discount', 'review'];
+    public const VOUCHER_TREATMENTS = ['single_purpose', 'multi_purpose', 'promotional', 'customer_credit', 'unknown'];
 
     public const PROVIDER = '/^[a-z][a-z0-9_.-]{1,63}$/D';
     public const FEE_KIND = '/^[a-z][a-z0-9_]{0,31}$/D';
@@ -168,6 +173,24 @@ final class PaymentContract
         return $errors;
     }
 
+    /** @return array<string, string> */
+    public static function treatmentErrors(mixed $item, string $pointer = ''): array
+    {
+        $errors = self::item($item, $pointer, self::TREATMENT_MEMBERS, self::TREATMENT_MEMBERS, static fn (string $k, mixed $v) => match ($k) {
+            'role' => in_array($v, self::TREATMENT_ROLES, true) ? null : 'must be ' . self::either(self::TREATMENT_ROLES),
+            'voucher_treatment' => in_array($v, self::VOUCHER_TREATMENTS, true) ? null : 'must be ' . self::either(self::VOUCHER_TREATMENTS),
+            'movement_ref' => EventValidator::boundedString($v, 1, 191) ? null : 'must be a string of 1 to 191 characters',
+        });
+        $object = self::object($item);
+
+        // An unknown treatment is never booked by default: it waits for the accountant.
+        if ($errors === [] && ($object['voucher_treatment'] === 'unknown') !== ($object['role'] === 'review')) {
+            $errors[$pointer . '/role'] = 'must be review exactly when voucher_treatment is unknown';
+        }
+
+        return $errors;
+    }
+
     /**
      * @param array<string, mixed> $payload
      * @return array<string, string>
@@ -209,6 +232,7 @@ final class PaymentContract
             'fees' => self::list($v, $pointer, self::feeErrors(...)),
             'lines' => self::list($v, $pointer, self::lineErrors(...)),
             'refund_of' => self::referenceErrors($v, $pointer),
+            'treatment' => self::treatmentErrors($v, $pointer),
             default => [],
         };
     }
