@@ -523,6 +523,8 @@ final class CorrectionQueries
         $ids = array_map(static fn (object $r) => (int) $r->id, $rows);
         $docs = $db->table('afina_documents')->whereIn('id', array_filter([...array_column($rows, 'original_id'), ...array_column($rows, 'document_id')]))
             ->pluck('uuid', 'id')->all();
+        $reissued = $db->table('afina_document_corrections')->whereIn('id', array_filter(array_map(static fn (object $r) => $r->reissued_as_id ?? null, $rows)))
+            ->pluck('uuid', 'id')->all();
         $lines = [];
 
         foreach ($db->table('afina_document_correction_lines')->whereIn('correction_id', $ids)->orderBy('id')->get() as $l) {
@@ -571,6 +573,7 @@ final class CorrectionQueries
             $r->withdrawn_reason ?? null,
             $r->withdrawn_by ?? null,
             $r->document_external_id ?? null,
+            ($r->reissued_as_id ?? null) === null ? null : (string) $reissued[$r->reissued_as_id],
         ), $rows);
     }
 

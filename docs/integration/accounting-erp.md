@@ -735,8 +735,9 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   so name the lines (`lines_required`).
 - **Issued at another amount.** `reissue($pendingId, $reasonCode, $correction)` abandons the reservation with that reason
   and records the issued correction under its own key, under one lock of the original: both or neither, so a failure
-  leaves the reservation pending. The same call again returns both as stored; a reservation no longer pending is
-  `not_pending`, and the same key is refused (`InvalidArgumentException`).
+  leaves the reservation pending. The abandoned reservation names the correction it was reissued as (`reissuedAs`), and
+  the same call again returns both as stored. A reservation no longer pending is `not_pending`, a key already recorded
+  for another correction is `conflict`, and the reservation's own key is refused (`InvalidArgumentException`).
 - **A cancellation in place.** When the issuer cancelled the invoice itself, without a correcting document, record the
   cancellation in aFina's documents (`DocumentRegistry::transition()`), then
   `record(new Correction($invoiceId, 'example', $key, 'EUR', relation: Correction::CANCELS, documentId: $invoiceId, route: Correction::EXTERNAL, evidence: $number, actor: 'example'))`.

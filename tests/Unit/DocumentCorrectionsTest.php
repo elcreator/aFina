@@ -1169,6 +1169,29 @@ it('leaves the reservation pending when the reissued correction is refused or ca
         ->and(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]]);
 });
 
+it('never takes an unrelated correction under the key as the reservation reissued', function () {
+    $pending = $this->ledger->reserve(($this->credit)('fk-cn-1', 2000, 460));
+    $unrelated = ($this->credit)('fk-cn-2', 1500, 345);
+    $recorded = $this->ledger->record($unrelated);
+    $remaining = ($this->position)()->remainingMinor;
+
+    // A pending reservation is not abandoned for a correction recorded on its own.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->reissue($pending->id, 'issuer_amount', $unrelated)))->toBe('conflict')
+        ->and((new CorrectionQueries())->find($pending->id)->status)->toBe(CorrectionRecord::PENDING)
+        ->and(($this->position)()->remainingMinor)->toBe($remaining);
+
+    // Nor does an abandoned one with the same reason count as reissued by it.
+    $this->ledger->abandon($pending->id, 'issuer_amount');
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->reissue($pending->id, 'issuer_amount', $unrelated)))->toBe('not_pending')
+        ->and((new CorrectionQueries())->find($pending->id)->reissuedAs)->toBeNull();
+
+    $next = $this->ledger->reserve(($this->credit)('fk-cn-3', 2000, 460));
+    [$abandoned, $issued] = $this->ledger->reissue($next->id, 'issuer_amount', ($this->credit)('fk-cn-4', 1000, 230));
+
+    expect([$abandoned->reissuedAs, $recorded->reissuedAs])->toBe([$issued->id, null]);
+});
+
 it('tells whether the ledger is installed, and never throws', function () {
     $queries = new CorrectionQueries();
 

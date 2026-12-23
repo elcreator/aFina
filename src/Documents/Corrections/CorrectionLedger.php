@@ -65,10 +65,11 @@ final class CorrectionLedger
     /**
      * abandon() of a reservation and record() of the correcting document under another key, in one transaction under
      * the original's lock: such as when the issuer issued another amount than was reserved. When the record is refused,
-     * nothing is stored and the reservation stays pending. Repeated after it succeeded, it returns both as stored.
+     * nothing is stored and the reservation stays pending. Repeated after it succeeded, it returns both as stored; the
+     * abandoned reservation names the correction it was reissued as (CorrectionRecord::$reissuedAs).
      *
      * @return array{0: CorrectionRecord, 1: CorrectionRecord} the abandoned reservation and the issued correction
-     * @throws CorrectionException not_pending, and what record() refuses
+     * @throws CorrectionException not_pending, conflict when a correction under that key is recorded already, and what record() refuses
      */
     public function reissue(string $pendingId, string $reasonCode, Correction $correction): array
     {
@@ -86,13 +87,19 @@ final class CorrectionLedger
                 throw new \InvalidArgumentException('A reservation is reissued under another key.');
             }
 
-            $done = $row->status === CorrectionRecord::ABANDONED && $row->reason_code === $reasonCode
-                && $db->table('afina_document_corrections')->where('original_id', $original->id)->where('source', $correction->source)
-                    ->where('correction_key', $correction->key)->where('status', CorrectionRecord::ISSUED)->exists();
+            $target = $db->table('afina_document_corrections')->where('original_id', $original->id)->where('source', $correction->source)
+                ->where('correction_key', $correction->key)->first();
+            // A retry only when this reservation was reissued as that very correction: another one under the key is unrelated.
+            $done = $row->status === CorrectionRecord::ABANDONED && $row->reason_code === $reasonCode && $target !== null
+                && ($row->reissued_as_id ?? null) !== null && (int) $row->reissued_as_id === (int) $target->id;
 
             if (!$done) {
                 if ($row->status !== CorrectionRecord::PENDING) {
                     throw new CorrectionException('not_pending', "Correction {$pendingId} is {$row->status}.");
+                }
+
+                if ($target !== null) {
+                    throw new CorrectionException('conflict', "Correction {$correction->source}:{$correction->key} is recorded already; a reservation is reissued under a new key.");
                 }
 
                 $db->table('afina_document_corrections')->where('id', $row->id)->update(['status' => CorrectionRecord::ABANDONED, 'reason_code' => $reasonCode,
@@ -100,6 +107,11 @@ final class CorrectionLedger
             }
 
             $issued = $this->writeLocked($db, $original, $correction, CorrectionRecord::ISSUED);
+
+            if (!$done) {
+                $db->table('afina_document_corrections')->where('id', $row->id)
+                    ->update(['reissued_as_id' => $db->table('afina_document_corrections')->where('uuid', $issued->id)->value('id')]);
+            }
 
             return [$this->queries->records($db, [$db->table('afina_document_corrections')->where('id', $row->id)->first()])[0], $issued];
         });
