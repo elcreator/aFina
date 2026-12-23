@@ -460,9 +460,10 @@ it('covers every local id member of the event and document contracts', function 
             }
         });
     }
-    // Contract ids that name no local identity: provider and aFina ids, plus the untyped `local_ref` (see CHANGELOG).
+    // Contract ids that name no local identity: provider and aFina ids, the untyped `local_ref` (see CHANGELOG), and a
+    // capture treatment's `movement_ref`, the internal source's id of a money movement like `provider_ref`.
     $notLocal = ['fact_id', 'parent_fact_id', 'payment_id', 'transaction_id', 'refund_id', 'provider_ref', 'parent_provider_ref', 'allocation_id',
-        'subscription_id', 'invoice_id', 'invoice_ref', 'plan_ref', 'price_ref', 'document_id', 'local_ref', 'order_local_type'];
+        'subscription_id', 'invoice_id', 'invoice_ref', 'plan_ref', 'price_ref', 'document_id', 'local_ref', 'order_local_type', 'movement_ref'];
     $members = array_values(array_diff(array_unique($ids ?? []), $notLocal));
 
     expect($contracts)->not->toBe([])->and(array_diff($contracts, SubjectData::CONTRACTS))->toBe([])->and($members)->toContain('order_local_id');

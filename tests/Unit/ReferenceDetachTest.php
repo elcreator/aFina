@@ -36,6 +36,40 @@ function afinaReadsDetachKey(string $sql, string $operator): bool
     return str_contains($sql, 'select') && str_contains($sql, DB::getQueryGrammar()->wrap('detached_key') . " {$operator} ?");
 }
 
+/** Whether $sql reads a reference row by its id. */
+function afinaReadsById(string $sql): bool
+{
+    return str_starts_with($sql, 'select') && str_contains($sql, DB::getQueryGrammar()->wrap('id') . ' = ?');
+}
+
+/** A row of afinaDetachRef() for another worker to write directly; live when $detachedKey is ''. */
+function afinaDetachRow(string $id, string $externalId, string $detachedKey = '', int $revision = 1): array
+{
+    $q = afinaDetachRef();
+
+    return [
+        'id' => $id, 'provider' => $q->provider, 'connection_id' => $q->connectionId, 'environment' => $q->environment,
+        'source' => $q->source, 'entity_type' => $q->entityType, 'local_type' => $q->localType, 'local_id' => $q->localId,
+        'external_id' => $externalId, 'role' => $q->role, 'detached_key' => $detachedKey,
+        'detached_at' => $detachedKey === '' ? null : '2026-01-01 00:00:00.000', 'detach_reason' => $detachedKey === '' ? null : 'unlinked',
+        'revision' => $revision, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-01 00:00:00',
+    ];
+}
+
+/** Whether $sql is an exclusive locking read. */
+function afinaLocksForUpdate(string $sql): bool
+{
+    return str_contains(strtolower($sql), ' for update');
+}
+
+/** Whether $sql is a locking read (SQLite's grammar leaves the lock clause out). */
+function afinaLocks(string $sql): bool
+{
+    $sql = strtolower($sql);
+
+    return str_contains($sql, ' for update') || str_contains($sql, ' for share') || str_contains($sql, ' lock in share mode');
+}
+
 it('keeps a detached binding with its time and reason, and no lookup returns it any more', function () {
     $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['via' => 'export']));
     Carbon::setTestNow('2026-12-07 08:30:00.125');
@@ -308,8 +342,9 @@ it('survives a detach between the live read and the metadata update of an attach
 it('gives up with a reference error when other workers keep changing the binding', function () {
     $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 1]));
 
+    // Every read of the row, by binding or by id (the retry's current read), is followed by a change from another worker.
     DB::listen(function ($query) use ($live) {
-        if (afinaReadsDetachKey($query->sql, '=')) {
+        if (afinaReadsDetachKey($query->sql, '=') || afinaReadsById($query->sql)) {
             DB::table('afina_external_refs')->where('id', $live->id)->increment('revision');
         }
     });
@@ -345,3 +380,227 @@ it('revives a row that another worker attached and detached after the revival lo
         ->and($attached->isLive())->toBeTrue()
         ->and(DB::table('afina_external_refs')->count())->toBe(1);
 });
+
+it('retries a lost metadata update inside a caller transaction by reading the row it lost on, with a lock', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 1]));
+    $raced = false;
+    $sql = [];
+
+    DB::listen(function ($query) use (&$raced, &$sql, $live) {
+        $sql[] = $query->sql;
+
+        if ($raced || !afinaReadsDetachKey($query->sql, '=')) {
+            return;
+        }
+
+        $raced = true;
+        DB::table('afina_external_refs')->where('id', $live->id)->increment('revision');
+    });
+
+    $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2])));
+    $lost = array_search(true, array_map(fn ($q) => str_starts_with($q, 'update') && str_contains($q, 'metadata'), $sql), true);
+    $retryRead = $sql[$lost + 1] ?? '';
+
+    expect($raced)->toBeTrue()
+        ->and($attached->metadata)->toBe(['a' => 2])
+        ->and($attached->revision)->toBe($live->revision + 2)
+        ->and(afinaReadsById($retryRead))->toBeTrue()
+        ->and(afinaOnServer() ? afinaLocks($retryRead) : true)->toBeTrue();
+});
+
+it('answers the row of an attach that won the binding inside a caller transaction', function () {
+    $raced = false;
+    $other = (string) Str::uuid();
+
+    // The binding reads as empty; then another worker attaches the same remote id first.
+    DB::listen(function ($query) use (&$raced, $other) {
+        if ($raced || !afinaReadsDetachKey($query->sql, '=')) {
+            return;
+        }
+
+        $raced = true;
+        DB::table('afina_external_refs')->insert(afinaDetachRow($other, '7'));
+    });
+
+    $sql = [];
+    DB::listen(function ($query) use (&$sql) {
+        $sql[] = $query->sql;
+    });
+
+    $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
+    $locking = array_values(array_filter($sql, 'afinaLocks'));
+
+    // The binding is read for the winner's id alone (with a shared lock on MySQL, which keeps to the unique index), then
+    // the row by id with an exclusive lock.
+    $mysql = in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
+    $last = end($locking) ?: '';
+
+    expect($raced)->toBeTrue()
+        ->and($attached->id)->toBe($other)
+        ->and(DB::table('afina_external_refs')->count())->toBe(1)
+        ->and(count($locking))->toBe(afinaOnServer() ? ($mysql ? 2 : 1) : 0)
+        ->and(afinaOnServer() ? afinaReadsById($last) && afinaLocksForUpdate($last) : true)->toBeTrue()
+        ->and($mysql ? afinaLocksForUpdate($locking[0]) : false)->toBeFalse();
+});
+
+it('updates the metadata of an attach that won the binding inside a caller transaction, reading only its id from the binding', function () {
+    $raced = false;
+    $other = (string) Str::uuid();
+
+    DB::listen(function ($query) use (&$raced, $other) {
+        if ($raced || !afinaReadsDetachKey($query->sql, '=')) {
+            return;
+        }
+
+        $raced = true;
+        DB::table('afina_external_refs')->insert(['metadata' => json_encode(['a' => 1])] + afinaDetachRow($other, '7'));
+    });
+
+    $sql = [];
+    DB::listen(function ($query) use (&$sql) {
+        $sql[] = $query->sql;
+    });
+
+    $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2])));
+    // Reads of the live binding: the first plain one, then the retry's after the lost insert (a failed query is not logged).
+    $scope = array_keys(array_filter($sql, fn ($q) => afinaReadsDetachKey($q, '=')));
+    $scopeRead = $sql[$scope[1]];
+    $rowRead = $sql[$scope[1] + 1] ?? '';
+
+    // Two losers holding a shared lock on the winner's row would deadlock on the update: the binding read selects the id
+    // alone, which InnoDB serves from the unique index, and the row is locked for the update by id.
+    expect($raced)->toBeTrue()
+        ->and($attached->id)->toBe($other)
+        ->and($attached->metadata)->toBe(['a' => 2])
+        ->and($scopeRead)->toStartWith('select ' . DB::getQueryGrammar()->wrap('id') . ' from')
+        ->and(afinaReadsById($rowRead))->toBeTrue()
+        ->and(afinaOnServer() ? !afinaLocksForUpdate($scopeRead) && afinaLocksForUpdate($rowRead) : true)->toBeTrue();
+});
+
+it('revives the current version of a row detached during the metadata update, without locking the binding range', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 1]));
+    $raced = false;
+    $locking = [];
+
+    DB::listen(function ($query) use (&$raced, &$locking, $live) {
+        afinaLocks($query->sql) && $locking[] = $query->sql;
+
+        if ($raced || !afinaReadsDetachKey($query->sql, '=')) {
+            return;
+        }
+
+        $raced = true;
+        DB::table('afina_external_refs')->where('id', $live->id)
+            ->update(['detached_key' => $live->id, 'detached_at' => '2026-01-01 00:00:00.000', 'detach_reason' => 'unlinked', 'revision' => $live->revision + 1]);
+    });
+
+    $attached = DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2])));
+
+    // Only the known row is locked, by id: never the binding's live range, which is empty here, nor a remote id.
+    expect($raced)->toBeTrue()
+        ->and($attached->id)->toBe($live->id)
+        ->and($attached->isLive())->toBeTrue()
+        ->and($attached->metadata)->toBe(['a' => 2])
+        ->and(array_filter($locking, fn ($q) => !afinaReadsById($q)))->toBe([])
+        ->and(count($locking))->toBe(afinaOnServer() ? 1 : 0)
+        ->and(DB::table('afina_external_refs')->count())->toBe(1);
+});
+
+it('takes no lock when an attach of a new binding wins at once inside a caller transaction', function () {
+    $locking = [];
+    DB::listen(function ($query) use (&$locking) {
+        afinaLocks($query->sql) && $locking[] = $query->sql;
+    });
+
+    DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
+
+    expect($locking)->toBe([]);
+});
+
+/**
+ * Runs $test with a second session `peer` standing for another worker. Server databases only: on SQLite the peer
+ * cannot commit while the caller's transaction reads.
+ */
+function afinaDetachRace(object $case, callable $test): void
+{
+    $file = tempnam(sys_get_temp_dir(), 'afina-refs');
+    $case->app = afinaBoot($file);
+    $peer = DB::connection('peer');
+
+    try {
+        $test($peer);
+    } finally {
+        while (DB::transactionLevel() > 0) {
+            DB::rollBack();
+        }
+        while ($peer->transactionLevel() > 0) {
+            $peer->rollBack();
+        }
+        DB::disconnect('peer');
+        DB::disconnect();
+        @unlink($file);
+    }
+}
+
+/** Calls $race once, right after the first read of the live binding on the caller's session. */
+function afinaDetachOnFirstRead(callable $race): void
+{
+    $raced = false;
+    DB::listen(function ($query) use (&$raced, $race) {
+        if ($raced || $query->connectionName === 'peer' || !afinaReadsDetachKey($query->sql, '=')) {
+            return;
+        }
+
+        $raced = true;
+        $race();
+    });
+}
+
+it('succeeds on its retry when another session changes the binding once under the caller snapshot', function () {
+    afinaDetachRace($this, function ($peer) {
+        $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 1]));
+        // The caller's transaction has read the table: on MySQL its repeatable-read snapshot starts here.
+        DB::beginTransaction();
+        DB::table('afina_external_refs')->count();
+        afinaDetachOnFirstRead(fn () => $peer->table('afina_external_refs')->where('id', $live->id)
+            ->update(['metadata' => json_encode(['a' => 3]), 'revision' => $live->revision + 1]));
+
+        $attached = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2]));
+        // The retry locked only its row: a neighbouring new binding goes in at once (short lock wait).
+        $peer->table('afina_external_refs')->insert(['local_id' => 'B', 'external_id' => '8'] + afinaDetachRow((string) Str::uuid(), ''));
+        DB::commit();
+
+        expect($attached->metadata)->toBe(['a' => 2])
+            ->and($attached->revision)->toBe($live->revision + 2)
+            ->and($this->refs->find(afinaDetachRef())?->metadata)->toBe(['a' => 2]);
+    });
+})->skip(!afinaOnServer(), 'needs a second session that commits while the caller holds its snapshot');
+
+it('answers the row another session attached first under the caller snapshot', function () {
+    afinaDetachRace($this, function ($peer) {
+        $other = (string) Str::uuid();
+        DB::beginTransaction();
+        DB::table('afina_external_refs')->count();
+        afinaDetachOnFirstRead(fn () => $peer->table('afina_external_refs')->insert(afinaDetachRow($other, '7')));
+
+        $attached = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+        DB::commit();
+
+        expect($attached->id)->toBe($other)
+            ->and($attached->isLive())->toBeTrue()
+            ->and(DB::table('afina_external_refs')->count())->toBe(1);
+    });
+})->skip(!afinaOnServer(), 'needs a second session that commits while the caller holds its snapshot');
+
+it('lets another session attach a neighbouring new binding while the caller transaction is open', function () {
+    afinaDetachRace($this, function ($peer) {
+        DB::beginTransaction();
+        $this->refs->attach(new ReferenceBinding(afinaDetachRef('A'), '7'));
+
+        // A gap lock of the caller would make this insert wait and fail at once (short lock wait).
+        $peer->table('afina_external_refs')->insert(['local_id' => 'B', 'external_id' => '8'] + afinaDetachRow((string) Str::uuid(), ''));
+        DB::commit();
+
+        expect(DB::table('afina_external_refs')->count())->toBe(2);
+    });
+})->skip(!afinaOnServer(), 'needs a second session while the caller transaction is open');

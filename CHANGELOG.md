@@ -17,6 +17,19 @@
 - Added: `SettlementEntry` takes a `rate` without `original` when one side of its pair is the balance's currency, and the
   kind `charge_failure` (negative) for a charge that failed after it was booked. Content hashes of entries that use
   neither stay the same.
+- Added: [capabilities of a package without a connection](docs/accounting-capabilities.md#a-package-without-a-connection).
+  `CapabilityRegistry::registerPackage($provider, $areas, $declaration)` registers a declaration for the areas a package
+  answers on the site; a line of another area refuses it. `CapabilityRegistry::siteOverview()` shows, area by area, the
+  lines of such packages in place of the kernel's and Finance's, which stay where a package's declaration is refused or
+  has no line for the area. The kernel and Finance register theirs with `registerKernel()` (internal).
+- Added: an optional [treatment of internal captures](docs/payment-events.md#treatment). `InternalCapture` takes a
+  `CaptureTreatment` (role `payment`, `discount` or `review`; voucher treatment `single_purpose`, `multi_purpose`,
+  `promotional`, `customer_credit` or `unknown`; the source's movement reference), checked against fixed lists, with
+  `review` exactly for `unknown`. It is kept in the journal row's metadata and published as the new optional
+  `PaymentCaptured` member `treatment` (contract v1, JSON Schema updated). A capture without one publishes the same
+  payload and hash as before. A repeat capture with another treatment throws. The sCommerce ledger consumer copies it
+  into the row's metadata (`treatment_role`, `voucher_treatment`, `treatment_movement`) and its default minimisation
+  policy allows `/treatment`'s members. Legal basis: LB-VOUCHER-SPV and LB-VOUCHER-MPV (`unverified` for aFina).
 - Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
   records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
   refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's
@@ -147,6 +160,12 @@
   the same amount only, or when two payments of that amount were recorded, it waits as `EXTERNAL_MONEY_RECORDED` with
   the decision *Same as the recorded payment*.
 
+- Fixed: `ExternalReferenceRepository::attach()` inside a caller's MySQL transaction (repeatable read) gave up with
+  "keeps changing" after losing one race, because every re-read showed the transaction's old snapshot. The retry now
+  reads with a lock, and only a row known to exist (the row it lost on, by id, or the live row a unique violation
+  reported: its id alone with a shared lock, then the row by id), so it never takes a gap lock on a binding or remote id
+  that does not exist yet, and two losers updating the metadata never both upgrade a shared lock on one row. Outside a
+  transaction it takes no lock.
 - Fixed: a refund recorded in sCommerce on an aFina payment without aFina ("record external refund") counts against
   what aFina lets refund until the provider reports it, so a manager or a tool cannot refund the same money again.
   Packages report such refunds with `PaymentRefunder::countOutside()`.
