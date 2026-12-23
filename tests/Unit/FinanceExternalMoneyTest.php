@@ -1619,3 +1619,20 @@ it('numbers events from the events before the counter migration, and from the co
         ->and($filled)->toBe([2, (int) $events[1]->id])
         ->and(afinaExtCounter($adopted->movementId))->toBe([3, (int) $events[2]->id]);
 });
+
+function afinaExtCounterMigration(): object
+{
+    return require dirname(__DIR__, 2) . '/database/migrations/2027_01_11_000001_add_afina_finance_external_money_event_counter.php';
+}
+
+it('numbers events from the last event while the counter migration has added only its first column', function () {
+    $migration = afinaExtCounterMigration();
+    $migration->down();
+    afinaExtLedger()->observe(afinaExtMovement());
+    DB::connection()->getSchemaBuilder()->table(ExternalMoneyLedger::TABLE, static fn (Illuminate\Database\Schema\Blueprint $t) => $t->unsignedInteger('last_event_seq')->default(0));
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq', 'follows_id'])->all();
+
+    expect(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2])
+        ->and((int) $events[1]->follows_id)->toBe((int) $events[0]->id);
+});

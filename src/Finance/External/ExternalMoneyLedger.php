@@ -99,7 +99,7 @@ final class ExternalMoneyLedger
     /** @var list<\Closure(string): ?string> */
     private array $recognisers = [];
 
-    /** Whether the movement rows keep their last event (migration 2027_01_11_000001); only a yes is remembered. */
+    /** Whether the movement rows have both counter columns (migration 2027_01_11_000001); only a yes is remembered. */
     private bool $counted = false;
 
     /**
@@ -1025,8 +1025,8 @@ final class ExternalMoneyLedger
         // The counter on the movement's row, which every caller holds locked, numbers the events: a read of the events
         // themselves would take a gap lock on an empty range that deadlocks two first events on InnoDB. Read again with
         // the lock, as $row may come from a snapshot taken before this call waited for it (MySQL repeatable read).
-        $this->counted = $this->counted || DB::getSchemaBuilder()->hasColumn(self::TABLE, 'last_event_seq');
-        $last = $this->counted
+        $counted = $this->counted();
+        $last = $counted
             ? DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['last_event_seq as seq', 'last_event_id as id'])
             // Before the migration: the last event itself, with a current read.
             : DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->lockForUpdate()->first(['seq', 'id']);
@@ -1044,11 +1044,17 @@ final class ExternalMoneyLedger
             'created_at' => Carbon::now(),
         ]);
 
-        if ($this->counted) {
+        if ($counted) {
             DB::table(self::TABLE)->where('id', $row->id)->update(['last_event_seq' => $seq, 'last_event_id' => $id]);
             $row->last_event_seq = $seq;
             $row->last_event_id = $id;
         }
+    }
+
+    /** Both columns, as a migration stopped halfway may have added only the first. */
+    private function counted(): bool
+    {
+        return $this->counted = $this->counted || DB::getSchemaBuilder()->hasColumns(self::TABLE, ['last_event_seq', 'last_event_id']);
     }
 
     private function result(string $status, object $row, ?string $code = null): AdoptionResult
