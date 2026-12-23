@@ -1,0 +1,406 @@
+<?php
+
+use Carbon\Carbon;
+use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\ConsumerPauses;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Delivery\DeliveryRecord;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\EventSubscriberInterface;
+use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\RowLocks;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Outbox\OutboxPublisher;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+/** A subscriber driven by a closure that gets the event and the 1-based call number. */
+final class AfinaHoldSubscriber implements EventSubscriberInterface
+{
+    public int $calls = 0;
+
+    public function __construct(private Closure $handler)
+    {
+    }
+
+    public function id(): string
+    {
+        return 'erp';
+    }
+
+    public function eventTypes(): array
+    {
+        return [SubscriptionRegistry::ALL];
+    }
+
+    public function handle(IntegrationEvent $event): DeliveryOutcome
+    {
+        return ($this->handler)($event, ++$this->calls);
+    }
+}
+
+const AFINA_HOLD_REVIEW = ['source' => 'package', 'entity_type' => 'review', 'entity_id' => 'rv-1'];
+
+function afinaHoldRow(string $eventId): object
+{
+    return DB::table('afina_deliveries')->where('consumer_id', 'erp')->where('event_id', $eventId)->first();
+}
+
+/** Parks on the review for ten minutes from the fixed start of each test. */
+function afinaHoldPark(): DeliveryOutcome
+{
+    return DeliveryOutcome::park('AWAITING_REVIEW', 'A person has to decide.', AFINA_HOLD_REVIEW, Carbon::parse('2026-12-06 10:10:00'));
+}
+
+function afinaHoldEvent(string $entityId, string $entityType = 'refund', string $source = 'shop'): IntegrationEvent
+{
+    return IntegrationEvent::fromArray([
+        'event_id' => IntegrationEvent::newId(),
+        'event_type' => 'RefundCreated',
+        'schema_version' => 1,
+        'source' => $source,
+        'source_entity_type' => $entityType,
+        'source_entity_id' => $entityId,
+        'occurred_at' => '2026-12-06T09:00:00.000Z',
+        'recorded_at' => '2026-12-06T09:00:00.000Z',
+        'correlation_id' => IntegrationEvent::newId(),
+        'payload' => ['id' => $entityId],
+    ]);
+}
+
+beforeEach(function () {
+    $this->setup = function (?string $path = null): void {
+        $path === null ? afinaBoot() : afinaBoot($path);
+        Carbon::setTestNow('2026-12-06 10:00:00');
+        $this->subscriptions = new SubscriptionRegistry();
+        $this->publisher = new OutboxPublisher($this->subscriptions, 'eu');
+        $this->pauses = new ConsumerPauses(2, 300, 300);
+        $this->parking = new Parking();
+        $this->worker = new DeliveryWorker($this->subscriptions, new EventStore(), new Backoff(3, 30, 3600), new Heartbeat(), 60, 10,
+            pauses: $this->pauses, parking: $this->parking);
+    };
+    ($this->setup)();
+    $this->subscribe = function (Closure $handler): AfinaHoldSubscriber {
+        $this->subscriptions->register($subscriber = new AfinaHoldSubscriber($handler));
+
+        return $subscriber;
+    };
+    $this->publish = fn (string $entityId = 'r-1') => $this->publisher->publish(afinaHoldEvent($entityId))->record->event->event_id;
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('refuses to hold or wake a held delivery outside a transaction', function () {
+    ($this->subscribe)(fn () => afinaHoldPark());
+    $eventId = ($this->publish)();
+    $record = (new DeliveryQueries())->find('erp', $eventId);
+
+    expect(fn () => $this->parking->hold('erp', $eventId))->toThrow(LogicException::class, 'transaction')
+        ->and(fn () => $this->parking->wakeHeld($record))->toThrow(LogicException::class, 'transaction');
+});
+
+it('returns null for a delivery the consumer does not have', function () {
+    ($this->subscribe)(fn () => afinaHoldPark());
+    $eventId = ($this->publish)();
+
+    expect(DB::transaction(fn () => $this->parking->hold('erp', IntegrationEvent::newId())))->toBeNull()
+        ->and(DB::transaction(fn () => $this->parking->hold('other', $eventId)))->toBeNull();
+});
+
+it('holds a parked delivery with its current state, and runs it once after the holder woke it', function () {
+    $decided = false;
+    $subscriber = ($this->subscribe)(function () use (&$decided) {
+        return $decided ? DeliveryOutcome::succeeded() : afinaHoldPark();
+    });
+    $eventId = ($this->publish)();
+    $this->worker->run();
+    $before = afinaHoldRow($eventId);
+
+    $held = DB::transaction(function () use ($eventId, &$decided) {
+        $held = $this->parking->hold('erp', $eventId);
+        $decided = true;
+        expect($this->parking->wakeHeld($held))->toBeTrue();
+
+        return $held;
+    });
+
+    expect($held)->toBeInstanceOf(DeliveryRecord::class)
+        ->and([$held->id, $held->status, $held->eventType, $held->entityId, $held->park?->code])->toBe([$before->id, DeliveryStatus::PARKED, 'RefundCreated', 'r-1', 'AWAITING_REVIEW'])
+        ->and(Carbon::parse($before->next_at)->greaterThan(Carbon::now()))->toBeTrue()
+        ->and(Carbon::parse(afinaHoldRow($eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue()
+        // Nothing but the held row: no wake signal, so no lock another waker could hold.
+        ->and(DB::table('afina_wake_signals')->count())->toBe(0);
+
+    $this->worker->run();
+
+    expect(afinaHoldRow($eventId)->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and($subscriber->calls)->toBe(2)
+        ->and(DB::transaction(fn () => $this->parking->wakeHeld($this->parking->hold('erp', $eventId))))->toBeFalse();
+});
+
+it('returns the same record from hold() as from find()', function () {
+    ($this->subscribe)(fn () => afinaHoldPark());
+    $eventId = ($this->publish)();
+    $this->worker->run();
+
+    expect(DB::transaction(fn () => $this->parking->hold('erp', $eventId)))->toEqual((new DeliveryQueries())->find('erp', $eventId));
+});
+
+it('runs a parked delivery woken before its deadline also after it, once', function (string $how) {
+    $subscriber = ($this->subscribe)(fn () => afinaHoldPark());
+    $eventId = ($this->publish)();
+    $this->worker->run();
+    Carbon::setTestNow('2026-12-06 10:00:30');
+    $how === 'holder'
+        ? DB::transaction(fn () => $this->parking->wakeHeld($this->parking->hold('erp', $eventId)))
+        : $this->parking->wake(AFINA_HOLD_REVIEW);
+    Carbon::setTestNow('2026-12-06 12:00:00');
+
+    $this->worker->run();
+    $this->worker->run();
+
+    expect($subscriber->calls)->toBe(2)
+        ->and(afinaHoldRow($eventId))->toMatchObject(['status' => DeliveryStatus::DEAD, 'error_code' => 'PARKED_EXPIRED']);
+})->with(['holder', 'wake']);
+
+it('runs once more when a run that began before the deadline was woken and parks after it', function (string $how) {
+    $subscriber = ($this->subscribe)(fn () => afinaHoldPark());
+    $eventId = ($this->publish)();
+
+    // The signal and the event reach a first park, which has no wake row yet; the others a delivery that was parked before.
+    if (!in_array($how, ['signal', 'event'], true)) {
+        $this->worker->run();
+        Carbon::setTestNow('2026-12-06 10:09:00');
+    }
+
+    $lease = $this->worker->claimNext();
+    match ($how) {
+        'holder' => DB::transaction(fn () => $this->parking->wakeHeld($this->parking->hold('erp', $eventId))),
+        'mark', 'signal' => $this->parking->wake(AFINA_HOLD_REVIEW),
+        'event' => $this->publisher->publish(afinaHoldEvent('rv-1', 'review', 'package')),
+        'none' => null,
+    };
+    // Only the first delivery is under test, not the one of the event.
+    DB::table('afina_deliveries')->where('event_id', '!=', $eventId)->update(['status' => DeliveryStatus::SUCCEEDED]);
+    Carbon::setTestNow('2026-12-06 10:11:00');
+    $status = $this->worker->complete($lease, afinaHoldPark());
+
+    if ($how === 'none') {
+        expect($status)->toBe(DeliveryStatus::DEAD);
+
+        return;
+    }
+
+    $row = afinaHoldRow($eventId);
+    $calls = $subscriber->calls;
+    expect($status)->toBe(DeliveryStatus::PARKED)
+        ->and($row)->toMatchObject(['status' => DeliveryStatus::PARKED, 'error_code' => 'AWAITING_REVIEW', 'completed_at' => null, 'wake_pending_at' => null, 'wake_held_at' => null])
+        ->and(Carbon::parse($row->next_at)->lessThanOrEqualTo(Carbon::now()))->toBeTrue()
+        ->and(Carbon::parse($row->parked_until)->equalTo('2026-12-06 10:10:00'))->toBeTrue();
+
+    $this->worker->run();
+    $this->worker->run();
+
+    expect($subscriber->calls)->toBe($calls + 1)
+        ->and(afinaHoldRow($eventId))->toMatchObject(['status' => DeliveryStatus::DEAD, 'error_code' => 'PARKED_EXPIRED']);
+})->with(['holder', 'mark', 'signal', 'event', 'none']);
+
+it('runs once more when its holder wakes it during the last check, which any other wake does not earn', function (bool $holder) {
+    $subscriber = ($this->subscribe)(fn () => afinaHoldPark());
+    $eventId = ($this->publish)();
+    $this->worker->run();
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    $lease = $this->worker->claimNext();
+    $holder
+        ? DB::transaction(fn () => $this->parking->wakeHeld($this->parking->hold('erp', $eventId)))
+        : $this->parking->wake(AFINA_HOLD_REVIEW);
+
+    expect($this->worker->complete($lease, afinaHoldPark()))->toBe($holder ? DeliveryStatus::PARKED : DeliveryStatus::DEAD);
+
+    $this->worker->run();
+    $this->worker->run();
+
+    expect($subscriber->calls)->toBe($holder ? 2 : 1)
+        ->and(afinaHoldRow($eventId))->toMatchObject(['status' => DeliveryStatus::DEAD, 'error_code' => 'PARKED_EXPIRED']);
+})->with(['the holder' => [true], 'another wake' => [false]]);
+
+it('does not run for ever when each run holds and wakes its own delivery', function () {
+    $subscriber = ($this->subscribe)(function (IntegrationEvent $event) {
+        DB::transaction(fn () => $this->parking->wakeHeld($this->parking->hold('erp', $event->event_id)));
+
+        return afinaHoldPark();
+    });
+    $eventId = ($this->publish)();
+    $this->worker->run();
+    expect(Carbon::parse(afinaHoldRow($eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    $this->worker->run();
+    $this->worker->run();
+
+    expect($subscriber->calls)->toBe(2)
+        ->and(afinaHoldRow($eventId)->status)->toBe(DeliveryStatus::DEAD);
+});
+
+it('keeps the worker from claiming or expiring a held delivery', function () {
+    $path = AFINA_TEST_ROOT . '/hold-peer.sqlite';
+    file_put_contents($path, '');
+    ($this->setup)($path);
+    $subscriber = ($this->subscribe)(fn () => afinaHoldPark());
+    $eventId = ($this->publish)();
+    $this->worker->run();
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    $peer = DB::connection('peer');
+    $peerParking = new Parking(connection: 'peer');
+
+    // Due at its deadline, and held: not claimed.
+    $peer->beginTransaction();
+    try {
+        expect($peerParking->hold('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)
+            ->and($this->worker->claimNext())->toBeNull();
+    } finally {
+        $peer->rollBack();
+    }
+
+    // In its last check, and held: the outcome that would expire it waits for the holder.
+    $lease = $this->worker->claimNext();
+    $waited = false;
+    $peer->beginTransaction();
+    try {
+        $held = $peerParking->hold('erp', $eventId);
+
+        try {
+            $this->worker->complete($lease, afinaHoldPark());
+        } catch (Throwable $e) {
+            $waited = afinaIsLockTimeout($e);
+        }
+
+        $peerParking->wakeHeld($held);
+        $peer->commit();
+    } finally {
+        $peer->transactionLevel() > 0 && $peer->rollBack();
+        DB::disconnect('peer');
+    }
+
+    expect($held->status)->toBe(DeliveryStatus::RUNNING)
+        ->and($waited)->toBeTrue()
+        ->and($this->worker->complete($lease, afinaHoldPark()))->toBe(DeliveryStatus::PARKED)
+        ->and($subscriber->calls)->toBe(1);
+});
+
+it('goes on with other deliveries at once while one is held', function () {
+    ($this->setup)(AFINA_TEST_ROOT . '/hold-peer.sqlite'); // on a server database the path only adds the `peer` session
+    ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $held = ($this->publish)('r-1');
+    $other = ($this->publish)('r-2');
+    // Longer than the test may take: only a skipped row lets the pass end in time.
+    DB::connection()->statement(DB::connection()->getDriverName() === 'pgsql' ? "set lock_timeout = '10s'" : 'set session innodb_lock_wait_timeout = 10');
+    $peer = DB::connection('peer');
+    $peer->beginTransaction();
+    $started = microtime(true);
+
+    try {
+        (new Parking(connection: 'peer'))->hold('erp', $held);
+        $this->worker->run();
+        $seconds = microtime(true) - $started;
+        $status = [afinaHoldRow($held)->status, afinaHoldRow($other)->status];
+    } finally {
+        $peer->rollBack();
+        DB::disconnect('peer');
+        DB::connection()->statement(afinaLockTimeoutSql(DB::connection()->getDriverName()));
+    }
+
+    $this->worker->run();
+
+    expect($status)->toBe([DeliveryStatus::QUEUED, DeliveryStatus::SUCCEEDED])
+        ->and($seconds)->toBeLessThan(8.0)
+        ->and(afinaHoldRow($held)->status)->toBe(DeliveryStatus::SUCCEEDED);
+})->skip(afinaServerConnection() === null, 'SQLite has no row locks');
+
+it('claims or probes the next due delivery when the first one is taken', function (bool $probe) {
+    $subscriber = ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $first = ($this->publish)('r-1');
+    $second = ($this->publish)('r-2');
+
+    if ($probe) {
+        DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'erp', 'paused_at' => Carbon::now(), 'probe_at' => Carbon::now(), 'waits' => 2,
+            'reason' => 'inactive', 'updated_at' => Carbon::now()]);
+    }
+
+    $taken = false;
+    DB::listen(function ($query) use (&$taken, $first) {
+        // After the candidates are read, before the first is claimed.
+        if (!$taken && str_contains($query->sql, 'stream_seq') && str_contains(strtolower($query->sql), 'not exists')) {
+            $taken = true;
+            DB::table('afina_deliveries')->where('event_id', $first)->update(['next_at' => Carbon::now()->addHour()]);
+        }
+    });
+
+    if ($probe) {
+        $this->worker->run(1);
+        // The run's limit counts the one that was taken.
+        expect($subscriber->calls)->toBe(0);
+        DB::table('afina_deliveries')->where('event_id', $first)->update(['next_at' => Carbon::now()]);
+        DB::table('afina_consumer_pauses')->update(['probe_at' => Carbon::now()]);
+        $taken = false;
+        $this->worker->run(2);
+        expect($taken)->toBeTrue()
+            ->and(afinaHoldRow($second)->status)->toBe(DeliveryStatus::SUCCEEDED);
+
+        return;
+    }
+
+    expect($this->worker->claimNext()?->eventId)->toBe($second);
+})->with(['claim' => [false], 'probe' => [true]]);
+
+it('skips held rows only where the server can', function (string $driver, bool $maria, string $version, string|bool $lock) {
+    $fake = new class (new PDO('sqlite::memory:'), $driver, $maria, $version) extends Illuminate\Database\SQLiteConnection {
+        public function __construct(PDO $pdo, private string $driver, private bool $maria, private string $version)
+        {
+            parent::__construct($pdo);
+        }
+
+        public function getDriverName()
+        {
+            return $this->driver;
+        }
+
+        public function isMaria(): bool
+        {
+            return $this->maria;
+        }
+
+        public function getServerVersion(): string
+        {
+            return $this->version;
+        }
+    };
+
+    expect(RowLocks::skippingHeld($fake))->toBe($lock);
+})->with([
+    ['sqlite', false, '3.45.0', true],
+    ['pgsql', false, '16.3', 'for update skip locked'],
+    ['pgsql', false, '9.4', true],
+    ['mysql', false, '8.4.2', 'for update skip locked'],
+    ['mysql', false, '5.7.44', true],
+    ['mysql', true, '10.5.9', true],
+    ['mysql', true, '10.11.6', 'for update skip locked'],
+    ['mariadb', true, '11.4.2', 'for update skip locked'],
+    ['mariadb', true, '10.5.9', true],
+]);
+
+it('adds the wake_held_at column idempotently and keeps it on the way down', function () {
+    $migration = require afinaPath('database/migrations/2027_01_13_000013_add_afina_delivery_wake_held.php');
+
+    $migration->up();
+    $migration->down();
+
+    expect(Schema::hasColumn('afina_deliveries', 'wake_held_at'))->toBeTrue();
+});

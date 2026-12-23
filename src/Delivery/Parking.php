@@ -126,6 +126,56 @@ final class Parking
     }
 
     /**
+     * Locks the consumer's delivery of an event until the caller's transaction ends, and returns it as it is now; null
+     * when there is none. Meanwhile the worker can neither claim it nor record an outcome for it, so a parked one
+     * cannot expire: check the status, store the decision, call wakeHeld() and commit.
+     *
+     * The delivery row is the last lock of a transaction: lock the package's own rows and publish events before, and
+     * call wake() for other deliveries only after the commit. Any lock taken after this one can deadlock.
+     *
+     * @throws \LogicException outside a transaction on the kernel's connection
+     */
+    public function hold(string $consumerId, string $eventId): ?DeliveryRecord
+    {
+        $this->inTransaction(__FUNCTION__);
+
+        return (new DeliveryQueries(connection: $this->connection))->locked($consumerId, $eventId);
+    }
+
+    /**
+     * Wakes the one delivery the caller holds (hold()), touching no other row. A parked one is due now. A running one is
+     * due at once if it parks, and gets that run also when its park deadline has passed, once; a run that calls this for
+     * its own delivery earns none past the deadline, or it could go on for ever.
+     *
+     * @return bool whether it was parked or running; any other status is left alone
+     * @throws \LogicException outside a transaction on the kernel's connection
+     */
+    public function wakeHeld(DeliveryRecord $delivery): bool
+    {
+        $this->inTransaction(__FUNCTION__);
+        $now = Carbon::now();
+        $row = $this->db()->table('afina_deliveries')->where('id', $delivery->id);
+        $status = $row->clone()->lockForUpdate()->value('status');
+
+        if ($status === DeliveryStatus::PARKED) {
+            $row->clone()->where('next_at', '>', $now)->update(['next_at' => $now, 'updated_at' => $now]);
+        } elseif ($status === DeliveryStatus::RUNNING) {
+            $row->clone()->update(['wake_pending_at' => $now] + (CurrentDelivery::id() === $delivery->id ? [] : ['wake_held_at' => $now]));
+        } else {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function inTransaction(string $method): void
+    {
+        if ($this->db()->transactionLevel() < 1) {
+            throw new \LogicException("Parking::{$method}() needs an open transaction on the kernel's connection: the lock ends with it.");
+        }
+    }
+
+    /**
      * Wakes the parked deliveries waiting on a subject key (an event aggregate key) that are not due yet.
      * A delivery in the index that is running again gets `wake_pending_at`: a park under that lease is due at once.
      * Call it after the change it announces, in the same transaction or after its commit.

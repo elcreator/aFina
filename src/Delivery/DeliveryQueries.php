@@ -59,6 +59,35 @@ final class DeliveryQueries
     }
 
     /**
+     * find() for Parking::hold(): locks the delivery row, and only that one, to the end of the caller's transaction.
+     * Everything that can change comes from the locking read, as a plain read could show an older snapshot.
+     *
+     * @internal packages call Parking::hold()
+     */
+    public function locked(string $consumerId, string $eventId): ?DeliveryRecord
+    {
+        $db = $this->db();
+        $delivery = static fn () => $db->table('afina_deliveries')->where('event_id', $eventId)->where('consumer_id', $consumerId);
+
+        if ($db->getDriverName() === 'sqlite') {
+            // No row locks there: a write that changes nothing takes the database's write lock.
+            $delivery()->update(['status' => $db->raw('status')]);
+        }
+
+        $row = $delivery()->lockForUpdate()->first();
+
+        if ($row === null) {
+            return null;
+        }
+
+        // An event's identity never changes. The shared read finds one stored after the transaction's snapshot.
+        $event = static fn () => $db->table('afina_events')->where('event_id', $eventId)->select(['event_type', 'source', 'source_entity_type', 'source_entity_id']);
+        $identity = $event()->first() ?? $event()->sharedLock()->first();
+
+        return $identity === null ? null : $this->record((object) ((array) $row + (array) $identity), false);
+    }
+
+    /**
      * Only the status of the delivery of an event to a consumer, such as another package's consumer whose work yours
      * waits for; null when that consumer has no delivery of the event.
      */

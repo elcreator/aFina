@@ -26,6 +26,8 @@ final readonly class Lease
         public ?ParkRelease $parkRelease = null,
         /** The last committed wake signal number when claimed: a later signal of a wake subject wakes a new park at once. */
         public ?int $signalSeq = null,
+        /** When it was claimed: only a run that began before its park deadline may be woken past it. */
+        public ?\DateTimeInterface $claimedAt = null,
     ) {
     }
 }
