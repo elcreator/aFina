@@ -12,7 +12,9 @@
   given outside aFina and accepts or turns down each answer; a proposed value shows its settings preview and is applied only
   with its token. Viewers see states and numbers without names, texts or forms. `QuestionnaireAdmin::list()` and `show()`
   read for the page; `Questionnaires::list()` also counts the answers.
-- Fixed: an answer to a question about a checkbox setting can propose its value; it was refused, or could not be applied.
+- Fixed: an answer to a question about a checkbox setting can propose its value; it was refused, or could not be applied. A draft
+  with such a question saved by an earlier version can still be shared. A request already shared by one keeps its old
+  choices: revoke it and ask again to apply a proposed value.
 - Changed: a request shared without a last day ends 30 days ahead; the maximum stays 90 days.
 - Changed: whoever gave an answer can no longer review it (`QuestionnaireException::OWN_ANSWER`), also when their account
   manages aFina. Advice entered from outside aFina counts as the answer of the request's accountant.

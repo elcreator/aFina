@@ -44,10 +44,11 @@ beforeEach(function () {
         'examples' => ['invoicing']]);
     Carbon::setTestNow('2026-12-21 10:00:00');
     // Every connection asks the same two questions; the help describes the mode.
-    afinaSetupDescribe(static fn (Connection $c) => new PackageSetup(mappings: [], syncs: [], questions: [
+    $this->questions = [
         new OpenQuestion(AFINA_Q_MODE, 'Orders or invoices?', SetupRole::ACCOUNTANT),
         new OpenQuestion(AFINA_Q_GIFT, 'When is tax recorded for gift cards?', SetupRole::TAX_ADVISER),
-    ]));
+    ];
+    afinaSetupDescribe(fn (Connection $c) => new PackageSetup(mappings: [], syncs: [], questions: $this->questions));
     $this->live = afinaFakeConnection('acme', 'live');
     $this->test = afinaFakeConnection('acme', 'test');
     $this->other = afinaFakeConnection('globex', 'live');
@@ -1074,4 +1075,28 @@ it('lists the requests with the answers received and those that wait, and no nam
         ->and(json_encode([$viewer->list([]), $viewer->show(['id' => $id])]))->not->toContain('Jana')->not->toContain('Invoices after all')->not->toContain('manager:')->not->toContain('"current"')
         ->and(($this->refused)(fn () => ($this->accountant)()->list([]))->error)->toBe('forbidden')
         ->and(($this->refused)(fn () => ($this->accountant)()->show(['id' => $id]))->error)->toBe('forbidden');
+});
+
+it('shares a checkbox draft that an earlier version stored with its choices keyed by their shown names', function () {
+    $subject = 'connection:fakeerp.verify_tls';
+    $this->app->make(SettingHelps::class)->add($subject, ['question' => 'Check the certificate?', 'choices' => ['1' => 'It is checked', '0' => 'It is not checked']]);
+    $this->questions = [new OpenQuestion($subject, 'Check the certificate?', SetupRole::ACCOUNTANT)];
+    afinaSetupHealth()->run('console');
+    $id = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [$subject]])['id'];
+    // The row as 0.1.82 to 0.1.85 stored it, hashes included.
+    $items = json_decode((string) DB::table(Questionnaires::TABLE)->where('public_id', $id)->value('items'), true);
+    $items[0]['choices'] = ['Checked' => 'It is checked', 'Not checked' => 'It is not checked'];
+    unset($items[0]['hash']);
+    $items[0]['hash'] = hash('sha256', json_encode($items[0], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+    DB::table(Questionnaires::TABLE)->where('public_id', $id)->update(['items' => json_encode($items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+        'items_hash' => hash('sha256', json_encode([[$items[0]['hash']], null, null], JSON_THROW_ON_ERROR))]);
+
+    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash']]);
+
+    expect(($this->accountant)()->open(['id' => $id])['questions'][0]['choices'])->toBe([1 => 'Checked: It is checked', 0 => 'Not checked: It is not checked']);
+
+    $answer = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => $subject, 'explanation' => 'Check it.', 'value' => '1'])['answer'];
+    $token = ($this->owner)()->previewAnswer(['answer' => $answer])['preview']['token'];
+
+    expect(($this->owner)()->accept(['answer' => $answer, 'reason' => 'Checked', 'token' => $token])['status'])->toBe('applied');
 });
