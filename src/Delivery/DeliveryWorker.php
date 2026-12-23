@@ -146,7 +146,8 @@ final class DeliveryWorker
     }
 
     /**
-     * One bounded pass: attempts each due delivery at most once, at most $limit of them.
+     * One bounded pass: attempts each due delivery at most once, at most $limit of them. Those it cannot claim (held,
+     * taken by another worker) do not count for the limit, so they never keep the ones behind them from their turn.
      *
      * @param (callable(): bool)|null $shouldStop checked between deliveries
      * @param bool $linger hold partial live batches of consumers that linger (see LaneSubscriberInterface)
@@ -159,29 +160,28 @@ final class DeliveryWorker
         $this->beat($report);
         $this->pruneSignals();
 
-        while (count($seen) < $limit) {
+        while ($report->claimed < $limit) {
+            $tried = count($seen);
             $this->catchUp?->catchUp();
             $handled = $this->subscriptions->handledConsumers();
             $paused = $this->pauses->paused($handled);
-            $claimedAny = $this->probe($paused, $limit, $seen, $report);
 
-            if ($claimedAny) {
+            if ($this->probe($paused, $limit, $seen, $report)) {
                 $paused = $this->pauses->paused($handled);
             }
 
             $now = Carbon::now();
             $active = array_values(array_diff($handled, array_keys($paused), $this->history->slowed($handled, $now)));
-            $capacity = min($this->roundSize($active), $limit - count($seen));
+            $capacity = min($this->roundSize($active), $limit - $report->claimed);
             $live = $capacity > 0 ? $this->candidates($capacity, $seen, $active, DeliveryLane::LIVE) : [];
             $held = $linger ? $this->lingering($live, count($live) >= $capacity, $now) : [];
             $ready = array_values(array_filter($live, static fn (object $row) => !in_array($row->id, $held, true)));
-            [$stopped, $claimed] = $this->claimAll($ready, DeliveryLane::LIVE, $seen, $report, $shouldStop);
-            $claimedAny = $claimedAny || $claimed > 0;
+            [$stopped] = $this->claimAll($ready, DeliveryLane::LIVE, $seen, $report, $shouldStop);
 
             // History only with what the round has left: one throttled batch per consumer.
             if (!$stopped && count($live) < $capacity) {
                 foreach ($this->history->open($active, $now) as $consumerId) {
-                    $room = $limit - count($seen);
+                    $room = $limit - $report->claimed;
 
                     if ($room < 1) {
                         break;
@@ -197,7 +197,6 @@ final class DeliveryWorker
 
                     [$stopped, $claimed] = $this->claimAll($rows, DeliveryLane::HISTORY, $seen, $report, $shouldStop);
                     $this->history->release($consumerId, count($rows), $claimed, $now);
-                    $claimedAny = $claimedAny || $claimed > 0;
 
                     if ($stopped) {
                         break;
@@ -207,8 +206,8 @@ final class DeliveryWorker
 
             $this->beat($report);
 
-            // Nothing claimable left: the rest is not due, blocked, held or taken by another worker.
-            if ($stopped || !$claimedAny) {
+            // Nothing left to try: the rest is not due, blocked or lingering. A round that claimed nothing goes on.
+            if ($stopped || count($seen) === $tried) {
                 break;
             }
         }

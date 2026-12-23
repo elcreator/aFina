@@ -424,6 +424,35 @@ it('claims past a whole batch of deliveries it cannot claim', function () {
         ->and($this->worker->claimNext())->toBeNull();
 });
 
+it('runs the deliveries behind a whole batch it cannot claim', function (int $limit) {
+    $subscriber = ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $taken = array_map(fn (int $i) => ($this->publish)("r-{$i}"), range(1, 21)); // the worker reads 10 at a time
+    $free = [($this->publish)('r-22'), ($this->publish)('r-23')];
+    afinaHoldTaken($taken);
+
+    $report = $this->worker->run($limit);
+
+    // Only claimed deliveries count for the limit, and none is tried twice.
+    expect($report->claimed)->toBe(min($limit, 2))
+        ->and($subscriber->calls)->toBe(min($limit, 2))
+        ->and(afinaHoldRow($free[0])->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(afinaHoldRow($taken[0])->status)->toBe(DeliveryStatus::QUEUED)
+        ->and((int) afinaHoldRow($taken[0])->attempts)->toBe(1);
+})->with([1, 5, 100]);
+
+it('runs the history deliveries behind a whole batch it cannot claim', function () {
+    ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $taken = array_map(fn (int $i) => ($this->publish)("r-{$i}"), range(1, 3)); // history goes one at a time here
+    $free = ($this->publish)('r-4');
+    DB::table('afina_deliveries')->update(['lane' => DeliveryLane::HISTORY]);
+    afinaHoldTaken($taken);
+
+    $this->worker->run(2);
+
+    expect(afinaHoldRow($free)->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(afinaHoldRow($taken[0])->status)->toBe(DeliveryStatus::QUEUED);
+});
+
 it('claims a history delivery when no live one can be claimed', function () {
     ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
     $live = ($this->publish)('r-1');

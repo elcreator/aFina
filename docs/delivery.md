@@ -8,7 +8,8 @@ reached, timed out, answers that it is unavailable) it throws `ServiceUnavailabl
 that waits and pauses the consumer instead (see **Service outages**). Any other throwable counts as transient. A
 delivery can run more than once, so subscriber effects must be idempotent on the event id.
 
-- **Bounded runs.** Each run attempts every due delivery at most once, up to `--limit` (default 100). With
+- **Bounded runs.** Each run attempts every due delivery at most once, up to `--limit` (default 100). Deliveries it
+  cannot claim, because they are held or another worker took them, do not count: the run goes on to the ones behind. With
   `--max-seconds=N` it keeps polling for N seconds. The CMS scheduler does not run it: give it its own cron line
   or keep it running under a supervisor.
 - **Planned settings.** A change of accounting settings whose date has come is applied before each pass. While that fails
