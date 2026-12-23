@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Added: four [correction ledger](docs/integration/accounting-erp.md#corrections-and-how-they-were-settled) calls, all
+  optional. `Correction` takes `documentExternalId`, the id the correcting document will have: while the correction has
+  no document, a document of its source under that id is not counted apart from it (one of another relation or other
+  amounts leaves what is left unknown, `review` duty `expected_document_differs`), so a reserve between
+  `DocumentRegistry::record()` and `CorrectionLedger::record()` is no longer refused for room that is free, and
+  `record()` finds the document by it (`CorrectionRecord::$documentExternalId`) and refuses a `documentId` of another
+  document, a late expected id that contradicts the attached document, and an in-place cancellation (`conflict`). A `CANCELS` correction whose
+  `documentId` is the original records the issuer's cancellation of the original itself (external route; `inPlace()`):
+  only once the original is cancelled (`original_not_cancelled`, `original_not_issued`, `in_place_not_reserved`), once,
+  never withdrawn (`cancelled_in_place`); a refund settles it. `CorrectionLedger::reissue()` abandons a reservation and
+  records the issued correction under another key in one transaction (`CorrectionRecord::$reissuedAs`); a key already
+  recorded for another correction is `conflict`. `CorrectionQueries::installed()` tells whether
+  the ledger's tables exist, without throwing.
+  Upgrade: run the migrations (new nullable columns `afina_document_corrections.document_external_id` and
+  `reissued_as_id`). Corrections without the new arguments are stored and counted as before; until the columns exist,
+  only a reserve that names `documentExternalId`, and `reissue()`, fail.
+
 - Added: [capabilities of a package without a connection](docs/accounting-capabilities.md#a-package-without-a-connection).
   `CapabilityRegistry::registerPackage($provider, $areas, $declaration)` registers a declaration for the areas a package
   answers on the site; a line of another area refuses it. `CapabilityRegistry::siteOverview()` shows, area by area, the

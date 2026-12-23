@@ -700,6 +700,11 @@ try {
 // Issued: record the credit note with DocumentRegistry (DocumentLink::document($invoiceId, 'corrects')), then
 $ledger->record(new Correction($invoiceId, 'example', $creditNoteExternalId, 'EUR', $credit->lines, documentId: $creditNoteId, issuedOn: '2027-01-20'));
 
+// The issuer issued another amount than was reserved: abandon the reservation and record what it issued, under another
+// key, in one transaction (a refused record leaves the reservation pending).
+[$abandoned, $issued] = $ledger->reissue($reserved->id, 'issuer_amount', new Correction($invoiceId, 'example', $issuedCreditNoteExternalId, 'EUR',
+    documentId: $issuedCreditNoteId, issuedOn: '2027-01-20'));
+
 // The issuer's API cannot issue it: a manager issues it in the issuer's own screens and records it by the external route.
 $ledger->block($reserved->id, 'second_correction_unsupported');
 
@@ -712,17 +717,36 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
 [$withdrawn, $reservedNext] = $ledger->withdrawAndReserve($reserved->id, 'issuer_voided', $next, actor: 'example');
 ```
 
+- **Installed.** `(new CorrectionQueries())->installed()` tells whether the ledger's tables exist, so a package can skip the ledger on an aFina whose migrations have not run yet. It never throws, and
+  names no table for you: packages do not read kernel tables.
 - **Transactions.** Each call locks the original first and is one transaction. Call it outside a transaction of your own
   that has read already, or the database may show it rows older than the lock.
 - **Identity.** Source and key are the correction's identity: report it again and nothing changes; other lines under the
   same key are refused (`conflict`). When the correcting document is recorded by your package under that key as its
-  external id, aFina finds it without `documentId`. A correcting document stands for one correction of each original; a
+  external id, aFina finds it without `documentId`. When the key is something else, such as your refund's id, reserve with
+  `documentExternalId:` the id the issuer will give the document: from the moment your package records that document
+  until `record()` attaches it, it is counted once, as the reservation, so another worker's reserve is not refused for
+  room that is really free. Only while it is what the reservation stands for: one of another relation or other amounts, under that id or the key,
+  leaves what is left unknown and opens a `review` duty `expected_document_differs` until a person settles it, for example
+  by `reissue()` with that document. `record()` then finds the document by that id; another id under the same key, or a
+  `documentId` of another document, is `conflict`. A correcting document stands for one correction of each original; a
   credit note of several invoices needs its lines per invoice, since its totals do not tell each share.
 - **A cancellation or replacement** (`Correction::CANCELS`, `REPLACES`) without lines takes everything left. Lines named
   for one must take exactly what is left (`remaining_not_covered`, or `exceeds_correctable` when they take more); when
   what is left is not known, the lines named are what closes the document.
 - **Without lines**, a credit note is read from its own VAT breakdown; a correcting invoice says nothing of its direction,
   so name the lines (`lines_required`).
+- **Issued at another amount.** `reissue($pendingId, $reasonCode, $correction)` abandons the reservation with that reason
+  and records the issued correction under its own key, under one lock of the original: both or neither, so a failure
+  leaves the reservation pending. The abandoned reservation names the correction it was reissued as (`reissuedAs`), and
+  the same call again returns both as stored. A reservation no longer pending is `not_pending`, a key already recorded
+  for another correction is `conflict`, and the reservation's own key is refused (`InvalidArgumentException`).
+- **A cancellation in place.** When the issuer cancelled the invoice itself, without a correcting document, record the
+  cancellation in aFina's documents (`DocumentRegistry::transition()`), then
+  `record(new Correction($invoiceId, 'example', $key, 'EUR', relation: Correction::CANCELS, documentId: $invoiceId, route: Correction::EXTERNAL, evidence: $number, actor: 'example'))`.
+  A plain cancellation reserved before asking the issuer is issued by the same call. Settle its refund as usual.
+  Refused: the invoice still issued (`original_not_cancelled`), a draft (`original_not_issued`), a reservation
+  (`in_place_not_reserved`), another one of the same invoice (`conflict`); it is never withdrawn (`cancelled_in_place`).
 - **A voided credit note.** `withdraw($correctionId, $reasonCode, $actor)` takes back an issued correction once its
   correcting document is cancelled in aFina (`not_issued`, `document_not_cancelled` otherwise): it is `withdrawn`, keeps
   everything it held and stops counting. The same reason again returns it as stored; another is `conflict`. Its key

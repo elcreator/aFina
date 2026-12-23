@@ -133,6 +133,13 @@ any order. aFina keeps what a correction changes apart from the money that settl
   document). A replacement can be reserved in the same call, under the same lock, so the room is never free in between.
   A withdrawn cancellation or replacement leaves the original open again. A withdrawn debit may leave a credit recorded
   on top of it too large: that shows as `over_corrected`.
+- **A cancellation in place.** Some issuers cancel the invoice itself and make no correcting document (a non-payer's
+  storno in Fakturoid). Once the original is cancelled in aFina's documents, a `cancels` correction can name the original
+  as its own document, by the external route with evidence and who did it. It closes the original and a refund can
+  settle it, so money taken back by such a storno no longer stays `correction_due`. It is refused while the original is
+  still issued (`original_not_cancelled`), for a draft (`original_not_issued`), as a reservation (`in_place_not_reserved`;
+  reserve a plain cancellation before asking the issuer instead), and a second time for the same original (`conflict`).
+  A cancelled document never leaves that state, so it is never withdrawn (`cancelled_in_place`).
 - **Settlements.** What settled a correction is recorded beside it: an aFina refund of a payment linked to the document
   or made for its order, a refund outside aFina with evidence, a credit applied to another document, a credit the customer
   keeps, a credit applied to the corrected document's own open amount, or the payment of a debit. A refund settles at
@@ -151,7 +158,8 @@ any order. aFina keeps what a correction changes apart from the money that settl
   `settlement_due` (a credit not refunded, applied or kept yet), `payment_due` (a debit not paid), `correction_due` (money
   went back and no correction accounts for it), `record_due` (a correcting document without a correction, whose
   settlement cannot be tracked) and `review` (a correction whose effect is unknown, one the service shows that aFina does
-  not hold, a correction whose correcting document was cancelled later and still counts, a withdrawn correction that
+  not hold, an issued document under the expected external id (or key) of a correction without a document that is not what it reserved
+  (`expected_document_differs`), a correction whose correcting document was cancelled later and still counts, a withdrawn correction that
   holds settlements (`withdrawn_settled`: where that money belongs now is for a person to tell; no money moves), a
   payment recorded after a credit was applied to the document that leaves it paid above its open amount
   (`applied_then_paid`, by that much; nothing is reversed), or remaining amounts below zero).
