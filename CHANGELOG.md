@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: [the package learns of a person's decision on external money](docs/external-money.md#telling-the-package). After
+  a decision of an `external_money` review is committed, aFina fires `afina.ExternalMoneyDecided.<source>` once, with the
+  movement's identity, the decision, the new state, the order and the payment, never the person or the reason. Only
+  listeners of that source are called; one that throws changes nothing. It is a hint: read the state with
+  `ExternalMoneyLedger::find()` and keep the regular sync.
 - Added: [refunds of shop payments](docs/scommerce-adapter.md#refunds-of-shop-payments). A refund a person records in
   the shop against a payment aFina counted from the shop (cash, transfer, *How was it paid?*), by "Record return" or
   sCommerce's external refund API, becomes one internal refund `ledger:<row id>` of its `scommerce` capture (a return:

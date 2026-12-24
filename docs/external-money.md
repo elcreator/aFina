@@ -168,6 +168,40 @@ the review was shown (the order was paid meanwhile), *Count it* is refused once 
 also when the kind of review stays the same or the money now fits exactly. A recheck that finds the binding
 adopts the movement by itself and closes the review.
 
+## Telling the package
+
+When a person's decision is committed, aFina fires one event for listeners in the same site, so the package that
+reported the movement need not wait for its next sync. The name ends with the movement's source, and only listeners of
+that source are called:
+
+```php
+app('events')->listen('afina.ExternalMoneyDecided.zoho', function (array $decided) { /* queue a look at the movement */ });
+```
+
+| Field | What it holds |
+|---|---|
+| `source`, `connection_id`, `environment`, `organization`, `kind`, `remote_id`, `allocation_id` | the identity the package reported; `organization` and `allocation_id` are `''` when it has none |
+| `movement_id` | the uuid of aFina's row of the movement |
+| `decision` | `adopt`, `same`, `decline`, `settled` or `take_out` |
+| `state` | the state after the decision: `adopted`, `declined`, `reversed` or `deallocated` |
+| `commerce_source`, `order_local_type`, `order_local_id` | the order it counts for; `null` when it counts for none, also after `take_out` |
+| `payment_id`, `ledger_kind` | the Finance payment and its ledger kind; `null` without one, also after `take_out` |
+| `at` | when the event was fired, UTC |
+
+The person and their reason stay in the ledger. Amounts are not in the event either.
+
+The event is a hint, not the truth. It is not stored or repeated, and it is lost when the process stops right after the
+commit. A listener reads the state with `ExternalMoneyLedger::find()`, and the package keeps its regular sync, so a lost
+event delays the package but never breaks it. A listener does no slow work and sends no request to the service: it runs
+in the manager's request, so it queues that. One that throws is skipped, and the decision stays.
+
+- A refused decision and one that is rolled back fire nothing. A decision made inside a caller's transaction fires when
+  that transaction commits.
+- What the ledger decides by itself (an adoption, a match, a review closed by a recheck) fires nothing: the package
+  has it in the result of its own call. When *Count it* is refused because aFina exported the payment itself, the
+  movement closes as `own_export` without an event; the package sees that at its next read.
+- Money [reported by a person](#reported-by-a-person) has the source `manual_evidence`, whatever service it names.
+
 ## Bindings
 
 The binding of condition 3 is an [external reference](integration/accounting-erp.md#external-references) of the

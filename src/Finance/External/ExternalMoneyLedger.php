@@ -13,6 +13,7 @@ use Elcreator\aFina\Finance\Internal\InternalRefund;
 use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Review\ReviewException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -365,6 +366,7 @@ final class ExternalMoneyLedger
     /**
      * Applies a person's decision on an open review. $revision is the one the person saw: a decision on an older one is
      * refused, and so is an adoption when the order's money changed since (the review is updated instead).
+     * Once a decision is committed, SoftEvents::EXTERNAL_MONEY_DECIDED tells the package of the movement's source.
      *
      * @param array<string, string|bool> $inputs `target`: the key of the chosen order for self::ADOPT
      *
@@ -373,7 +375,7 @@ final class ExternalMoneyLedger
     public function decide(int $id, int $revision, string $action, string $actor, string $reason, array $inputs = []): AdoptionResult
     {
         $refused = null;
-        $result = DB::transaction(function () use ($id, $revision, $action, $actor, $reason, $inputs, &$refused) {
+        $decide = function () use ($id, $revision, $action, $actor, $reason, $inputs, &$refused): ?AdoptionResult {
             $seen = DB::table(self::TABLE)->where('id', $id)->first();
             $this->lockOrders($seen === null ? null : (string) $seen->identity_key, $seen === null ? [] : array_map(static fn (AdoptionTarget $c) => $c->order, $this->candidates($seen)));
             $row = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
@@ -447,9 +449,71 @@ final class ExternalMoneyLedger
             }
 
             return $this->adopt($row, $target, $actor, $reason);
+        };
+
+        $decided = null;
+        $result = DB::transaction(function () use ($decide, $id, $action, &$decided) {
+            $result = $decide();
+            $decided = $result === null ? null : $this->decided($id, $action, $result);
+
+            return $result;
         });
 
-        return $refused === null ? $result : throw new ReviewException($refused);
+        if ($result === null) {
+            throw new ReviewException((string) $refused);
+        }
+
+        $this->announce((string) $decided['source'], $decided);
+
+        return $result;
+    }
+
+    /**
+     * What SoftEvents::EXTERNAL_MONEY_DECIDED says of a decision, read while its row is still locked.
+     *
+     * @return array<string, string|null>
+     */
+    private function decided(int $id, string $action, AdoptionResult $result): array
+    {
+        $row = DB::table(self::TABLE)->where('id', $id)->first();
+        $text = static fn (mixed $value): ?string => $value === null ? null : (string) $value;
+
+        return [
+            'source' => (string) $row->source,
+            'connection_id' => (string) $row->connection_id,
+            'environment' => (string) $row->environment,
+            'organization' => (string) $row->organization,
+            'kind' => (string) $row->kind,
+            'remote_id' => (string) $row->remote_id,
+            'allocation_id' => (string) $row->allocation_id,
+            'movement_id' => $result->movementId,
+            'decision' => $action,
+            'state' => $result->state,
+            'commerce_source' => $text($row->commerce_source),
+            'order_local_type' => $text($row->order_local_type),
+            'order_local_id' => $text($row->order_local_id),
+            'payment_id' => $result->paymentId,
+            'ledger_kind' => $result->ledgerKind,
+        ];
+    }
+
+    /** @param array<string, string|null> $decided */
+    private function announce(string $source, array $decided): void
+    {
+        $fire = static fn () => SoftEvents::externalMoneyDecided($source, $decided);
+
+        if (DB::transactionLevel() === 0) {
+            $fire();
+
+            return;
+        }
+
+        try {
+            DB::afterCommit($fire);
+        } catch (\RuntimeException) {
+            // No transactions manager tells when the caller commits. The event is a hint: rather none than one of a
+            // decision that may still be rolled back.
+        }
     }
 
     /**

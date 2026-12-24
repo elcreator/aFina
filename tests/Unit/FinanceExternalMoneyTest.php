@@ -12,12 +12,15 @@ use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFina\Finance\External\OriginAllocation;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewSources;
+use Illuminate\Database\DatabaseTransactionsManager;
+use Illuminate\Events\Dispatcher;
 use Illuminate\Support\Facades\DB;
 
 require_once __DIR__ . '/../finance.php';
@@ -1676,4 +1679,164 @@ it('starts the counter of a movement it inserts at 0, so its first event reads n
     $held = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
 
     expect(afinaExtCounter($held->movementId))->toBe([0, null]);
+});
+
+/** Collects the decision events of one source. */
+function afinaExtDecisions(string $source = 'zoho'): ArrayObject
+{
+    $app = Illuminate\Container\Container::getInstance();
+
+    if (!$app->bound('events')) {
+        $app->instance('events', new Dispatcher($app));
+    }
+
+    $seen = new ArrayObject();
+    $app->make('events')->listen(SoftEvents::EXTERNAL_MONEY_DECIDED . '.' . $source, static function (array $decided) use ($seen): void {
+        $seen[] = $decided;
+    });
+
+    return $seen;
+}
+
+/** A person decides the open review of a movement in the Reviews tab. */
+function afinaExtDecide(string $movementId, string $action, array $inputs = []): void
+{
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWithInputs(afinaExtReview($movementId)->id, $action, 'manager:77', 'Jane said so', $inputs);
+}
+
+it('tells the package of the source once when a person counts its money for an order, without the person or the reason', function () {
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('fakturoid');
+    $fakturoid = afinaExtDecisions('fakturoid');
+    $zoho = afinaExtDecisions('zoho');
+    afinaRecordGiftcard('813', 10000);
+    $held = afinaExtLedger()->observe(afinaExtMovement(['source' => 'fakturoid', 'allocationId' => 'part-1']));
+
+    expect($held->code)->toBe(ExternalMoneyLedger::EXCESS)->and($fakturoid->count())->toBe(0);
+
+    afinaExtDecide($held->movementId, 'adopt', ['target' => 'scommerce:order:813']);
+    $payment = DB::table('afina_payments')->where('provider', 'fakturoid')->value('uuid');
+
+    expect($zoho->count())->toBe(0)
+        ->and($fakturoid->getArrayCopy())->toBe([[
+            'source' => 'fakturoid',
+            'connection_id' => AFINA_EXT_CONNECTION,
+            'environment' => 'test',
+            'organization' => 'org-1',
+            'kind' => 'payment',
+            'remote_id' => 'pay-1',
+            'allocation_id' => 'part-1',
+            'movement_id' => $held->movementId,
+            'decision' => 'adopt',
+            'state' => 'adopted',
+            'commerce_source' => 'scommerce',
+            'order_local_type' => 'order',
+            'order_local_id' => '813',
+            'payment_id' => $payment,
+            'ledger_kind' => 'final',
+            'at' => '2026-12-06T10:00:00.000Z',
+        ]]);
+});
+
+it('tells the package of every kind of decision with the state after it', function () {
+    $seen = afinaExtDecisions();
+    $told = static fn () => array_map(static fn (array $e) => [$e['decision'], $e['state'], $e['order_local_id'], $e['payment_id'], $e['ledger_kind']], $seen->getArrayCopy());
+
+    $declined = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-d', 'candidates' => []]));
+    afinaExtDecide($declined->movementId, 'decline');
+
+    afinaRecordGiftcard('814', 10000);
+    $recorded = DB::table('afina_payments')->value('uuid');
+    afinaExtLedger()->recognise(static fn (string $payment) => $payment === $recorded ? 'VS-1' : null);
+    $same = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-s', 'candidates' => [afinaExtTarget('814')]]));
+    afinaExtDecide($same->movementId, 'same');
+
+    // The ledger's own adoption and a change the service made are no decision of a person.
+    $paid = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    expect($seen->count())->toBe(2);
+
+    afinaExtDecide($paid->movementId, 'settled');
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    afinaExtDecide($paid->movementId, 'take_out');
+
+    $credit = afinaExtLedger()->observe(afinaExtMovement(['kind' => ExternalMovement::CREDIT, 'remoteId' => 'cn-1', 'money' => new Money(4000, 'EUR'), 'candidates' => [afinaExtTarget('815')]]));
+    afinaExtDecide($credit->movementId, 'adopt', ['target' => 'scommerce:order:815']);
+
+    expect($told())->toBe([
+        ['decline', 'declined', null, null, null],
+        ['same', 'adopted', '814', $recorded, 'final'],
+        ['settled', 'adopted', '813', $paid->paymentId, 'final'],
+        ['take_out', 'reversed', null, null, null],
+        ['adopt', 'adopted', '815', null, null],
+    ]);
+});
+
+it('tells nothing of a refused decision', function () {
+    $seen = afinaExtDecisions();
+    $held = afinaExtLedger()->observe(afinaExtMovement(['candidates' => [afinaExtTarget('813'), afinaExtTarget('814')]]));
+    $stale = afinaExtReview($held->movementId)->id;
+    afinaRecordGiftcard('814', 10000);
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+
+    expect(fn () => $source->resolveWithInputs($stale, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:814']))->toThrow(ReviewException::class, 'does not owe')
+        ->and(fn () => $source->resolveWith($stale, 'decline', 'manager:7', ''))->toThrow(ReviewException::class)
+        ->and(fn () => afinaExtDecide($held->movementId, 'take_out'))->toThrow(ReviewException::class)
+        ->and($seen->count())->toBe(0);
+
+    afinaExtDecide($held->movementId, 'decline');
+    expect($seen->count())->toBe(1);
+});
+
+it('tells the package only after the caller\'s transaction commits, and nothing when it rolls back', function () {
+    DB::connection()->setTransactionManager(new DatabaseTransactionsManager());
+    $seen = afinaExtDecisions();
+    $held = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+
+    try {
+        DB::transaction(function () use ($held) {
+            afinaExtDecide($held->movementId, 'decline');
+            throw new RuntimeException('boom');
+        });
+    } catch (RuntimeException) {
+    }
+
+    expect($seen->count())->toBe(0)->and(afinaExtReview($held->movementId))->not->toBeNull();
+
+    DB::transaction(function () use ($held, $seen) {
+        afinaExtDecide($held->movementId, 'decline');
+        expect($seen->count())->toBe(0);
+    });
+
+    expect($seen->count())->toBe(1)->and($seen[0]['state'])->toBe('declined');
+});
+
+it('tells nothing rather than too early when no transactions manager knows the caller\'s commit', function () {
+    DB::connection()->unsetTransactionManager();
+    $seen = afinaExtDecisions();
+    $held = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+
+    DB::transaction(fn () => afinaExtDecide($held->movementId, 'decline'));
+
+    expect($seen->count())->toBe(0)
+        ->and(DB::table(ExternalMoneyLedger::TABLE)->value('state'))->toBe(ExternalMoneyLedger::DECLINED);
+});
+
+it('keeps a decision when a listener throws, and a listener reads the new state with find()', function () {
+    $events = new Dispatcher($this->app);
+    $this->app->instance('events', $events);
+    $found = new ArrayObject();
+    $name = SoftEvents::EXTERNAL_MONEY_DECIDED . '.zoho';
+    $events->listen($name, static fn () => throw new RuntimeException('package down'));
+    $events->listen($name, static function (array $e) use ($found): void {
+        $found[] = [DB::transactionLevel(), afinaExtLedger()->find($e['environment'], $e['connection_id'], $e['organization'], $e['kind'], $e['remote_id'], $e['allocation_id'])];
+    });
+    $held = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+
+    afinaExtDecide($held->movementId, 'decline');
+
+    expect($found->count())->toBe(1)
+        ->and($found[0][0])->toBe(0)
+        ->and($found[0][1]->state)->toBe(ExternalMoneyLedger::DECLINED)
+        ->and($found[0][1]->inReview())->toBeFalse()
+        ->and(DB::table(ExternalMoneyLedger::TABLE)->value('state'))->toBe(ExternalMoneyLedger::DECLINED);
 });
