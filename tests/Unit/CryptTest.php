@@ -267,3 +267,24 @@ it('masks only secret-named keys and keeps every other value verbatim', function
         'lines' => [['sku' => 'A-1', 'password' => '********']],
     ]);
 });
+
+it('leaves long permission names readable, and still masks tokens shaped like anything else', function () {
+    $note = 'The Stripe key lacks the permission report_runs_and_report_types_read (or report_runs_and_report_types_write).';
+
+    expect(SecretMask::redact($note))->toBe($note);
+
+    foreach ([
+        str_repeat('a1b2c3d4', 5),
+        str_repeat('abcd', 9) . '==',
+        'rk_' . 'live_' . str_repeat('abcdefgh', 4),
+        str_repeat('a', 30) . '_read',
+        'report_runs_and_report_types_read1',
+        'Report_Runs_And_Report_Types_Read',
+        'report_runs_and_report_types_list',
+        'v1/report_runs_and_report_types_read',
+    ] as $token) {
+        expect(SecretMask::redact("refused {$token} now"))->toBe('refused ' . SecretMask::MASK . ' now');
+    }
+
+    expect(SecretMask::redact('token=report_runs_and_report_types_read'))->toBe('token=' . SecretMask::MASK);
+});
