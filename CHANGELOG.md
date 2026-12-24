@@ -30,11 +30,37 @@
   put its own on the reservation.
 - Added: [previews, tables and notices of reviews](docs/integration/operator.md#previews-tables-and-notices), all optional for a package. An action
   can have a preview (`PreviewsReviewAction`) and then runs only with its token, which is refused once an input or what the
-  preview shows has changed. An action can be for people only: `afina.review.act` previews it and refuses to run it. An
+  preview shows has changed. An action can be for people only: `afina.review.act` refuses to run it, and previews it if it has a preview. An
   input can be a `number`, checked as a decimal string with a scale and limits. A source can return a notice after an action
   (`ResolvesWithNotice`), a review can carry a plain table (`ReviewTable`) and more than 20 details (`pagedDetails`).
   `afina.review.list` reads one review with `source` and `case`. `ReviewSources::FEATURES` tells a package what this version
   can do. Sources built for earlier versions run unchanged.
+- Added: [money of an unlinked invoice](docs/external-money.md#an-unlinked-invoice). The money ledger keeps the invoice
+  each movement was adopted through, and `ExternalMoneyLedger::unbound($invoice, $order, $reason)` acts on the
+  movements of an invoice that is no longer the order's: a payment opens the review `EXTERNAL_MONEY_UNBOUND` and
+  Finance stays as it is, a credit or write-off is taken off the order. Movements adopted before have no known invoice,
+  so each that may be of it is asked about, one review at a time. A person keeps the money on the order or takes it out
+  (`afina_capture`, confirmed; the refund's reason is `external_money_unbound`). A repeat changes nothing; once the
+  invoice is bound again, the next `observe()` closes the review or counts the credit again. A package calls it just
+  before `ExternalReferenceRepository::detach()`, which does not call it by itself. `tracksBindings()` tells whether
+  the migration `2027_01_14_000001` ran. An `external_money` review open during the upgrade gets a new revision on its
+  next recheck, because its candidates now name their invoice.
+- Added: [typed reference refusals](docs/integration/accounting-erp.md#external-references).
+  `ExternalReferenceRepository` throws `ReferenceContentionException` (try again), `ReferenceErasedException` (stop for
+  good) or `ReferenceConflictException` (ask a person). All extend `ReferenceException`, which is no longer final and
+  stays the type for invalid input. Messages are unchanged.
+- Added: [another day of an adopted payment opens a review](docs/external-money.md#another-day). When an accounting
+  service shows an adopted payment with another day, `ExternalMoneyLedger::observe()` opens
+  `EXTERNAL_MONEY_CASH_REDATED`, which names both days; Finance keeps its amount and day and sends no event. A person can
+  only settle it, and the day back at the adopted one closes it. When the amount changed too,
+  `EXTERNAL_MONEY_CASH_CHANGED` opens and names both days. A new day of a credit or write-off is recorded without a
+  review, and money that still waits is adopted with the latest day, after a new look at its review. Packages can check
+  for the constant `ExternalMoneyLedger::CASH_REDATED`. Migration `2027_01_13_000001`.
+- Added: [the package learns of a person's decision on external money](docs/external-money.md#telling-the-package). After
+  a decision of an `external_money` review is committed, aFina fires `afina.ExternalMoneyDecided.<source>` once, with the
+  movement's identity, the decision, the new state, the order and the payment, never the person or the reason. Only
+  listeners of that source are called; one that throws changes nothing. It is a hint: read the state with
+  `ExternalMoneyLedger::find()` and keep the regular sync.
 - Added: [refunds of shop payments](docs/scommerce-adapter.md#refunds-of-shop-payments). A refund a person records in
   the shop against a payment aFina counted from the shop (cash, transfer, *How was it paid?*), by "Record return" or
   sCommerce's external refund API, becomes one internal refund `ledger:<row id>` of its `scommerce` capture (a return:

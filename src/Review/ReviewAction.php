@@ -28,8 +28,8 @@ final readonly class ReviewAction
      * @param list<ReviewActionInput|array<string, mixed>> $inputs fields the operator fills in; needs ResolvesWithActionInputs
      * @param string|null $permission a manager permission this action needs besides afina_manage, such as afina_refund
      * @param bool $preview the action is shown before it runs and runs only with the token of that preview; needs PreviewsReviewAction
-     * @param bool $peopleOnly only a person in the manager runs it; an agent sees and previews it. A kernel without
-     *                         {@see ReviewSources::FEATURES} `people_only` does not know this
+     * @param bool $peopleOnly only a person in the manager runs it; an agent sees it, and previews it if it has a preview.
+     *                         A kernel without {@see ReviewSources::FEATURES} `people_only` does not know this
      */
     public function __construct(
         public string $key,

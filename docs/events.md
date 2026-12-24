@@ -29,6 +29,7 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
 | `afina.PaymentAttemptRefused` | aFina fires | `{reason, order_local_id, method_code, ip, at}` |
 | `afina.FinanceReceiptQuarantined` | aFina fires | `{receipt_id, connection_id, provider, environment, event_type, code, at}` |
 | `afina.PaymentCapturedAfterFailure` | aFina fires | `{payment_id, connection_id, provider, environment, commerce_source, order_local_id, failure_outcome, replaced, at}` |
+| `afina.ExternalMoneyDecided` + `.<source>` | aFina fires | `{source, connection_id, environment, organization, kind, remote_id, allocation_id, movement_id, decision, state, commerce_source, order_local_type, order_local_id, payment_id, ledger_kind, at}` |
 | `evo.SubjectData` | aFina fires, packages answer | see **Data minimisation and data subjects** |
 
 - **`afina.WebhookRejected`** comes from both webhook routes. `route` is the URI template
@@ -53,6 +54,11 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
   such as `unknown_payment`, `binding_mismatch`, `binding_timeout`, `body_hash_mismatch`, `processing_failed` or a
   provider's own code; no notification content, payment or customer. A receipt waiting for its connection's account
   binding (`awaiting_binding`) fires nothing until it times out.
+- **`afina.ExternalMoneyDecided`**: a person decided a review of money recorded in an accounting service. The name
+  fired ends with the source of the movement, such as `afina.ExternalMoneyDecided.zoho`, so a package listens to its own
+  source and is never called for another. Fired once per decision, after it is committed. It never names the person or
+  their reason. It is a hint; see
+  [Telling the package](external-money.md#telling-the-package) for the fields and how to use it.
 - **IP rule.** The IP comes from `request()->ip()` and nothing else: never from `ClientIp::fromServer()`, `REMOTE_ADDR`
   or forwarded headers read directly. Behind a proxy or CDN, the trusted proxy setup (aCloudflare does it for
   Cloudflare) makes `request()->ip()` correct. Outside a request, such as a console worker, `ip` is null. Code
