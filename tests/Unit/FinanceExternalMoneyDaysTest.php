@@ -492,6 +492,22 @@ it('asks nothing after the website changed its time zone', function (string $fro
         ->and($seen[2])->toBe(['2026-12-05', '2026-12-07']);
 })->with(AFINA_DAY_ZONES)->with(AFINA_DAY_ZONES);
 
+it('asks nothing about a row from before the upgrade when the website changes its time zone later', function (string $from, string $to) {
+    $migration = afinaDaySiteMigration();
+    $migration->down();
+    afinaDayAt('2026-12-05T00:00:00.000Z');
+    $seen = afinaDaySeen();
+    $migration->up();
+
+    foreach ([$from, $to] as $zone) {
+        afinaDayZone($zone);
+
+        expect(afinaDayOnly('2026-12-05')->status)->toBe(AdoptionResult::UNCHANGED)
+            ->and(afinaDayAt('2026-12-05T00:00:00.000Z')->status)->toBe(AdoptionResult::UNCHANGED)
+            ->and(afinaDaySeen())->toBe($seen);
+    }
+})->with(AFINA_DAY_ZONES)->with(AFINA_DAY_ZONES);
+
 it('keeps a waiting review through an upgrade and a new time zone, and adopts with the day shown', function (string $zone) {
     $migration = afinaDaySiteMigration();
     $migration->down();
