@@ -10,8 +10,11 @@ final class SecretMask
     /** Field names that hold credentials, matched anywhere in a key. */
     private const SECRET_NAME = '(?:pass(?:word|wd)?|pwd|secret|token|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|authorization|auth|signature|credentials?|cookie|session)';
 
-    /** Permission names such as Stripe's `report_runs_and_report_types_read`: words of letters only, so no token. */
-    private const PERMISSION_NAME = '~^(?:[a-z]{1,20}_){1,12}(?:read|write)$~D';
+    /**
+     * Published permission names of providers that are as long as a token. Exact names only: a password
+     * can have the shape of one. Shorter names are not masked and need no entry.
+     */
+    private const PERMISSION_NAMES = ['report_runs_and_report_types_read', 'report_runs_and_report_types_write'];
 
     /**
      * Replaces the listed secret fields: a set value becomes the mask, an empty one stays empty
@@ -103,7 +106,7 @@ final class SecretMask
     /**
      * Best-effort scrub of free text whose secrets are not known up front, such as
      * an exception message: URL credentials, authorization values, secret-named
-     * key/value pairs and long opaque tokens (not permission names) are masked, whitespace is collapsed
+     * key/value pairs and long opaque tokens (not PERMISSION_NAMES) are masked, whitespace is collapsed
      * and the result is cut to $limit bytes.
      */
     public static function redact(string $text, int $limit = 1000): string
@@ -121,7 +124,7 @@ final class SecretMask
         ], $text) ?? '';
         // Hyphens excluded so UUIDs (event ids) stay readable.
         $text = preg_replace_callback('~[A-Za-z0-9_+/]{32,}={0,2}~',
-            static fn (array $m) => preg_match(self::PERMISSION_NAME, $m[0]) === 1 ? $m[0] : self::MASK, $text) ?? '';
+            static fn (array $m) => in_array($m[0], self::PERMISSION_NAMES, true) ? $m[0] : self::MASK, $text) ?? '';
 
         $text = trim((string) preg_replace('~\s+~u', ' ', $text));
 

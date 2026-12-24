@@ -268,7 +268,7 @@ it('masks only secret-named keys and keeps every other value verbatim', function
     ]);
 });
 
-it('leaves long permission names readable, and still masks tokens shaped like anything else', function () {
+it('leaves known long permission names readable, and masks everything else of that length, also when shaped like one', function () {
     $note = 'The Stripe key lacks the permission report_runs_and_report_types_read (or report_runs_and_report_types_write).';
 
     expect(SecretMask::redact($note))->toBe($note);
@@ -278,6 +278,10 @@ it('leaves long permission names readable, and still masks tokens shaped like an
         str_repeat('abcd', 9) . '==',
         'rk_' . 'live_' . str_repeat('abcdefgh', 4),
         str_repeat('a', 30) . '_read',
+        'correct_horse_battery_staple_never_read',
+        'plum_garden_river_stone_window_write',
+        'my_report_runs_and_report_types_read',
+        'report_runs_and_report_types_read_write',
         'report_runs_and_report_types_read1',
         'Report_Runs_And_Report_Types_Read',
         'report_runs_and_report_types_list',
