@@ -8,7 +8,8 @@ reached, timed out, answers that it is unavailable) it throws `ServiceUnavailabl
 that waits and pauses the consumer instead (see **Service outages**). Any other throwable counts as transient. A
 delivery can run more than once, so subscriber effects must be idempotent on the event id.
 
-- **Bounded runs.** Each run attempts every due delivery at most once, up to `--limit` (default 100). With
+- **Bounded runs.** Each run attempts every due delivery at most once, up to `--limit` (default 100). Deliveries it
+  cannot claim, because they are held or another worker took them, do not count: the run goes on to the ones behind. With
   `--max-seconds=N` it keeps polling for N seconds. The CMS scheduler does not run it: give it its own cron line
   or keep it running under a supervisor.
 - **Planned settings.** A change of accounting settings whose date has come is applied before each pass. While that fails
@@ -59,7 +60,8 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   throws retryable errors during an outage keeps running and spends its attempts. An `inactive` answer pauses the
   consumer at once, and so do `delivery.pause.after_waits` waits in a row without a success. No worker claims a paused
   consumer's deliveries, except one probe delivery every `delivery.pause.probe_minutes` (5 by default), taken by
-  exactly one worker. Any answer to the probe other than a wait lifts the pause: a success, but also an error of that
+  exactly one worker. A worker that can claim no delivery for it (held, or taken by another) leaves the probe due.
+  Any answer to the probe other than a wait lifts the pause: a success, but also an error of that
   one event, such as an unmapped product. The probe delivery then retries or goes dead as usual, and the other
   deliveries go on. The pause state lives in `afina_consumer_pauses` and is shared by every worker.
   `ConsumerPauses::all()` shows it. `DeliveryOperations::resume($consumerId, $actorId, $reason)` lifts a pause at once
@@ -192,9 +194,13 @@ return DeliveryOutcome::park(
 - **Deadline.** The deadline is `$until`, but never later than `delivery.park.max_days` (90) after the delivery was
   first parked. `delivery.park.max_days_by_consumer` overrides this per consumer id, where a key ending in `*`
   matches a prefix. A later park can bring the deadline forward, never push it back. The last check runs at the
-  deadline. If the subscriber parks again then, the delivery goes `dead` with the error code `PARKED_EXPIRED`
+  deadline. A delivery woken before its deadline gets its run even when the worker reaches it later, and so does one
+  woken during a run that began before the deadline and parked after it: it stays `parked` and due, for one more run.
+  If the subscriber parks again then, the delivery goes `dead` with the error code `PARKED_EXPIRED`
   (logged as `parked_expired`) and a remedy. It keeps its park code, reason and subjects, so it does not disappear
   quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
+- **Held for a decision.** A package that stores a person's decision for a parked delivery holds the delivery
+  meanwhile, so the worker cannot expire it in between: see [Hold a delivery](#hold-a-delivery).
 - **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
   `park_checks` (and `wake_pending_at` while a running delivery has a pending wake), and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
   `afina.delivery.list` (`status=parked`, field `park`) and health (`queue.parked`) show them. A `$remedy` (a
@@ -241,6 +247,47 @@ Consumers to move to `park` in their own repositories:
 - aDolibarr: `AWAITING_PAYMENT_RECORD`, which is now a retryable error that spends attempts, parked with a wake on
   the order.
 - aZoho: the payment defer of up to 60 days while the invoice does not exist yet (§16).
+
+### Hold a delivery
+
+`Parking::hold($consumerId, $eventId)` locks one delivery of your consumer until your transaction ends, and returns its
+`DeliveryRecord` as it is now, or null when there is none. `Parking::wakeHeld($delivery)` then makes that delivery run
+again. Both throw a `LogicException` outside a transaction on the kernel's connection.
+
+```php
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\Parking;
+use Illuminate\Support\Facades\DB;
+
+$stored = DB::transaction(function () use ($parking, $consumerId, $eventId, $reviewId, $decision) {
+    $review = DB::table('example_reviews')->where('id', $reviewId)->lockForUpdate()->first(); // 1. your own rows
+    $delivery = $parking->hold($consumerId, $eventId);                                        // 2. the delivery, last
+
+    if ($review?->status !== 'open' || !in_array($delivery?->status, [DeliveryStatus::PARKED, DeliveryStatus::RUNNING], true)) {
+        return false; // expired, cancelled or finished meanwhile: say so instead of storing a decision nothing reads
+    }
+
+    DB::table('example_reviews')->where('id', $reviewId)->update(['status' => 'closed', 'decision' => $decision]);
+
+    return $parking->wakeHeld($delivery);
+});
+```
+
+- **While it is held** the worker can neither claim the delivery nor record an outcome for it, so it cannot expire. The
+  worker goes on with other deliveries on PostgreSQL 9.5, MySQL 8.0.1 and MariaDB 10.6 or later, whose claims skip locked
+  rows; elsewhere it waits for the lock. Only a later event of the same aggregate waits for a held delivery that was
+  settled already. A worker that has just run the held delivery waits to record the outcome, on
+  every database. SQLite locks the whole database. So keep the transaction short, with no remote call in it.
+- **`wakeHeld()`** makes a parked delivery due now. A running one is not interrupted: if it parks, it is due at once, also
+  when its deadline has passed, even if its last check had begun. That is one run per wake: when that run parks past
+  the deadline, the delivery ends `PARKED_EXPIRED`. A subscriber that wakes its own delivery during its run earns
+  none past the deadline; a batch call runs all its deliveries, so waking any of them counts the same. It returns false for any other status and changes nothing.
+- **Order of locks.** Your own rows first, then any events you publish (the stream counter), then the held delivery as the
+  last lock. The kernel's own calls lock the stream counter, the wake signal counter, the wake rows and the delivery in
+  that order, and the worker takes no package row while it holds a delivery, so a holder that takes nothing after the
+  delivery cannot deadlock with them. After `hold()`, do not publish, lock another row, hold a second delivery or
+  call `Parking::wake()` or `DeliveryOperations` in the same transaction. `wakeHeld()` writes only the held row. If
+  other deliveries wait for the same decision, call `Parking::wake($subject)` after the commit.
 
 ## Video
 

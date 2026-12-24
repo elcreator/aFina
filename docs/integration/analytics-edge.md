@@ -178,6 +178,7 @@ constructor; they return read-only objects and change nothing.
 | --- | --- |
 | Deliveries of your consumer by status | `Delivery\DeliveryQueries::statusCounts($consumerId)`: every `DeliveryStatus` value, 0 when none |
 | Your delivery of one event | `DeliveryQueries::find($consumerId, $eventId, $withPayload)`: a `DeliveryRecord` or null |
+| Your delivery of one event, locked while you store a decision it waits for | `Delivery\Parking::hold($consumerId, $eventId)` in your transaction, then `wakeHeld($delivery)`. See [Hold a delivery](../delivery.md#hold-a-delivery) |
 | Whether another consumer has done its part for an event | `DeliveryQueries::statusOf($consumerId, $eventId)`: the status only, or null |
 | Your deliveries by status, event type, source, entity or error text | `DeliveryQueries::list(DeliveryFilter, $limit, $offset)` |
 | Whether your consumer is paused | `DeliveryQueries::pause($consumerId)`: a `ConsumerPauseState` |

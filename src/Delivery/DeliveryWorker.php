@@ -71,7 +71,9 @@ use Psr\Log\LogLevel;
  * Parking (DeliveryOutcome::park(), Parking): a parked delivery costs no attempt, never counts for
  * the wait limit or the pause, and stays unsettled, so later events of its aggregate wait for this
  * consumer. It is due again when an event of a subject it waits on is stored, on its safety recheck
- * or at its deadline; a park answered at or after the deadline buries it with the code `parked_expired`.
+ * or at its deadline; a park answered at or after the deadline buries it with the code `parked_expired`,
+ * unless it was woken during a run that began before the deadline, or by its holder (Parking::wakeHeld()):
+ * then it runs once more.
  */
 final class DeliveryWorker
 {
@@ -88,6 +90,8 @@ final class DeliveryWorker
     /** Signals deleted per statement, and most statements per run(); a full last one prunes again at the next run(). */
     private const SIGNAL_PRUNE_BATCH = 1000;
     private const SIGNAL_PRUNE_BATCHES = 10;
+    /** Due deliveries a probe reads at a time; it reads on while it cannot claim one. */
+    private const PROBE_CANDIDATES = 5;
 
     private ConsumerPauses $pauses;
 
@@ -103,6 +107,9 @@ final class DeliveryWorker
 
     /** When this worker last deleted old wake signals (pruneSignals()). */
     private ?int $signalsPrunedAt = null;
+
+    /** The lock of a claim (RowLocks::skippingHeld()), asked of the server once. */
+    private string|bool|null $claimLock = null;
 
     private string $probeCode = '';
 
@@ -139,7 +146,8 @@ final class DeliveryWorker
     }
 
     /**
-     * One bounded pass: attempts each due delivery at most once, at most $limit of them.
+     * One bounded pass: attempts each due delivery at most once, at most $limit of them. Those it cannot claim (held,
+     * taken by another worker) do not count for the limit, so they never keep the ones behind them from their turn.
      *
      * @param (callable(): bool)|null $shouldStop checked between deliveries
      * @param bool $linger hold partial live batches of consumers that linger (see LaneSubscriberInterface)
@@ -152,29 +160,28 @@ final class DeliveryWorker
         $this->beat($report);
         $this->pruneSignals();
 
-        while (count($seen) < $limit) {
+        while ($report->claimed < $limit) {
+            $tried = count($seen);
             $this->catchUp?->catchUp();
             $handled = $this->subscriptions->handledConsumers();
             $paused = $this->pauses->paused($handled);
-            $claimedAny = $this->probe($paused, $limit, $seen, $report);
 
-            if ($claimedAny) {
+            if ($this->probe($paused, $limit, $seen, $report, $shouldStop)) {
                 $paused = $this->pauses->paused($handled);
             }
 
             $now = Carbon::now();
             $active = array_values(array_diff($handled, array_keys($paused), $this->history->slowed($handled, $now)));
-            $capacity = min($this->roundSize($active), $limit - count($seen));
+            $capacity = min($this->roundSize($active), $limit - $report->claimed);
             $live = $capacity > 0 ? $this->candidates($capacity, $seen, $active, DeliveryLane::LIVE) : [];
             $held = $linger ? $this->lingering($live, count($live) >= $capacity, $now) : [];
             $ready = array_values(array_filter($live, static fn (object $row) => !in_array($row->id, $held, true)));
-            [$stopped, $claimed] = $this->claimAll($ready, DeliveryLane::LIVE, $seen, $report, $shouldStop);
-            $claimedAny = $claimedAny || $claimed > 0;
+            [$stopped] = $this->claimAll($ready, DeliveryLane::LIVE, $seen, $report, $shouldStop);
 
             // History only with what the round has left: one throttled batch per consumer.
             if (!$stopped && count($live) < $capacity) {
                 foreach ($this->history->open($active, $now) as $consumerId) {
-                    $room = $limit - count($seen);
+                    $room = $limit - $report->claimed;
 
                     if ($room < 1) {
                         break;
@@ -190,7 +197,6 @@ final class DeliveryWorker
 
                     [$stopped, $claimed] = $this->claimAll($rows, DeliveryLane::HISTORY, $seen, $report, $shouldStop);
                     $this->history->release($consumerId, count($rows), $claimed, $now);
-                    $claimedAny = $claimedAny || $claimed > 0;
 
                     if ($stopped) {
                         break;
@@ -200,8 +206,9 @@ final class DeliveryWorker
 
             $this->beat($report);
 
-            // Nothing claimable left: the rest is not due, blocked, held or taken by another worker.
-            if ($stopped || !$claimedAny) {
+            // Nothing left to try: the rest is not due, blocked or lingering. A round that claimed nothing goes on.
+            // A stop is asked again here, as a probe that found nothing to claim may have ended on it.
+            if ($stopped || count($seen) === $tried || ($shouldStop !== null && $shouldStop())) {
                 break;
             }
         }
@@ -296,16 +303,41 @@ final class DeliveryWorker
     /** Claims the next due delivery of a consumer that is not paused, without running it; live first. */
     public function claimNext(): ?Lease
     {
-        $handled = $this->subscriptions->handledConsumers();
-        $active = array_values(array_diff($handled, array_keys($this->pauses->paused($handled))));
-        $ids = array_column($this->candidates(1, [], $active, DeliveryLane::LIVE), 'id')
-            ?: array_column($this->candidates(1, [], array_values(array_diff($active, $this->history->paused($active))), DeliveryLane::HISTORY), 'id');
-
-        foreach ($ids as $id) {
-            return $this->claim($id);
+        foreach ($this->dueIds($this->subscriptions->handledConsumers(), $this->batchSize) as $id) {
+            // Null when it is held or taken by another worker: go on to the next one.
+            if (($lease = $this->claim($id)) !== null) {
+                return $lease;
+            }
         }
 
         return null;
+    }
+
+    /**
+     * Ids of due deliveries to try one by one, live lane first, read page by page so that those which cannot be
+     * claimed do not hide the ones behind them. Pauses are read again for each page.
+     *
+     * @param list<string> $consumers
+     * @param int $page deliveries per read
+     * @param list<string> $exclude delivery ids
+     * @param bool $probe the caller holds the consumers' probe slot, so their pause does not hide them
+     * @return \Generator<int, string>
+     */
+    private function dueIds(array $consumers, int $page, array $exclude = [], bool $probe = false): \Generator
+    {
+
+        foreach ([DeliveryLane::LIVE, DeliveryLane::HISTORY] as $lane) {
+            do {
+                $open = $probe ? $consumers : array_values(array_diff($consumers, array_keys($this->pauses->paused($consumers))));
+                $open = $lane === DeliveryLane::HISTORY ? array_values(array_diff($open, $this->history->paused($open))) : $open;
+                $ids = array_column($this->candidates($page, $exclude, $open, $lane), 'id');
+
+                foreach ($ids as $id) {
+                    $exclude[] = $id;
+                    yield $id;
+                }
+            } while ($ids !== []);
+        }
     }
 
     /**
@@ -313,35 +345,42 @@ final class DeliveryWorker
      *
      * @param array<string, Carbon|null> $paused
      * @param list<string> $seen
+     * @param (callable(): bool)|null $shouldStop checked after a delivery it cannot claim
      * @return bool whether a probe delivery was claimed
      */
-    private function probe(array $paused, int $limit, array &$seen, DeliveryReport $report): bool
+    private function probe(array $paused, int $limit, array &$seen, DeliveryReport $report, ?callable $shouldStop): bool
     {
         $now = Carbon::now();
         $claimed = false;
 
         foreach ($paused as $consumerId => $probeAt) {
-            if (count($seen) >= $limit || ($probeAt !== null && $probeAt->greaterThan($now))) {
+            if ($report->claimed >= $limit || ($probeAt !== null && $probeAt->greaterThan($now))) {
                 continue;
             }
 
             // The slot is taken only with a due delivery, so a pass between probes cannot waste it.
-            $ids = array_column($this->candidates(1, $seen, [$consumerId], DeliveryLane::LIVE), 'id')
-                ?: ($this->history->paused([$consumerId]) === [] ? array_column($this->candidates(1, $seen, [$consumerId], DeliveryLane::HISTORY), 'id') : []);
+            $ids = $this->dueIds([$consumerId], self::PROBE_CANDIDATES, $seen, true);
 
-            if ($ids === [] || !$this->pauses->takeProbe($consumerId, $now)) {
+            if (!$ids->valid() || !$this->pauses->takeProbe($consumerId, $now)) {
                 continue;
             }
 
+            $probed = false;
+
+            // Those it cannot claim do not count for the limit: the next pass would start with the same ones.
             foreach ($ids as $id) {
                 $seen[] = $id;
                 $lease = $this->claim($id, $report, true);
 
                 if ($lease === null) {
+                    if ($shouldStop !== null && $shouldStop()) {
+                        break;
+                    }
+
                     continue;
                 }
 
-                $claimed = true;
+                $claimed = $probed = true;
                 $report->claimed++;
                 $this->runStats['probes']++;
                 $this->probing = $lease->deliveryId;
@@ -363,6 +402,13 @@ final class DeliveryWorker
                     'result' => $result,
                     'code' => $this->probeCode,
                 ]]]);
+
+                break; // one probe
+            }
+
+            // Nothing could be claimed, so no probe ran: the next pass may try again at once.
+            if (!$probed) {
+                $this->pauses->releaseProbe($consumerId, $now);
             }
         }
 
@@ -580,9 +626,12 @@ final class DeliveryWorker
         $outcomes = [];
 
         try {
-            $outcomes = $lane === DeliveryLane::HISTORY && $subscriber instanceof LaneSubscriberInterface
-                ? $subscriber->handleHistoryBatch(array_column($ready, 1))
-                : $subscriber->handleBatch(array_column($ready, 1));
+            $outcomes = CurrentDelivery::duringBatch(
+                array_map(static fn (array $r) => $r[0]->deliveryId, $ready),
+                static fn () => $lane === DeliveryLane::HISTORY && $subscriber instanceof LaneSubscriberInterface
+                    ? $subscriber->handleHistoryBatch(array_column($ready, 1))
+                    : $subscriber->handleBatch(array_column($ready, 1)),
+            );
         } catch (\Throwable $e) {
             $failure = self::failure($e);
         }
@@ -702,9 +751,11 @@ final class DeliveryWorker
         $free ??= $this->freeWait($lease, $outcome, $now);
         // Only a dead-on-arrival or parked outcome keeps a remedy; any other outcome replaces the last one.
         $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome),
-            'wake_pending_at' => null];
+            'wake_pending_at' => null, 'wake_held_at' => null];
         $values += self::counted($outcome) ? ['waits' => $lease->waits + 1, 'first_wait_at' => $lease->firstWaitAt ?? $now] : [];
         $code = $outcome->code;
+        $runAgain = null;
+        $wakeable = false;
 
         if ($outcome->kind === DeliveryOutcome::SUCCEEDED) {
             $status = DeliveryStatus::SUCCEEDED;
@@ -728,7 +779,19 @@ final class DeliveryWorker
             ] + $values;
             $code = $code === '' ? DeliveryOutcome::PERMANENT : $code;
         } elseif ($outcome->kind === DeliveryOutcome::PARKED) {
-            [$status, $values, $code] = $this->park($lease, $outcome, $values, $now);
+            $base = $values;
+            [$status, $values, $code] = $this->park($lease, $outcome, $base, $now);
+
+            if ($status === DeliveryStatus::DEAD) {
+                // Woken during a run that began before the deadline: one more run, which begins after it.
+                $wakeable = $lease->claimedAt !== null && $lease->claimedAt < $values['parked_until'];
+                $runAgain = $this->park($lease, $outcome, $base, $now, false);
+
+                if ($wakeable && $this->wokenSince($lease, $outcome)) {
+                    [$status, $values, $code] = $runAgain;
+                    $runAgain = null;
+                }
+            }
         } elseif ($free) {
             $status = DeliveryStatus::RETRY;
             $values += [
@@ -764,10 +827,22 @@ final class DeliveryWorker
             ->where('status', DeliveryStatus::RUNNING);
         // A wake that found this lease running (wake_pending_at, cleared at each claim) makes its park due now. Two
         // statements, not one CASE: MySQL evaluates SET left to right with values already assigned.
-        $update = $status === DeliveryStatus::PARKED
-            ? static fn () => $held()->whereNull('wake_pending_at')->update(['status' => $status] + $values)
-                ?: $held()->update(['status' => $status, 'next_at' => $now] + $values)
-            : static fn () => $held()->update(['status' => $status] + $values);
+        $update = match (true) {
+            // Buried only if no wake that earns another run is marked, checked in the statement that buries it.
+            $runAgain !== null => static function () use ($held, $now, $runAgain, $wakeable, &$status, &$values, &$code) {
+                $updated = $held()->whereNull('wake_held_at')->when($wakeable, static fn (Builder $q) => $q->whereNull('wake_pending_at'))
+                    ->update(['status' => $status] + $values);
+
+                if ($updated === 0 && ($updated = $held()->update(['status' => $runAgain[0], 'next_at' => $now] + $runAgain[1])) > 0) {
+                    [$status, $values, $code] = $runAgain;
+                }
+
+                return $updated;
+            },
+            $status === DeliveryStatus::PARKED => static fn () => $held()->whereNull('wake_pending_at')->update(['status' => $status] + $values)
+                ?: $held()->update(['status' => $status, 'next_at' => $now] + $values),
+            default => static fn () => $held()->update(['status' => $status] + $values),
+        };
         $logs = [];
         $probe = $lease->deliveryId === $this->probing;
         // The service answered the probe with something other than a free wait, such as an error of this one event: it is back.
@@ -871,9 +946,10 @@ final class DeliveryWorker
      * or dead with `parked_expired` once the deadline has come. The attempt is given back either way.
      *
      * @param array<string, mixed> $values
+     * @param bool $expires false: parked past the deadline too, due now, for the run a wake has earned
      * @return array{0: string, 1: array<string, mixed>, 2: string} status, values, log code
      */
-    private function park(Lease $lease, DeliveryOutcome $outcome, array $values, Carbon $now): array
+    private function park(Lease $lease, DeliveryOutcome $outcome, array $values, Carbon $now, bool $expires = true): array
     {
         $parkedAt = $lease->parkedAt === null ? $now->copy() : Carbon::instance($lease->parkedAt);
         // Never later than the deadline of an earlier park, so a subscriber that parks again with a later $until cannot move it.
@@ -890,7 +966,7 @@ final class DeliveryWorker
             'park_release' => $outcome->release === null ? null : json_encode($outcome->release->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
         ];
 
-        if ($deadline->lessThanOrEqualTo($now)) {
+        if ($expires && $deadline->lessThanOrEqualTo($now)) {
             return [DeliveryStatus::DEAD, [
                 'completed_at' => $now,
                 'last_error' => SecretMask::redact("PARKED_EXPIRED: parked as {$outcome->code} since {$parkedAt->copy()->utc()->format('Y-m-d H:i')} UTC"
@@ -911,6 +987,51 @@ final class DeliveryWorker
             'error_code' => $outcome->code,
             'remedy' => Remedy::store($outcome->remedy),
         ] + $values, $outcome->code];
+    }
+
+    /**
+     * Whether an event or a wake signal of a subject of this park came after the claim. Waits first, as syncWakes()
+     * does, for publishers and wakers still in their transaction; a wait that gives up counts as woken, which costs
+     * one more run at most.
+     */
+    private function wokenSince(Lease $lease, DeliveryOutcome $outcome): bool
+    {
+        $db = $this->db();
+        $subjects = $outcome->wakeOn;
+
+        if ($subjects === []) {
+            return false;
+        }
+
+        try {
+            return Parking::withLockWait($db, Parking::SYNC_LOCK_WAIT_SECONDS, fn () => $this->wokenAfterClaim($db, $lease, $subjects));
+        } catch (QueryException $e) {
+            if (!$this->causedByConcurrencyError($e) && !Parking::lockWaitGaveUp($e)) {
+                throw $e;
+            }
+
+            return true;
+        }
+    }
+
+    /**
+     * Whether one of the subjects had an event, or a wake signal for this consumer, after the claim. Call it with a
+     * bounded lock wait (Parking::withLockWait()).
+     *
+     * @param list<Subject> $subjects
+     */
+    private function wokenAfterClaim(DbConnection $db, Lease $lease, array $subjects): bool
+    {
+        // Waits until publishers and wakers in flight have committed, in their lock order.
+        foreach ([OutboxPublisher::STREAM => $lease->streamSeq, Parking::SIGNALS => $lease->signalSeq] as $counter => $seq) {
+            if ($seq !== null) {
+                $db->table('afina_sequences')->where('name', $counter)->sharedLock()->value('value');
+            }
+        }
+
+        return ($lease->streamSeq !== null && Parking::publishedAfter($db, $subjects, $lease->streamSeq))
+            || ($lease->signalSeq !== null && Parking::signalledAfter($db, $subjects, $lease->consumerId, $lease->signalSeq,
+                CurrentDelivery::ownSignals($lease->deliveryId)));
     }
 
     private static function wakeOnJson(DeliveryOutcome $outcome): string
@@ -1009,6 +1130,7 @@ final class DeliveryWorker
                 'event_type' => (string) $event->event_type]], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'park_release' => json_encode($release->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'wake_pending_at' => null,
+            'wake_held_at' => null,
         ] + $park;
     }
 
@@ -1074,17 +1196,8 @@ final class DeliveryWorker
             return;
         }
 
-        // Waits until publishers and wakers in flight have committed, in their lock order.
-        foreach ([OutboxPublisher::STREAM => $lease->streamSeq, Parking::SIGNALS => $lease->signalSeq] as $counter => $seq) {
-            if ($seq !== null) {
-                $db->table('afina_sequences')->where('name', $counter)->sharedLock()->value('value');
-            }
-        }
-
         // An older position than a newer claim's only wakes a delivery that need not have been woken.
-        if (($lease->streamSeq !== null && Parking::publishedAfter($db, $subjects, $lease->streamSeq))
-            || ($lease->signalSeq !== null && Parking::signalledAfter($db, $subjects, $lease->consumerId, $lease->signalSeq,
-                CurrentDelivery::ownSignals($lease->deliveryId)))) {
+        if ($this->wokenAfterClaim($db, $lease, $subjects)) {
             $db->table('afina_deliveries')->where('id', $lease->deliveryId)->where('status', DeliveryStatus::PARKED)
                 ->update(['next_at' => $now]);
         }
@@ -1196,7 +1309,9 @@ final class DeliveryWorker
 
     private function claimLocked(DbConnection $db, string $id, Carbon $now, ?DeliveryReport $report, bool $probe): ?Lease
     {
-        $row = $db->table('afina_deliveries')->where('id', $id)->lockForUpdate()->first();
+        // A row held elsewhere (Parking::hold(), another worker) is left for a later pass where the server can skip it.
+        $this->claimLock ??= RowLocks::skippingHeld($db);
+        $row = $db->table('afina_deliveries')->where('id', $id)->lock($this->claimLock)->first();
         $lane = $row === null ? DeliveryLane::LIVE : (string) $row->lane;
 
         // History rows never wait for an earlier event of their aggregate.
@@ -1219,6 +1334,7 @@ final class DeliveryWorker
                 'remedy' => null,
                 'error_code' => null,
                 'wake_pending_at' => null,
+                'wake_held_at' => null,
                 'updated_at' => $now,
             ]);
 
@@ -1255,6 +1371,7 @@ final class DeliveryWorker
             'answer' => DeliveryAnswer::UNKNOWN,
             // A wake before this claim is seen by this run already.
             'wake_pending_at' => null,
+            'wake_held_at' => null,
             'updated_at' => $now,
         ]);
 
@@ -1263,7 +1380,7 @@ final class DeliveryWorker
                 $row->first_wait_at === null ? null : Carbon::parse($row->first_wait_at),
                 $row->parked_at === null ? null : Carbon::parse($row->parked_at), $row->parked_until === null ? null : Carbon::parse($row->parked_until),
                 (int) $row->park_checks, $streamSeq === null ? null : (int) $streamSeq, ParkRelease::fromStored($row->park_release ?? null),
-                $signalSeq === null ? null : (int) $signalSeq)
+                $signalSeq === null ? null : (int) $signalSeq, $now)
             : null;
     }
 
@@ -1291,20 +1408,32 @@ final class DeliveryWorker
             return false;
         }
 
-        // Status is checked here, not in SQL, so settled rows are locked too (READ COMMITTED unlocks non-matching rows).
-        $statuses = $db->table('afina_deliveries')
-            ->where('consumer_id', $row->consumer_id)
-            ->where('lane', DeliveryLane::LIVE)
-            ->whereIn('event_id', static fn (Builder $q) => $q->select('event_id')->from('afina_events')
-                ->where('source', $event->source)
-                ->where('source_entity_type', $event->source_entity_type)
-                ->where('source_entity_id', $event->source_entity_id)
-                ->where('aggregate_seq', '<', $event->aggregate_seq))
-            ->sharedLock()
-            ->pluck('status')
+        // Read apart, not in a subquery: InnoDB locks every row a locking read examines, and a scan of the consumer's
+        // deliveries would wait for one that is held (Parking::hold()). Earlier events of an aggregate never change.
+        $earlier = $db->table('afina_events')
+            ->where('source', $event->source)
+            ->where('source_entity_type', $event->source_entity_type)
+            ->where('source_entity_id', $event->source_entity_id)
+            ->where('aggregate_seq', '<', $event->aggregate_seq)
+            ->pluck('event_id')
             ->all();
 
-        return array_diff($statuses, DeliveryStatus::SETTLED) !== [];
+        // Status is checked here, not in SQL, so settled rows are locked too (READ COMMITTED unlocks non-matching rows).
+        foreach (array_chunk($earlier, 500) as $chunk) {
+            $statuses = $db->table('afina_deliveries')
+                ->whereIn('event_id', $chunk)
+                ->where('consumer_id', $row->consumer_id)
+                ->where('lane', DeliveryLane::LIVE)
+                ->sharedLock()
+                ->pluck('status')
+                ->all();
+
+            if (array_diff($statuses, DeliveryStatus::SETTLED) !== []) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Class and message only: traces and request bodies stay out of the stored error. */

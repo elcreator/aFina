@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: [hold a delivery](docs/delivery.md#hold-a-delivery) while a person's decision about it is stored.
+  `Parking::hold($consumerId, $eventId)` locks one delivery in the caller's transaction and returns its current
+  `DeliveryRecord`; the worker can neither claim nor expire it meanwhile. `Parking::wakeHeld($delivery)` makes it run again,
+  also past its park deadline, once per wake. Lock the package's own rows and publish events before the hold.
+- Changed: a parked delivery woken while it ran, in a run that began before its park deadline, gets one more run instead of
+  ending `PARKED_EXPIRED` when it parks after the deadline.
+- Changed: the delivery worker skips deliveries locked by another transaction (PostgreSQL 9.5, MySQL 8.0.1, MariaDB
+  10.6 and later) instead of waiting for them. A run, `claimNext()` and a paused consumer's probe go on to the next due
+  delivery, and those that could not be claimed do not count for `--limit`; a probe that could claim none stays due.
+  Migration `2027_01_13_000013_add_afina_delivery_wake_held` (column `wake_held_at` of `afina_deliveries`): run the migrations before the worker starts on this version.
 - Added: agent tools for [questions to an accountant](docs/setup-checks.md#asking-an-accountant): `afina.advice.ask` drafts,
   previews and shares a request, `afina.advice.answers` lists requests and answers (names and texts only for one request),
   `afina.advice.review` accepts or turns down an answer and applies a proposed value only with the token of its preview.
