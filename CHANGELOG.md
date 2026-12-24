@@ -10,7 +10,9 @@
 - Added: [Questions to an accountant](docs/setup-checks.md#asking-an-accountant) on the *Setup* tab. A manager ticks open
   decisions of a connection, names the accountant, previews and shares the questions, opens a page to print, records advice
   given outside aFina and accepts or turns down each answer; a proposed value shows its settings preview and is applied only
-  with its token. Viewers see states and numbers without names, texts or forms. `QuestionnaireAdmin::list()` and `show()`
+  with its token. Viewers get no form: they see states, days, numbers, the questions with their help, choices and examples,
+  each answer's source, date and whether it proposes a value, and the logged event names, but no names, explanations,
+  current or proposed values, references, reasons or actors. `QuestionnaireAdmin::list()` and `show()`
   read for the page; `Questionnaires::list()` also counts the answers.
 - Fixed: an answer to a question about a checkbox setting can propose its value; it was refused, or could not be applied. A draft
   with such a question saved by an earlier version can still be shared, and its preview shows the choices as they will be shared.

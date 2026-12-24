@@ -112,7 +112,11 @@ one connection. Every step needs `afina_manage`:
 2. **Preview and share.** The preview is exactly what the accountant will see: the question, its help, the choices and
    worked examples of the setting, and its current value with secrets masked. It carries no credentials, related settings,
    customers, orders or ids of other connections. Sharing takes the hash of the preview and a last day (30 days ahead unless
-   another is given, at most 90 days ahead, until the end of that day in UTC); when the questions or the value moved since the preview, preview again.
+   another is given, at most 90 days ahead, until the end of that day in UTC). Sharing is refused when the draft or what it
+   shows changed since the preview. When somebody changed the draft, preview it again. When a value or the text of a
+   question moved since the draft was saved, previewing again does not help: it shows the draft as saved, and sharing it
+   stays refused. Use *Change the questions* on the page (the same questions may stay ticked; untick one that is no longer
+   listed), which reads them anew, or draft a new request.
    Sharing records each decision as asked of the accountant, so the list shows *Awaiting response*.
 3. **Answer.** Only the named account, signed in with `afina_advice_answer`, reads and answers it. Anybody else, also an
    administrator or another accountant with the link, is told it does not exist. An answer gives an explanation and may
@@ -163,8 +167,14 @@ one connection. Every step needs `afina_manage`:
 
 **What the section shows.** Each request with its state, accountant, last day and the numbers of answers received and
 waiting for review; for the open one the questions as the accountant sees them, each answer with where it stands, and a log
-of what happened with the actor ids, never the text of an answer. Opening it writes nothing. Those with `afina_view` only see
-the states, days and numbers without any form, and without names, explanations, values, reasons and actors.
+of what happened with the actor ids, never the text of an answer. Opening it writes nothing.
+
+Those with `afina_view` only get no form. They see each request's state, connection, last day and numbers of questions,
+answers received and answers waiting; for an opened one also its reference and revision, the date it applies from, the
+questions (setting, whom to ask, the question, its help, choices and examples, without the current value), for each
+answer its number, question, state, source (the accountant, or entered by a manager), date, revision and whether it
+proposes a value, and from the log each event's name, time, answer number and revision. They see no names or accounts,
+explanations, current or proposed values, references to evidence, reasons or actors.
 
 **Offline review.** A shared request can be exported for the accountant to read away from the site: *Open a page to print*
 shows the questions as the accountant sees them and nothing else, and records that it was exported. Advice received that

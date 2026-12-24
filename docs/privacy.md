@@ -35,8 +35,14 @@ never changed, so a correction is a new row.
 
 [Questions for an accountant](setup-checks.md#asking-an-accountant) (`afina_questionnaires`, `afina_questionnaire_answers`)
 hold the accountant's name, the name of whoever gave advice offline, and their explanations. They are about the owner's
-adviser, follow no data subject and are shown only to those who manage aFina, and to the accountant for their own answers (a viewer of the *Setup* tab sees only states, days and numbers); anything that looks like a secret in an explanation
-or a reference is masked. The questions carry the help of the setting and its current value with secrets masked, never credentials,
+adviser and follow no data subject. Names and explanations are shown to those who manage aFina, and to the accountant
+for their own answers. An agent of a manager gets them too, and with that they go to its AI provider: `afina.advice.answers`
+with `request` returns one request with the names, explanations, references and reasons, and the preview of
+`afina.advice.ask` names the accountant ([through an agent](setup-checks.md#asking-an-accountant)). A viewer of the
+*Setup* tab sees states, days, numbers, the questions with their help, choices and examples, each answer's source, date
+and whether it proposes a value, and the names of the logged events, but no names or accounts, explanations, current or
+proposed values, references, reasons or actors ([what the section shows](setup-checks.md#asking-an-accountant)). Anything
+that looks like a secret in an explanation or a reference is masked. The questions carry the help of the setting and its current value with secrets masked, never credentials,
 customers or orders.
 
 [Approved settings profiles](setting-profiles.md) (`afina_setting_profile_versions`) hold the name of the approver and the

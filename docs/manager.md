@@ -11,7 +11,9 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   The components list names the optional [hosted transport](transport.md) only while one is enabled.
 - **Setup**: what is missing for the accounting work, per connection and environment, with the person who can settle it,
   the next step and what goes on meanwhile. Overview shows the numbers. *Check again* needs the permission to
-  manage ([Setup checks](setup-checks.md)).
+  manage ([Setup checks](setup-checks.md)). The section *Questions to an accountant* lists the requests; with a connection
+  chosen in the filter, a manager drafts, shares and reviews them there, and a viewer sees them without names,
+  explanations, current or proposed values ([Asking an accountant](setup-checks.md#asking-an-accountant)).
 - **Connections**: provider, environment, status (with the last check's reason, the reason and time of its last
   change by the connector and the end of a rate-limit window still in the future), sync mode and whether
   credentials are present, never the credentials or settings. *Add connection* and *Edit* (see **Creating
