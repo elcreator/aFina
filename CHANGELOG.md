@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: one question per payment for a [voucher treatment nobody knows](docs/payment-events.md#a-treatment-decided-later).
+  A capture recorded with the treatment `unknown` opens one review (source `voucher_treatment`) for all connectors together,
+  closed only by choosing a treatment. A payment source that learns it first calls `InternalPayments::decideTreatment()`. The
+  first decision stays. New table `afina_payment_treatments` (migration
+  `2027_01_15_000019_create_afina_finance_payment_treatments`), which also opens the question for earlier such captures.
+- Added: event `PaymentTreatmentDecided` (v1, entity `payment_treatment`), published once when such a treatment is decided.
+  `PaymentCaptured` and its hash do not change.
+- Added: `PaymentRecord`, as `PaymentQueries::forOrder()` returns it, has `$methodCode`, `$treatment` (the one in force, with its
+  role) and `$treatmentDecidedAt`.
 - Added: [Decided by agents](docs/accounting-periods.md#decided-by-agents). When an agent links an accountant's entry to a
   posting or decides to post it as an adjustment, the decision stays in the *Reviews* tab (source `agent_decisions`), with a
   count on *Overview*, until a person confirms or undoes it. Undo makes the posting wait for a new decision (review code
