@@ -18,7 +18,7 @@
         @if($answer['evidence'] !== null)<p class="af-small">{{ $ui->t('ui_advice_evidence', ['text' => $answer['evidence']]) }}</p>@endif
         <p>@if($answer['proposes']){{ $ui->t('ui_questions_proposed') }}: <code>{{ $ui->json($answer['proposed']) }}</code>@else{{ $ui->t('ui_questions_proposes_none') }}@endif</p>
         @if($answer['review'] !== null)
-            <p class="af-small">{{ $ui->t('ui_questions_reviewed', ['time' => $ui->time($answer['review']['at']), 'by' => $answer['review']['actor'], 'reason' => (string) $answer['review']['reason']]) }}
+            <p class="af-small">{{ $ui->t($answer['review']['reason'] === null ? 'ui_questions_reviewed_no_reason' : 'ui_questions_reviewed', ['time' => $ui->time($answer['review']['at']), 'by' => $answer['review']['actor'], 'reason' => (string) $answer['review']['reason']]) }}
                 @if($answer['review']['change'] !== null)<a href="{{ $ui->url(['tab' => 'settings', 'change' => $answer['review']['change']]) }}">{{ $ui->t('ui_questions_change', ['id' => $answer['review']['change']]) }}</a>@endif</p>
         @endif
         @if($answer['late_change'] !== null)

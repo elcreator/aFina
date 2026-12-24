@@ -27,7 +27,7 @@ final class QuestionnaireAdmin
     {
     }
 
-    /** @param array<string, mixed> $a connection, recipient_user_id, recipient, subjects, effective_on, time_zone */
+    /** @param array<string, mixed> $a connection, recipient_user_id, recipient, subjects, effective_on, time_zone, reason (optional) */
     public function draft(array $a): array
     {
         $this->manage(true);
@@ -38,7 +38,7 @@ final class QuestionnaireAdmin
         }
 
         return ['id' => $this->guard(fn (Questionnaires $q) => $q->draft(self::text($a, 'connection', 36), (int) ($a['recipient_user_id'] ?? 0), self::text($a, 'recipient', 191),
-            self::subjects($a), $this->access->actorId(), self::text($a, 'effective_on', 10) ?: null, self::text($a, 'time_zone', 64) ?: null))];
+            self::subjects($a), $this->access->actorId(), self::text($a, 'effective_on', 10) ?: null, self::text($a, 'time_zone', 64) ?: null, self::text($a, 'reason', 500) ?: null))];
     }
 
     /** @param array<string, mixed> $a id, subjects, reason, effective_on, time_zone */
@@ -60,14 +60,13 @@ final class QuestionnaireAdmin
     public function list(array $a): array
     {
         $this->access->require(Permissions::VIEW);
-        [$connection, $environment] = [self::text($a, 'connection', 800), self::text($a, 'environment', 800)];
         $manages = $this->access->can(Permissions::MANAGE);
-        $requests = array_filter($this->guard(fn (Questionnaires $q) => $q->list($connection ?: null)), static fn (array $r) => $environment === '' || $r['environment'] === $environment);
+        $requests = $this->requests($a);
 
         return [
             'installed' => $this->guard(fn (Questionnaires $q) => $q->installed()),
             'can_manage' => $manages,
-            'requests' => array_map(static fn (array $r) => $manages ? $r : array_diff_key($r, ['recipient' => 0, 'recipient_user_id' => 0]), array_values($requests)),
+            'requests' => array_map(static fn (array $r) => $manages ? $r : array_diff_key($r, ['recipient' => 0, 'recipient_user_id' => 0]), $requests),
             'today' => Questionnaires::day(0),
             'default_day' => Questionnaires::day(Questionnaires::DEFAULT_DAYS),
             'last_day' => Questionnaires::day(Questionnaires::MAX_DAYS),
@@ -123,11 +122,11 @@ final class QuestionnaireAdmin
         return $this->guard(fn (Questionnaires $q) => $q->preview(self::text($a, 'id', 24)) + ['answers' => $q->answers(self::text($a, 'id', 24)), 'events' => $q->events(self::text($a, 'id', 24))]);
     }
 
-    /** @param array<string, mixed> $a id, hash, expires_on (left out: 30 days from today) */
+    /** @param array<string, mixed> $a id, hash, expires_on (left out: 30 days from today), reason (optional) */
     public function share(array $a): array
     {
         $this->manage(true);
-        $this->guard(fn (Questionnaires $q) => $q->share(self::text($a, 'id', 24), self::text($a, 'hash', 64), self::text($a, 'expires_on', 10), $this->access->actorId()));
+        $this->guard(fn (Questionnaires $q) => $q->share(self::text($a, 'id', 24), self::text($a, 'hash', 64), self::text($a, 'expires_on', 10), $this->access->actorId(), self::text($a, 'reason', 500) ?: null));
 
         return ['shared' => true];
     }
@@ -186,7 +185,7 @@ final class QuestionnaireAdmin
             throw AdminFailure::invalid('token', 'Applying the value needs the token of its preview: look at the preview again.');
         }
 
-        return $this->guard(fn (Questionnaires $q) => $q->accept((int) ($a['answer'] ?? 0), $this->access->actorId(), self::text($a, 'reason', 500),
+        return $this->guard(fn (Questionnaires $q) => $q->accept((int) ($a['answer'] ?? 0), $this->access->actorId(), $this->reviewReason($a),
             self::text($a, 'token', 200) ?: null));
     }
 
@@ -194,7 +193,7 @@ final class QuestionnaireAdmin
     public function reject(array $a): array
     {
         $this->manage(true);
-        $this->guard(fn (Questionnaires $q) => $q->reject((int) ($a['answer'] ?? 0), $this->access->actorId(), self::text($a, 'reason', 500)));
+        $this->guard(fn (Questionnaires $q) => $q->reject((int) ($a['answer'] ?? 0), $this->access->actorId(), $this->reviewReason($a)));
 
         return ['rejected' => true];
     }
@@ -235,6 +234,114 @@ final class QuestionnaireAdmin
             + ['notice' => $this->t('questionnaire_disagree_not_reversal', self::NOT_REVERSAL)];
     }
 
+    /**
+     * Asking for an agent: drafts a request, shows it as the accountant will see it, and shares what was shown.
+     *
+     * @param array<string, mixed> $a action (draft, preview, share); to draft: as draft(); to share: request, hash, expires_on; reason, confirm
+     */
+    public function ask(array $a): array
+    {
+        $this->manage(false);
+        $action = self::text($a, 'action', 16);
+
+        if ($action === 'draft') {
+            $this->confirmed($a, 'Tell the owner which questions go into the draft, for which connection and accountant, and call again with confirm=true only after they agreed.');
+            $id = $this->draft(['recipient_user_id' => self::number($a, 'recipient_user_id')] + $a)['id'];
+
+            return ['request' => $id, 'shared' => false, 'preview' => $this->askPreview($id)];
+        }
+
+        $id = self::text($a, 'request', 24);
+
+        if ($action === 'preview') {
+            return ['request' => $id, 'preview' => $this->askPreview($id)];
+        }
+
+        if ($action !== 'share') {
+            throw AdminFailure::invalid('action', 'action is draft, preview or share.');
+        }
+
+        $this->confirmed($a, 'Show the owner the preview, the accountant and the last day, and call again with confirm=true only after they agreed.');
+        $this->share(['id' => $id] + $a);
+
+        return ['request' => $id, 'shared' => true, 'expires_at' => $this->guard(fn (Questionnaires $q) => $q->preview($id))['expires_at']];
+    }
+
+    /**
+     * The requests with their answers for an agent, without anybody's name and without free text, which may hold one;
+     * with `request` that one request with its questions, names and texts. Proposed values are masked. Writes nothing.
+     *
+     * @param array<string, mixed> $a request, or connection, environment, waiting, page, limit
+     */
+    public function answersForAgent(array $a): array
+    {
+        $this->manage(false);
+
+        if (($id = self::text($a, 'request', 24)) !== '') {
+            [$request, $answers] = $this->guard(static fn (Questionnaires $q) => [$q->preview($id), $q->answers($id)]);
+
+            return ['request' => array_diff_key($request, ['hash' => 0]) + ['answers' => array_map(fn (array $answer) => $this->agentAnswer($answer, true), $answers)]];
+        }
+
+        $requests = $this->requests($a);
+
+        if (self::flag($a, 'waiting')) {
+            $requests = array_values(array_filter($requests, static fn (array $r) => $r['answers']['waiting'] > 0));
+        }
+
+        $page = max(1, self::number($a, 'page', 1));
+        $limit = min(50, max(1, self::number($a, 'limit', 20)));
+        $shown = array_slice($requests, min($page - 1, 1000) * $limit, $limit);
+
+        return ['total' => count($requests), 'page' => $page, 'requests' => array_map(fn (array $r) => ['counts' => $r['answers'],
+            'answers' => array_map(fn (array $answer) => $this->agentAnswer($answer, false), $this->guard(static fn (Questionnaires $q) => $q->answers($r['id'])))]
+            + array_diff_key($r, ['recipient' => 0, 'recipient_user_id' => 0]), $shown)];
+    }
+
+    /**
+     * Reviewing for an agent. Accepting an answer that proposes a setting value takes two calls: the first gives the
+     * preview with its token and writes nothing, also with confirm=true; the second passes the token. Recording the
+     * advice without the value has to be asked for with `advice_only`, so a forgotten token never does it.
+     *
+     * @param array<string, mixed> $a answer, decision (accept, reject), token, advice_only, reason, confirm
+     */
+    public function review(array $a): array
+    {
+        $this->manage(false);
+        $id = self::number($a, 'answer');
+        $decision = self::text($a, 'decision', 16);
+        $token = self::text($a, 'token', 200);
+        $adviceOnly = self::flag($a, 'advice_only');
+        $call = ['answer' => $id] + $a;
+
+        if (!in_array($decision, ['accept', 'reject'], true)) {
+            throw AdminFailure::invalid('decision', 'decision is accept or reject.');
+        }
+
+        if ($token !== '' && ($adviceOnly || $decision === 'reject')) {
+            throw AdminFailure::invalid('token', 'A token applies the proposed value: leave it out with advice_only or reject.');
+        }
+
+        if ($decision === 'accept' && $token === '' && !$adviceOnly) {
+            $finishes = $this->guard(fn (Questionnaires $q) => $q->checkReview($id, $this->access->actorId()));
+            $preview = $finishes ? null : $this->settingPreview($id);
+
+            if ($preview !== null) {
+                return ['answer' => $id, 'done' => false, 'preview' => $preview];
+            }
+        }
+
+        $this->confirmed($a, 'Tell the owner which answer is accepted or turned down and what that does, and call again with confirm=true only after they agreed.');
+
+        if ($decision === 'reject') {
+            $this->reject($call);
+
+            return ['answer' => $id, 'done' => true, 'status' => Questionnaires::REJECTED, 'change' => null];
+        }
+
+        return ['answer' => $id, 'done' => true] + $this->accept($call);
+    }
+
     /** The request as its recipient reads it. */
     public function open(array $a): array
     {
@@ -252,21 +359,91 @@ final class QuestionnaireAdmin
             self::text($a, 'explanation', 2000), array_key_exists('value', $a), $a['value'] ?? null));
     }
 
+    /**
+     * The requests of list(), with no permission check of its own: the caller has made it.
+     *
+     * @param array<string, mixed> $a connection, environment
+     * @return list<array<string, mixed>>
+     */
+    private function requests(array $a): array
+    {
+        [$connection, $environment] = [self::text($a, 'connection', 800), self::text($a, 'environment', 800)];
+
+        return array_values(array_filter($this->guard(fn (Questionnaires $q) => $q->list($connection ?: null)), static fn (array $r) => $environment === '' || $r['environment'] === $environment));
+    }
+
     /** @return array{preview: ?array<string, mixed>, preview_error: ?string} what applying an answer would change, without the whole settings of the connection */
     private function shownPreview(int $answerId): array
     {
         try {
-            $preview = $this->previewAnswer(['answer' => $answerId])['preview'];
+            return ['preview' => $this->settingPreview($answerId), 'preview_error' => null];
         } catch (AdminFailure $e) {
             return ['preview' => null, 'preview_error' => $e->getMessage()];
         }
+    }
+
+    /** @return ?array<string, mixed> the preview without the whole settings; null when the answer proposes no setting value */
+    private function settingPreview(int $answerId): ?array
+    {
+        $preview = $this->previewAnswer(['answer' => $answerId])['preview'];
 
         foreach ($preview['items'] ?? [] as $i => $item) {
             unset($preview['items'][$i]['current'], $preview['items'][$i]['proposed']);
             $preview['items'][$i]['hides_change'] = array_filter($item['diff'], static fn (array $place) => isset($place['hidden'])) !== [];
         }
 
-        return ['preview' => $preview, 'preview_error' => null];
+        return $preview;
+    }
+
+    /** What the accountant will see, whom it is for, and the hash to share it. */
+    private function askPreview(string $id): array
+    {
+        return $this->guard(fn (Questionnaires $q) => $q->preview($id));
+    }
+
+    /**
+     * @param array<string, mixed> $answer of Questionnaires::answers()
+     * @param bool $personal with names, accounts and free text
+     */
+    private function agentAnswer(array $answer, bool $personal): array
+    {
+        $own = $answer['respondent_user_id'] === $this->access->userId;
+        $review = $answer['review'];
+        $out = [
+            'id' => $answer['id'],
+            'subject' => $answer['subject'],
+            'revision' => $answer['revision'],
+            'source' => $answer['source'],
+            'answered_on' => $answer['answered_on'],
+            'status' => $answer['status'],
+            'proposes' => $answer['proposes'],
+            'proposed' => Questionnaires::masked($answer['subject'], $answer['proposed']),
+            'own' => $own,
+            'can_review' => $answer['status'] === Questionnaires::SUBMITTED && !$own && !($answer['hold']['active'] ?? false),
+            'hold' => $answer['hold'],
+            'review' => $review === null ? null : ['status' => $review['status'], 'change' => $review['change'], 'at' => $review['at']]
+                + ($personal ? ['actor' => $review['actor'], 'reason' => $review['reason']] : []),
+            'disagreed' => $answer['disagreed'],
+            'late_change' => $answer['late_change'],
+        ];
+
+        return $personal ? $out + ['respondent' => $answer['respondent'], 'explanation' => $answer['explanation'], 'evidence' => $answer['evidence']] : $out;
+    }
+
+    /** Agents confirm every write explicitly, also when the owner told them to skip asking: they pass the flag themselves. */
+    private function confirmed(array $a, string $what): void
+    {
+        if (!filter_var($a['confirm'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            throw AdminFailure::invalid('confirm', $what);
+        }
+    }
+
+    /** The reason of a review: the owner may tell an agent to skip it (null, never a filler); the manager screen requires one. */
+    private function reviewReason(array $a): ?string
+    {
+        $reason = self::text($a, 'reason', 500);
+
+        return $reason === '' && $this->access->channel === Access::MCP ? null : $reason;
     }
 
     private function manage(bool $writes): void
@@ -337,6 +514,20 @@ final class QuestionnaireAdmin
         }
 
         return array_values($subjects);
+    }
+
+    /** A whole number, never read out of other text. Without a default it is required. */
+    private static function number(array $a, string $key, ?int $default = null): int
+    {
+        $value = $a[$key] ?? null;
+        $number = $value === null || $value === '' ? $default : filter_var($value, FILTER_VALIDATE_INT, FILTER_NULL_ON_FAILURE);
+
+        return $number ?? throw AdminFailure::invalid($key, "{$key} is a whole number.");
+    }
+
+    private static function flag(array $a, string $key): bool
+    {
+        return filter_var($a[$key] ?? false, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? throw AdminFailure::invalid($key, "{$key} is true or false.");
     }
 
     private static function text(array $a, string $key, int $max): string

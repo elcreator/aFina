@@ -190,6 +190,14 @@ it('accepts advice without a value, plans one for the date of the request and tu
         ->and(($this->section)(['request' => $id]))->toContain('data-answer-status="planned"')->and(($this->mode)())->toBe($before);
 });
 
+it('says that a review an agent recorded has no reason', function () {
+    $id = ($this->shared)();
+    ($this->offline)($id);
+    (new QuestionnaireAdmin($this->app, new Access(1, Access::MCP)))->reject(['answer' => ($this->answer)()]);
+
+    expect(($this->section)(['request' => $id]))->toContain('by mcp:1. No reason was given.')->not->toContain('Reason: </p>');
+});
+
 it('shows an outdated answer without review forms and refuses to accept it', function () {
     $id = ($this->shared)();
     ($this->offline)($id);

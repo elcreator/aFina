@@ -2,10 +2,17 @@
 
 ## Unreleased
 
+- Added: agent tools for [questions to an accountant](docs/setup-checks.md#asking-an-accountant): `afina.advice.ask` drafts,
+  previews and shares a request, `afina.advice.answers` lists requests and answers (names and texts only for one request),
+  `afina.advice.review` accepts or turns down an answer and applies a proposed value only with the token of its preview.
+  They need `afina_manage`. `Questionnaires::accept()` and `reject()` take a null reason, stored as none, when the owner told
+  an agent to skip it; the manager page still requires one. `draft()` and `share()` take an optional reason.
 - Added: [Questions to an accountant](docs/setup-checks.md#asking-an-accountant) on the *Setup* tab. A manager ticks open
   decisions of a connection, names the accountant, previews and shares the questions, opens a page to print, records advice
   given outside aFina and accepts or turns down each answer; a proposed value shows its settings preview and is applied only
-  with its token. Viewers see states and numbers without names, texts or forms. `QuestionnaireAdmin::list()` and `show()`
+  with its token. Viewers get no form: they see states, days, numbers, the questions with their help, choices and examples,
+  each answer's source, date and whether it proposes a value, and the logged event names, but no names, explanations,
+  current or proposed values, references, reasons or actors. `QuestionnaireAdmin::list()` and `show()`
   read for the page; `Questionnaires::list()` also counts the answers.
 - Fixed: an answer to a question about a checkbox setting can propose its value; it was refused, or could not be applied. A draft
   with such a question saved by an earlier version can still be shared, and its preview shows the choices as they will be shared.
