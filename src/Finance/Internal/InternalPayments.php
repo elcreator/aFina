@@ -33,7 +33,8 @@ use Illuminate\Support\Str;
  * reference, `provider_account` empty and the envelope has no connection. One capture per
  * source and reference: a repeat with the same arguments returns the first, other arguments throw.
  * A treatment the source gives is kept in the journal row's metadata and published as `treatment`; without one the
- * event is as it always was.
+ * event is as it always was. A capture whose treatment is unknown opens a question for a person; decideTreatment() answers it
+ * when the source learns the treatment first.
  *
  * refund() records money of such a capture that went back to its source, or that the source took back, as a confirmed
  * afina_refunds row, a journal refund row naming the capture and a canonical `PaymentRefunded` with the gateway shape
@@ -115,6 +116,32 @@ final class InternalPayments
 
             return $existing !== null ? $this->existingRefund($existing, $refund) : throw $e;
         }
+    }
+
+    /**
+     * The source now knows the treatment of a capture it recorded as unknown. Publishes PaymentTreatmentDecided and closes the
+     * question in Reviews, in the caller's transaction; the capture itself does not change. A repeat, and a treatment a person
+     * decided the same way before, returns a duplicate.
+     *
+     * @param string $reference the reference the capture was recorded with
+     * @param string $voucherTreatment one of TreatmentDecisions::TREATMENTS
+     * @throws TreatmentAlreadyDecided when another treatment is in force
+     * @throws FinanceException
+     */
+    public function decideTreatment(string $source, string $reference, string $voucherTreatment, string $actor = '', string $reason = ''): TreatmentDecisionResult
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new FinanceException('A treatment is decided inside the transaction in which its source records it.');
+        }
+
+        if (!$this->providers->hasInternalSource($source)) {
+            throw new FinanceException("Internal payment source {$source} is not registered.");
+        }
+
+        $payment = DB::table('afina_payments')->where('create_operation_key', self::captureKey($source, $reference))->value('uuid')
+            ?? throw new FinanceException("No internal capture {$source}/{$reference} is recorded.");
+
+        return (new TreatmentDecisions($this->publisher))->decide((string) $payment, $voucherTreatment, TreatmentDecisions::SOURCE, $actor, $reason);
     }
 
     /** The `afina_refunds.idempotency_key` of a source's refund reference, whichever capture it refunds. */
@@ -248,6 +275,10 @@ final class InternalPayments
             'causation_id' => $context->causationId,
             'event_id' => $eventId,
         ]);
+
+        if ($capture->treatment?->role === CaptureTreatment::REVIEW) {
+            TreatmentDecisions::ask((int) $payment->id, $now);
+        }
 
         if (!$capture->shopRecorded) {
             OrderMoneyLock::note($payment, [$transaction->fact_id]);

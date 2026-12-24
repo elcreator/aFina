@@ -17,16 +17,38 @@ final class PeriodQueries
     public const POSTINGS = 'afina_postings';
     public const LOG = 'afina_posting_log';
     public const REVIEWS = 'afina_posting_reviews';
+    /** What agents decided and a person has to confirm or undo. */
+    public const DECISIONS = 'afina_posting_decisions';
 
-    /** @param int $openMinutes how long an `open` answer is relied on; a locked one holds until a newer report */
-    public function __construct(private int $openMinutes = 60, private ?string $connection = null)
+    private const MAX_HOLD_HOURS = 720;
+
+    /**
+     * @param int $openMinutes how long an `open` answer is relied on; a locked one holds until a newer report
+     * @param int $holdHours how long an adjustment decided by an agent is held before it is sent; 0 holds none
+     */
+    public function __construct(private int $openMinutes = 60, private ?string $connection = null, private int $holdHours = PeriodRegistry::AGENT_HOLD_HOURS)
     {
     }
 
     /** @param array<string, mixed> $settings the `periods` config section */
     public static function fromSettings(array $settings): self
     {
-        return new self(max(1, (int) ($settings['open_valid_minutes'] ?? 60)));
+        // Not a number of hours: the default, so a mistake never turns the hold off.
+        $hold = filter_var($settings['agent_adjustment_hold_hours'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+
+        return new self(max(1, (int) ($settings['open_valid_minutes'] ?? 60)), holdHours: $hold === false ? PeriodRegistry::AGENT_HOLD_HOURS : min($hold, self::MAX_HOLD_HOURS));
+    }
+
+    /** @internal until when an adjustment that an agent decides now is held; null when none is */
+    public function holdUntil(): ?string
+    {
+        return $this->holdHours < 1 ? null : Timestamp::format(Carbon::now()->addHours($this->holdHours));
+    }
+
+    /** @internal whether the posting is held now, so that a person can still undo what an agent decided */
+    public static function held(object $row): bool
+    {
+        return ($row->held_until ?? null) !== null && $row->held_until > Timestamp::format(Carbon::now());
     }
 
     /** Whether a day can be posted to the ledger, by the newest report. Unknown is not open. */
@@ -134,6 +156,7 @@ final class PeriodQueries
             $row->route, $row->review_code, $row->actor, $row->reason, $row->evidence, $row->reference, $row->rejection, $row->rejected_at,
             array_map(DocumentDeadline::fromArray(...), self::decode($row->deadlines)),
             (bool) $row->adjustable, $row->document_id, Subject::list(self::decode($row->orders)),
+            self::held($row) ? (string) $row->held_until : null, isset($row->decision_id) ? (int) $row->decision_id : null,
         );
     }
 

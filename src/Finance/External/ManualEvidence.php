@@ -8,6 +8,7 @@ use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Payments\ExternalMoneyReports;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -68,16 +69,14 @@ final class ManualEvidence implements ExternalMoneyReports
     public function movement(string $connectionId, string $environment, string $organization, string $kind, string $remoteId, Money $money,
         string $occurredOn, string $evidence, ?string $reference, OrderIdentity $order, string $orderCurrency, ?int $orderTotalMinor, string $label = ''): ExternalMovement
     {
-        $day = \DateTimeImmutable::createFromFormat('!Y-m-d', $occurredOn, new \DateTimeZone('UTC'));
-
-        if ($day === false || $day->format('Y-m-d') !== $occurredOn) {
+        if (!SiteDay::isDay($occurredOn)) {
             throw new FinanceException('The day of a reported movement is a date (YYYY-MM-DD).');
         }
 
         $target = new AdoptionTarget($order, $organization, $orderCurrency, $orderTotalMinor, $this->binding($connectionId, $order), $label);
 
         return new ExternalMovement(self::SOURCE, $connectionId, $environment, $organization, $kind, $remoteId, $money, [$target],
-            basis: ExternalMovement::EVIDENCE, evidence: $evidence, occurredAt: $day->format('Y-m-d\T00:00:00.000\Z'), reference: $reference);
+            basis: ExternalMovement::EVIDENCE, evidence: $evidence, reference: $reference, occurredOn: $occurredOn);
     }
 
     /** The earliest live binding of the order on the connection: the ledger checks it again under its lock. */

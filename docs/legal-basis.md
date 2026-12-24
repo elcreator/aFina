@@ -298,7 +298,8 @@ that person is established, has a permanent address or usually resides (Directiv
 - **Checked:** **unverified** for aFina. The summary follows the entry of the same id in aVoucher's legal basis, which
   quotes the act as read on 2026-12-22; aFina did not read the act again.
 - **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
-- **Used in:** `PaymentContract::VOUCHER_TREATMENTS` (`single_purpose`), `Finance\Internal\CaptureTreatment`;
+- **Used in:** `PaymentContract::VOUCHER_TREATMENTS` (`single_purpose`), `Finance\Internal\CaptureTreatment`,
+  `Finance\Internal\TreatmentDecisions` (a choice offered to a person);
   [Payment events](payment-events.md#treatment), what a consumer does with it.
 
 ## LB-VOUCHER-MPV: multi-purpose voucher
@@ -311,7 +312,8 @@ that person is established, has a permanent address or usually resides (Directiv
 - **Version relied on:** text in force on 2026-01-01
 - **Checked:** **unverified** for aFina, as LB-VOUCHER-SPV.
 - **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
-- **Used in:** `PaymentContract::VOUCHER_TREATMENTS` (`multi_purpose`), `Finance\Internal\CaptureTreatment`;
+- **Used in:** `PaymentContract::VOUCHER_TREATMENTS` (`multi_purpose`), `Finance\Internal\CaptureTreatment`,
+  `Finance\Internal\TreatmentDecisions` (a choice offered to a person);
   [Payment events](payment-events.md#treatment).
 
 `promotional`, `customer_credit` and `unknown` follow no law in aFina: they name what happened to the voucher, and
