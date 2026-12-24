@@ -429,13 +429,13 @@ it('moves no more than is held when the identified refund was failed for a while
         ->and(($this->find)($old->id)->settlements[0]->heldMinor())->toBe(0);
 });
 
-/** 7.00 returned outside aFina, 5.00 of it an aFina refund, for a replacement whose credit note was voided too. */
-function afinaDecisionPartlyIdentified(object $test): array
+/** 7.00 returned outside aFina, 5.00 of it an aFina refund (of 5.00 unless told), for a replacement whose credit note was voided too. */
+function afinaDecisionPartlyIdentified(object $test, int $refunded = 500): array
 {
     $void = static fn (string $note) => afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-15T08:00:00.000Z'));
     $issue = static fn (string $key, int $base, int $vat) => $test->ledger->record(new Correction($test->invoice, 'efaktura', $key, 'EUR', documentId: afinaDecisionNote($test->invoice, $key, $base, $vat)));
     $first = $issue('cn-first', 407, 93);
-    $refund = afinaDecisionRefund($test->payment, 500);
+    $refund = afinaDecisionRefund($test->payment, $refunded);
     $test->ledger->identifySettlement($test->ledger->settle($first->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 1'))->id, $refund);
     $void($first->documentId);
     $test->ledger->withdrawAndReserve($first->id, 'issuer_voided', afinaDecisionCredit($test, 'cn-old', 569, 131));
@@ -466,6 +466,16 @@ it('moves a partly identified external refund with its identified part, and tell
     // Another refund of the payment may be the 2.00: what is open is not known.
     afinaDecisionRefund($this->payment, 200);
     expect($open())->toBeNull();
+});
+
+it('moves no more of a partly identified external refund as the refund than was identified, also when the refund has more', function () {
+    [$old, $external, $refund, $withdraw] = afinaDecisionPartlyIdentified($this, 700);
+    $withdraw();
+    $new = $this->ledger->record(afinaDecisionCredit($this, 'cn-new', 569, 131));
+    $moved = $this->decisions->move($old->id, $external->id, $new->id, ($this->seen)($old->id), 'manager:7');
+
+    expect([$moved->amountMinor, $moved->identifiedAs, $moved->identifiedMinor])->toBe([700, $refund, 500])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::CORRECT, 200, null]]);
 });
 
 it('asks only about the part of a partly identified external refund that no standing correction uses', function (string $action) {

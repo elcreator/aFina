@@ -1536,12 +1536,12 @@ it('keeps an identified external refund with the replacement that takes it over'
         ->and(afinaCorrectionDuties($this))->toBe([]);
 });
 
-/** 500 returned outside aFina for a voided credit, identified as a refund of that size, and the replacement reserved for it. */
-function afinaIdentifiedAndReplaced(object $test, int $base, int $vat): array
+/** 500 returned outside aFina for a voided credit, identified as a refund (of that size unless told), and the replacement reserved for it. */
+function afinaIdentifiedAndReplaced(object $test, int $base, int $vat, int $refunded = 500): array
 {
     $credit = afinaVoidedCredit($test, 'ef-cn-1', 407, 93);
     $external = $test->ledger->settle($credit->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
-    $refund = afinaCorrectionRefund($test->payment, 500);
+    $refund = afinaCorrectionRefund($test->payment, $refunded);
     $test->ledger->identifySettlement($external->id, $refund, 'fakturoid');
     $test->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($test->credit)('ef-cn-2', $base, $vat));
 
@@ -1597,6 +1597,16 @@ it('leaves an identified settlement standing when other corrections use the refu
         ->and((new CorrectionQueries())->find($old->id)->settlements[0]->heldMinor())->toBe(500)
         ->and(DB::table('afina_document_correction_moves')->count())->toBe(0)
         ->and(afinaCorrectionDuties($this))->toBe([]);
+});
+
+it('identifies no more of a larger replacement than was identified, also when the refund has more', function () {
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 569, 131, 700);
+    $taken = $this->ledger->settle($replacement->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 700, 'EUR', evidence: 'statement 2027-01'));
+
+    // Only 500 was told to be the refund: the other 200 of each stay apart, and a correction is due for those of the refund.
+    expect([$taken->amountMinor, $taken->identifiedAs, $taken->identifiedMinor])->toBe([700, $refund, 500])
+        ->and((new CorrectionQueries())->find($old->id)->settlements[0]->heldMinor())->toBe(0)
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 200, null, $refund]]);
 });
 
 it('counts a refund named by a withdrawn correction and its replacement once against the payments', function () {
