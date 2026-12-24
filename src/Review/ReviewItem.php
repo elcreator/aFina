@@ -22,10 +22,15 @@ final readonly class ReviewItem
      * @param string|null $deadline the last day to decide, as YYYY-MM-DD
      * @param string $consequence what happens while nobody decides, as finished text like $pending
      * @param string $pending what was decided already and waits
+     * @param bool $pagedDetails the review may have more than LIST_DETAILS details: lists show the first ones and the page of
+     *        the review all of them. Needs ShowsReviewCase or ResolvesWithAction. Without it the rest is dropped
      */
     public const MAX_ID_BYTES = 1024;
     public const MAX_ACTIONS = 10;
     public const MAX_LINKS = 6;
+    public const LIST_DETAILS = 20;
+    public const DETAILS_PAGE = 50;
+    public const MAX_DETAILS = 1000;
     public const CLOSABLE_ANY = 'any';
     public const CLOSABLE_ACTIONS_ONLY = 'actions_only';
 
@@ -46,7 +51,12 @@ final readonly class ReviewItem
         public ?string $deadline = null,
         public string $consequence = '',
         public string $pending = '',
+        public bool $pagedDetails = false,
     ) {
+        if ($pagedDetails && count($details) > self::MAX_DETAILS) {
+            throw new \InvalidArgumentException('A review has at most ' . self::MAX_DETAILS . ' details.');
+        }
+
         self::assertExtras($links, $deadline);
 
         // the id goes back to resolve()/dismiss() as shown, so it is never cut: a source keeps it within the limit
@@ -107,14 +117,14 @@ final readonly class ReviewItem
         return null;
     }
 
-    /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>, actions: list<array{key: string, label: string, confirm: string, needs_confirm: bool}>, closable_by: string, links?: list<array{label: string, url: string}>, deadline?: string, consequence?: string, pending?: string} the last four only when set */
+    /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>, actions: list<array{key: string, label: string, confirm: string, needs_confirm: bool}>, closable_by: string, links?: list<array{label: string, url: string}>, deadline?: string, consequence?: string, pending?: string, details_total?: int} the last five only when set */
     public function toArray(): array
     {
         $details = [];
 
-        foreach (array_slice($this->details, 0, 20, true) as $key => $value) {
+        foreach (array_slice($this->details, 0, self::LIST_DETAILS, true) as $key => $value) {
             if (is_scalar($value) || $value === null) {
-                $details[mb_substr((string) $key, 0, 64)] = SecretMask::redact(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value, 300);
+                $details[mb_substr((string) $key, 0, 64)] = self::shownDetail($value);
             }
         }
 
@@ -133,6 +143,31 @@ final readonly class ReviewItem
             'deadline' => (string) $this->deadline,
             'consequence' => SecretMask::redact($this->consequence, 500),
             'pending' => SecretMask::redact($this->pending, 500),
-        ], static fn (array|string $v) => $v !== [] && $v !== '');
+        ], static fn (array|string $v) => $v !== [] && $v !== '')
+            + ($this->pagedDetails && count($this->details) > self::LIST_DETAILS ? ['details_total' => count($this->details)] : []);
+    }
+
+    /**
+     * All details, a page (from 1) at a time, masked like the ones in the list.
+     *
+     * @return array{rows: list<array{name: string, value: string}>, page: int, has_more: bool, total: int}
+     */
+    public function detailsPage(int $page = 1): array
+    {
+        $from = (max(1, $page) - 1) * self::DETAILS_PAGE;
+        $rows = [];
+
+        foreach (array_slice($this->details, $from, self::DETAILS_PAGE, true) as $key => $value) {
+            if (is_scalar($value) || $value === null) {
+                $rows[] = ['name' => mb_substr((string) $key, 0, 64), 'value' => self::shownDetail($value)];
+            }
+        }
+
+        return ['rows' => $rows, 'page' => max(1, $page), 'has_more' => count($this->details) > $from + self::DETAILS_PAGE, 'total' => count($this->details)];
+    }
+
+    private static function shownDetail(string|int|float|bool|null $value): string
+    {
+        return SecretMask::redact(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value, 300);
     }
 }

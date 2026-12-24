@@ -9,6 +9,14 @@ namespace Elcreator\aFina\Review;
  */
 final class ReviewSources
 {
+    /**
+     * What this version of aFina does with a review beyond the basics. A package that also runs on an older one, where the
+     * constant is missing, asks before it relies on a feature:
+     *
+     *     defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true)
+     */
+    public const FEATURES = ['preview', 'table', 'paged_details', 'number_input', 'notice', 'people_only'];
+
     /** @var array<string, ReviewSource> */
     private array $sources = [];
 

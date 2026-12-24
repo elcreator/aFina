@@ -46,7 +46,7 @@ final class ModuleController
         'issuers' => ['environment', 'edit', 'order'],
         'obligations' => ['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'],
         'settings' => ['before', 'change'],
-        'reviews' => ['source', 'code', 'page', 'case'],
+        'reviews' => ['source', 'code', 'page', 'case', 'details_page'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
@@ -252,9 +252,33 @@ final class ModuleController
 
     public function reviewAct(Request $request): HttpResponse
     {
-        return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [
-            $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'reason', 'confirm']) + ['inputs' => $in['inputs'] ?? []]), 'review_acted', null, ['case' => null],
-        ]);
+        return $this->change($request, 'reviews', static function (Operations $o, array $in) {
+            $done = $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'preview_token', 'reason', 'confirm']) + ['inputs' => $in['inputs'] ?? []]);
+
+            return [$done, 'review_acted', null, ['case' => null, 'details_page' => null, 'note' => isset($done['notice']) ? FlashedNotice::keep($done['notice']) : null]];
+        }, fn (AdminFailure $e) => isset($request->request->all()['preview_token']) ? $this->previewPage($request, $e) : null);
+    }
+
+    /** What an action would do, with the form that runs it. Changes nothing; a POST, so that no input is in an address. */
+    public function reviewPreview(Request $request): HttpResponse
+    {
+        return $this->previewPage($request);
+    }
+
+    /** The preview as it is now, under the refusal of the action when there is one; else the tab with the refusal. */
+    private function previewPage(Request $request, ?AdminFailure $failure = null): HttpResponse
+    {
+        $in = $request->request->all();
+        parse_str(self::scalar($in['return'] ?? ''), $back);
+        $query = ['tab' => 'reviews'] + self::filters('reviews', $back);
+
+        try {
+            $shown = $this->operations()->reviewPreview(self::pick($in, ['source', 'id', 'action']) + ['inputs' => $in['inputs'] ?? []]);
+        } catch (AdminFailure $e) {
+            return $this->page($request, $query, $failure ?? $e, $in);
+        }
+
+        return $this->page($request, $query, $failure, $in, data: ['preview' => $shown, 'confirm_all_actions' => $this->operations()->confirmAllReviewActions()]);
     }
 
     /** Shows one review with the personal values of both sides, read for this answer only. */
@@ -613,8 +637,9 @@ final class ModuleController
      *
      * @param callable(Operations, array<string, mixed>): array{0: array, 1: string, 2?: ?int, 3?: array<string, ?string>} $call the
      *        result, the notice, a count and filters to change (null drops one)
+     * @param ?callable(AdminFailure): ?HttpResponse $refused another page for a refusal than the tab
      */
-    private function change(Request $request, string $tab, callable $call): HttpResponse
+    private function change(Request $request, string $tab, callable $call, ?callable $refused = null): HttpResponse
     {
         parse_str((string) self::scalar($request->request->get('return')), $back);
         $query = ['tab' => $tab] + self::filters($tab, $back);
@@ -622,7 +647,7 @@ final class ModuleController
         try {
             $result = $call($this->operations(), $request->request->all());
         } catch (AdminFailure $e) {
-            return $this->page($request, $query, $e, $request->request->all());
+            return ($refused === null ? null : $refused($e)) ?? $this->page($request, $query, $e, $request->request->all());
         }
 
         if (in_array($tab, self::SETTING_TABS, true)) {
@@ -713,6 +738,7 @@ final class ModuleController
             'canRefund' => $access->can(Permissions::REFUND),
             'canCapture' => $access->can(Permissions::CAPTURE),
             'notice' => $notice,
+            'note' => $notice === null ? null : FlashedNotice::take($query['note'] ?? null),
             'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,
             'failure' => $failure,
             'old' => array_map('strval', array_filter($old, 'is_scalar')),

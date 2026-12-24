@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: [previews, tables and notices of reviews](docs/integration/operator.md#previews-tables-and-notices), all optional for a package. An action
+  can have a preview (`PreviewsReviewAction`) and then runs only with its token, which is refused once an input or what the
+  preview shows has changed. An action can be for people only: `afina.review.act` refuses to run it, and previews it if it has a preview. An
+  input can be a `number`, checked as a decimal string with a scale and limits. A source can return a notice after an action
+  (`ResolvesWithNotice`), a review can carry a plain table (`ReviewTable`) and more than 20 details (`pagedDetails`).
+  `afina.review.list` reads one review with `source` and `case`. `ReviewSources::FEATURES` tells a package what this version
+  can do. Sources built for earlier versions run unchanged.
 - Added: [money of an unlinked invoice](docs/external-money.md#an-unlinked-invoice). The money ledger keeps the invoice
   each movement was adopted through, and `ExternalMoneyLedger::unbound($invoice, $order, $reason)` acts on the
   movements of an invoice that is no longer the order's: a payment opens the review `EXTERNAL_MONEY_UNBOUND` and
