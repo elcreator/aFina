@@ -1,6 +1,9 @@
 <?php
 
 use Carbon\Carbon;
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
@@ -29,6 +32,7 @@ use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Security\Permissions;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -36,6 +40,7 @@ use Illuminate\Translation\FileLoader;
 use Illuminate\Translation\Translator;
 
 require_once __DIR__ . '/../finance.php';
+require_once __DIR__ . '/../mcp.php';
 
 /** A gift card payment of 25.00 EUR; $treatment null: the source gives none. */
 function afinaVoucherCapture(string $reference = 'use-1', ?string $treatment = 'unknown', string $order = '813', string $environment = 'live'): InternalCaptureResult
@@ -179,6 +184,16 @@ it('keeps the first decision, whoever made it', function () {
         ->and(DB::table('afina_payment_treatments')->value('actor'))->toBe('manager:7');
 });
 
+it('reads the capture and the question with a lock before it decides, so of two decisions at once one is heard', function () {
+    afinaVoucherCapture();
+    $statements = afinaLockedStatements();
+    afinaDecideBySource('use-1', 'multi_purpose');
+    $locked = array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'for update'));
+
+    expect(array_filter($locked, static fn (string $sql) => str_contains($sql, 'afina_transactions')))->not->toBe([])
+        ->and(array_filter($locked, static fn (string $sql) => str_contains($sql, 'afina_payment_treatments')))->not->toBe([]);
+});
+
 it('closes the review with a treatment only', function (string $how) {
     $capture = afinaVoucherCapture();
 
@@ -308,6 +323,32 @@ it('records captures before the migration ran, which then asks about the unknown
 
     $migration->up();
     expect(afinaTreatmentReviews()->openCount())->toBe(0);
+});
+
+it('takes the decision in the Reviews tab and refuses to close the review without one', function () {
+    $this->app->singleton(ReviewSources::class);
+    (new FinanceServiceProvider($this->app))->register();
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard'); // the provider made a new registry
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $operations = new Operations($this->app, new Access(AFINA_MCP_MANAGER));
+    $capture = afinaVoucherCapture();
+    $args = ['source' => TreatmentReviews::KEY, 'id' => $capture->paymentId, 'reason' => 'Asked the accountant.', 'confirm' => 'true'];
+    $listed = static fn () => array_values(array_filter($operations->reviews([])['sources'], static fn (array $s) => $s['source'] === TreatmentReviews::KEY))[0]['items'];
+
+    expect(array_column($listed()[0]['actions'], 'key'))->toBe(TreatmentDecisions::TREATMENTS)
+        ->and(fn () => $operations->reviewDismiss($args))->toThrow(AdminFailure::class)
+        ->and(fn () => $operations->reviewResolve($args))->toThrow(AdminFailure::class)
+        ->and(fn () => $operations->reviewAct(['action' => 'multi_purpose', 'confirm' => ''] + $args))->toThrow(AdminFailure::class)
+        ->and(afinaTreatmentEvents())->toBe([]);
+
+    $operations->reviewAct(['action' => 'multi_purpose'] + $args);
+    $row = DB::table('afina_payment_treatments')->first();
+
+    expect($listed())->toBe([])
+        ->and([$row->voucher_treatment, $row->reason])->toBe(['multi_purpose', 'Asked the accountant.'])
+        ->and($row->actor)->toEndWith(':' . AFINA_MCP_MANAGER)
+        ->and(afinaTreatmentEvents())->toHaveCount(1)
+        ->and(fn () => $operations->reviewAct(['action' => 'promotional'] + $args))->toThrow(AdminFailure::class);
 });
 
 it('registers the review source with Finance', function () {
