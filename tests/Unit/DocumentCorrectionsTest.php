@@ -1609,6 +1609,25 @@ it('identifies no more of a larger replacement than was identified, also when th
         ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 200, null, $refund]]);
 });
 
+it('does not count a refund as held once its settlement was taken over while the refund was failed', function () {
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 407, 93);
+    afinaCorrectionPaid($this, 12300);
+    $open = fn (): ?int => (new CorrectionQueries())->openMinor(DB::connection(), DB::table('afina_documents')->where('uuid', $this->invoice)->first());
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'failed']);
+    $taken = $this->ledger->settle($replacement->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'confirmed']);
+
+    // No settlement holds the refund, and it may be the same money: a correction is due, and what is open is not known.
+    expect($taken->identifiedAs)->toBeNull()
+        ->and((new CorrectionQueries())->find($old->id)->settlements[0]->heldMinor())->toBe(0)
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 500, null, $refund]])
+        ->and($open())->toBeNull();
+
+    $this->ledger->identifySettlement($taken->id, $refund);
+
+    expect(afinaCorrectionDuties($this))->toBe([])->and($open())->toBe(0);
+});
+
 it('counts a refund named by a withdrawn correction and its replacement once against the payments', function () {
     // 3075 refunded through aFina and named twice; 1000 more refunded and told as an external refund too.
     $refund = afinaCorrectionRefund($this->payment, 3075);

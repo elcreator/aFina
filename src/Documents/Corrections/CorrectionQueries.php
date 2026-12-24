@@ -340,9 +340,10 @@ final class CorrectionQueries
 
         foreach ($records as $r) {
             foreach ($r->settlements as $s) {
-                // Money refunded for a withdrawn correction is in the payment totals too, also a part moved or released since.
+                // Money refunded for a withdrawn correction is in the payment totals too, also a part moved or released since as
+                // that refund; not one moved as other money while the refund was failed.
                 if ($confirmed($s)) {
-                    self::hold($viaAfina[(string) $s->refundId()], $r->status === CorrectionRecord::WITHDRAWN, $r->id, $s->refundMinor());
+                    self::hold($viaAfina[(string) $s->refundId()], $r->status === CorrectionRecord::WITHDRAWN, $r->id, $s->heldRefundMinor() + $s->freedRefundMinor);
                 }
 
                 $external += $r->status !== CorrectionRecord::WITHDRAWN ? $unidentified($s) : 0;
@@ -769,8 +770,11 @@ final class CorrectionQueries
             $refund = self::refundOf($r);
 
             if ($refund !== null && in_array($refund, $uuids, true)) {
+                $moved = $moves[(int) $r->id] ?? ['freed' => 0, 'refund' => 0];
+                // Moved as money of no refund while the refund was failed: gone all the same.
+                $freed = max($moved['refund'], self::refundMinorOf($r) - ((int) $r->amount_minor - $moved['freed']));
                 $out[] = ['refund' => $refund, 'correction' => (int) $r->correction_id, 'amount' => self::refundMinorOf($r), 'withdrawn' => $r->status === CorrectionRecord::WITHDRAWN,
-                    'freed' => $moves[(int) $r->id]['refund'] ?? 0, 'moved' => $moves[(int) $r->id]['moved'] ?? 0];
+                    'freed' => $freed, 'moved' => $moves[(int) $r->id]['moved'] ?? 0];
             }
         }
 
