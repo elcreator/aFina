@@ -242,6 +242,9 @@ return [
         // How long an `open` answer of the accounting system is relied on. Older than this the period is unknown until
         // the package asks again. A locked period stays locked until a newer answer says otherwise.
         'open_valid_minutes' => 60,
+        // Hours an adjustment that an agent decided is held before it is sent, so that a person can undo it. A person can
+        // release it at once. 0 holds none, 720 is the most. Counted from the decision: a change is for later ones.
+        'agent_adjustment_hold_hours' => \Elcreator\aFina\Periods\PeriodRegistry::AGENT_HOLD_HOURS,
     ],
 
     // Which service issues the invoices of an order when several packages do (aZoho, aFinaFakturoid,

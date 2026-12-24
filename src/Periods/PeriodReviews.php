@@ -7,10 +7,13 @@ use Elcreator\aFina\Documents\DocumentDeadline;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\WatchedDeadline;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
+use Elcreator\aFina\Review\ResolvesWithNotice;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewActionInput;
+use Elcreator\aFina\Review\ReviewDecision;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aFina\Review\ReviewNotice;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -20,7 +23,7 @@ use Illuminate\Support\Facades\DB;
  * unknown. Every case closes by a named decision with its evidence only. The id is the review's own row: when the
  * facts change, the review is replaced and a late decision closes nothing.
  */
-final class PeriodReviews implements ResolvesWithActionInputs
+final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotice
 {
     public const KEY = 'periods';
 
@@ -106,11 +109,20 @@ final class PeriodReviews implements ResolvesWithActionInputs
 
     public function resolveWithInputs(string $id, string $action, string $actor, string $reason, array $inputs): void
     {
-        if (!ctype_digit($id) || strlen($id) > 18) {
+        $this->resolveWithNotice(new ReviewDecision($id, $action, $actor, $reason, $inputs));
+    }
+
+    /** Tells an agent that a person can undo its decision, and until when nothing is sent. */
+    public function resolveWithNotice(ReviewDecision $decision): ?ReviewNotice
+    {
+        if (!ctype_digit($decision->id) || strlen($decision->id) > 18) {
             throw new ReviewException('The period review is unknown.');
         }
 
-        $this->registry->decide((int) $id, $action, $actor, $reason, $inputs);
+        $posting = $this->registry->decide((int) $decision->id, $decision->action, $decision->actor, $decision->reason, $decision->inputs);
+
+        return $posting->agentDecision === null ? null : new ReviewNotice(ReviewNotice::INFO, $posting->heldUntil === null
+            ? $this->text('review_agent_listed') : $this->text('review_agent_held', ['until' => AgentDecisions::shown($posting->heldUntil)]));
     }
 
     private function installed(): bool
