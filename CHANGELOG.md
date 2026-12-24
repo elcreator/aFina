@@ -11,8 +11,8 @@
   `EXTERNAL_MONEY_CASH_REDATED`, which names both days; Finance keeps its amount and day and sends no event. A person can
   only settle it, and the day back at the adopted one closes it. When the amount changed too,
   `EXTERNAL_MONEY_CASH_CHANGED` opens and names both days. A new day of a credit or write-off is recorded without a
-  review, and money that still waits is adopted with the latest day. Packages can check for the constant
-  `ExternalMoneyLedger::CASH_REDATED`. Migration `2027_01_13_000001`.
+  review, and money that still waits is adopted with the latest day, after a new look at its review. Packages can check
+  for the constant `ExternalMoneyLedger::CASH_REDATED`. Migration `2027_01_13_000001`.
 - Added: [the package learns of a person's decision on external money](docs/external-money.md#telling-the-package). After
   a decision of an `external_money` review is committed, aFina fires `afina.ExternalMoneyDecided.<source>` once, with the
   movement's identity, the decision, the new state, the order and the payment, never the person or the reason. Only
