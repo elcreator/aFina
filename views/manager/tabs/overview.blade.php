@@ -35,6 +35,13 @@
                 <p class="af-small"><a href="{{ $ui->url(['tab' => 'setup']) }}">{{ $ui->t('ui_setup_link') }}</a></p>
             </div>
         @endif
+        @if(($h['reviews_open'][\Elcreator\aFina\Periods\AgentDecisions::KEY] ?? 0) > 0)
+            <div class="af-card">
+                <h3>{{ $ui->t('review_agent_decisions') }}</h3>
+                <p><span class="af-badge is-warn">{{ $ui->t('ui_agent_decisions_open', ['n' => $h['reviews_open'][\Elcreator\aFina\Periods\AgentDecisions::KEY]]) }}</span></p>
+                <p class="af-small"><a href="{{ $ui->url(['tab' => 'reviews', 'source' => \Elcreator\aFina\Periods\AgentDecisions::KEY]) }}">{{ $ui->t('ui_agent_decisions_link') }}</a></p>
+            </div>
+        @endif
         <div class="af-card">
             <h3>{{ $ui->t('ui_queue') }}</h3>
             <dl>

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: [Decided by agents](docs/accounting-periods.md#decided-by-agents). When an agent links an accountant's entry to a
+  posting or decides to post it as an adjustment, the decision stays in the *Reviews* tab (source `agent_decisions`), with a
+  count on *Overview*, until a person confirms or undoes it. Undo makes the posting wait for a new decision (review code
+  `DECISION_UNDONE` when nothing else stands against it); it is refused while the entry is on its way or posted.
+- Changed: an adjustment decided by an agent is held for `periods.agent_adjustment_hold_hours` (24 by default, 0 for none)
+  before it is sent; a person can release it at once. The posting is `waiting` with the code `DECISION_HELD`, so connectors
+  need no change; `PostingRecord::$heldUntil` tells them when to try again. Migration `2027_01_15_000002`; until it runs,
+  agents' decisions are neither listed nor held.
 - Changed: [days of external money follow the website's time zone](docs/external-money.md#days-and-time-zones), not UTC.
   `ExternalMoneyLedger` compares and shows the day of a movement at the website and keeps it with the time zone it was
   taken in. Neither the upgrade nor a later change of the website's time zone opens a review for a day nobody changed;

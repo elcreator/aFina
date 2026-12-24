@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Periods;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Advice\DecisionEvidence;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Documents\DocumentDates;
@@ -29,7 +30,10 @@ use Illuminate\Support\Str;
  * The source's dates are never changed. A posting that meets a locked period waits for a person or for a newer
  * report that says open. aFina never opens a period, and never moves a posting to another day by itself.
  *
- * Locks go from the ledger to the posting to its review.
+ * An adjustment or a linked entry that an agent decided stays listed (AgentDecisions) until a person confirms or undoes it,
+ * and such an adjustment is held for a while before begin() hands it out.
+ *
+ * Locks go from the ledger to the posting to its review, and then to the agent's decision.
  */
 final class PeriodRegistry
 {
@@ -41,6 +45,17 @@ final class PeriodRegistry
     public const REFUSED = 'PERIOD_REFUSED';
     /** Nobody knows whether the period is open, and the accounting system would not refuse. */
     public const UNKNOWN = 'PERIOD_UNKNOWN';
+    /** A person undid an agent's decision and nothing else stands against the posting. It never goes on by itself then. */
+    public const UNDONE = 'DECISION_UNDONE';
+    /** Not a review: an agent's adjustment that is not sent yet, so that a person can still undo it. */
+    public const HELD = 'DECISION_HELD';
+
+    /** How long an agent's adjustment is held unless `periods.agent_adjustment_hold_hours` says otherwise. The only place of this default. */
+    public const AGENT_HOLD_HOURS = 24;
+
+    private const OUTCOMES = [AgentDecisions::CONFIRM => 'confirmed', AgentDecisions::UNDO => 'undone'];
+
+    private const NO_DECISION = ['route' => null, 'route_date' => null, 'actor' => null, 'reason' => null, 'evidence' => null, 'held_until' => null, 'decision_id' => null];
 
     private PeriodQueries $queries;
 
@@ -179,7 +194,8 @@ final class PeriodRegistry
                 return $row;
             }
 
-            $this->log($db, $row, 'sending', ['date' => PeriodQueries::postingDate($row)?->toArray(), 'route' => $row->route, 'period' => PeriodQueries::decode($row->period)]);
+            $this->log($db, $row, 'sending', ['date' => PeriodQueries::postingDate($row)?->toArray(), 'route' => $row->route, 'period' => PeriodQueries::decode($row->period)]
+                + (isset($row->decision_id) ? ['decision' => (int) $row->decision_id] : []));
 
             return $this->update($db, $row, ['status' => PostingRecord::SENDING]);
         });
@@ -216,11 +232,18 @@ final class PeriodRegistry
                 throw new PeriodException(PeriodException::STATE, $sent === null ? 'The attempt was not begun.' : 'Another attempt is on its way.');
             }
 
-            ['date' => $date, 'route' => $route] = PeriodQueries::decode($sent->data);
+            ['date' => $date, 'route' => $route] = $data = PeriodQueries::decode($sent->data);
             $this->log($db, $row, 'posted', ['reference' => $reference, 'date' => $date], attempt: $attempt);
             $this->review($db, $row, null, []);
 
+            if (isset($data['decision'])) {
+                // The entry exists after all, so the decision it followed does not count as undone.
+                $db->table(PeriodQueries::DECISIONS)->where('id', $data['decision'])->where('outcome', self::OUTCOMES[AgentDecisions::UNDO])
+                    ->update(['outcome' => null, 'closed_at' => null, 'closed_by' => null, 'closed_reason' => null]);
+            }
+
             return $this->update($db, $row, ['status' => PostingRecord::POSTED, 'attempt' => $attempt, 'reference' => $reference, 'review_code' => null, 'rejection_open' => false,
+                'undecided' => false, 'held_until' => null, 'decision_id' => $data['decision'] ?? null,
                 'route' => $route, 'route_date' => $route === PostingRecord::ADJUSTMENT ? self::json($date) : null]);
         });
     }
@@ -246,7 +269,7 @@ final class PeriodRegistry
             // The decision it followed did not hold; the log keeps it.
             return $this->evaluate($db, $ledger, $this->update($db, $row, ['status' => PostingRecord::WAITING, 'attempt' => (int) $row->attempt + 1, 'rejection' => $reason,
                 'rejected_date' => $date, 'rejected_at' => Timestamp::format(Carbon::now()), 'rejection_open' => true,
-                'route' => null, 'route_date' => null, 'actor' => null, 'reason' => null, 'evidence' => null]));
+                ...self::NO_DECISION]));
         });
     }
 
@@ -277,12 +300,12 @@ final class PeriodRegistry
      * @throws ReviewException the review is not open any more, or the decision does not fit it
      * @internal for PeriodReviews, behind the admin layer's permission check
      */
-    public function decide(int $reviewId, string $action, string $actor, string $reason, array $inputs): void
+    public function decide(int $reviewId, string $action, string $actor, string $reason, array $inputs): PostingRecord
     {
         $posting = $this->db()->table(PeriodQueries::REVIEWS . ' as r')->join(PeriodQueries::POSTINGS . ' as p', 'p.id', '=', 'r.posting_id')->where('r.id', $reviewId)->value('p.uuid')
             ?? throw new ReviewException("Period review {$reviewId} is unknown.");
 
-        $this->on((string) $posting, function (DbConnection $db, object $ledger, object $row) use ($reviewId, $action, $actor, $reason, $inputs): object {
+        return $this->on((string) $posting, function (DbConnection $db, object $ledger, object $row) use ($reviewId, $action, $actor, $reason, $inputs): object {
             $review = $db->table(PeriodQueries::REVIEWS)->where('id', $reviewId)->whereNull('closed_at')->lockForUpdate()->first()
                 ?? throw new ReviewException("Period review {$reviewId} is closed or replaced by a newer one.");
 
@@ -313,7 +336,12 @@ final class PeriodRegistry
             $this->log($db, $row, 'decided', ['action' => $action, 'code' => $review->code, 'date' => $date?->toArray(), 'evidence' => $evidence]
                 + ($action === PeriodReviews::LINK_EXTERNAL ? ['reference' => $reference] : []), $who['actor'], $who['reason']);
             $db->table(PeriodQueries::REVIEWS)->where('id', $review->id)->update(['closed_at' => Carbon::now(), 'action' => $action] + $who);
-            $row = $this->update($db, $row, $who + ['evidence' => $evidence, 'rejection_open' => false, 'review_code' => null,
+            $byAgent = $action !== PeriodReviews::POST_ORIGINAL && self::agent($actor) && self::tracks($row);
+            $decision = !$byAgent ? null : $db->table(PeriodQueries::DECISIONS)->insertGetId(['posting_id' => $row->id, 'action' => $action, 'code' => $review->code,
+                'rejection_open' => (bool) $row->rejection_open, 'route_date' => $date === null ? null : self::json($date->toArray()),
+                'reference' => $action === PeriodReviews::LINK_EXTERNAL ? $reference : null, 'evidence' => $evidence, 'decided_at' => Carbon::now()] + $who);
+            $row = $this->update($db, $row, $who + ['evidence' => $evidence, 'rejection_open' => false, 'review_code' => null, 'undecided' => false, 'decision_id' => $decision,
+                'held_until' => $byAgent && $action === PeriodReviews::POST_ADJUSTMENT ? $this->queries->holdUntil() : null,
                 'route_date' => $date === null ? null : self::json($date->toArray())] + match ($action) {
                     PeriodReviews::POST_ORIGINAL => ['route' => PostingRecord::ORIGINAL],
                     PeriodReviews::POST_ADJUSTMENT => ['route' => PostingRecord::ADJUSTMENT],
@@ -324,6 +352,67 @@ final class PeriodRegistry
 
             return $row;
         });
+    }
+
+    /**
+     * A person confirms or undoes what an agent decided. Repeating the same changes nothing.
+     *
+     * @param string $action AgentDecisions::CONFIRM or UNDO
+     * @return string the action the agent had taken
+     * @throws ReviewException for an agent, for a decision settled the other way, and for an undo while the entry exists or may exist
+     * @internal for AgentDecisions, behind the admin layer's permission check
+     */
+    public function settle(int $decisionId, string $action, string $actor, string $reason): string
+    {
+        $outcome = self::OUTCOMES[$action] ?? throw new ReviewException('What an agent decided is confirmed or undone only.');
+
+        if (self::agent($actor)) {
+            throw new ReviewException('Only a person confirms or undoes what an agent decided.');
+        }
+
+        // Neither the posting nor the action of a decision ever changes.
+        $known = $this->db()->table(PeriodQueries::DECISIONS . ' as d')->join(PeriodQueries::POSTINGS . ' as p', 'p.id', '=', 'd.posting_id')->where('d.id', $decisionId)
+            ->first(['p.uuid', 'd.action']) ?? throw new ReviewException("Decision {$decisionId} is unknown.");
+
+        $this->on((string) $known->uuid, function (DbConnection $db, object $ledger, object $row) use ($decisionId, $action, $outcome, $actor, $reason): object {
+            $decision = $db->table(PeriodQueries::DECISIONS)->where('id', $decisionId)->lockForUpdate()->first();
+
+            if ($decision->closed_at !== null) {
+                return $decision->outcome === $outcome ? $row : throw new ReviewException("The decision is already {$decision->outcome}.");
+            }
+
+            $state = AgentDecisions::stateOf($decisionId, $row);
+
+            if ($action === AgentDecisions::UNDO && !in_array($state, AgentDecisions::UNDOABLE, true)) {
+                throw new ReviewException(match ($state) {
+                    AgentDecisions::POSTED => "The entry {$row->reference} is posted and cannot be undone here. Correct it with a counter-entry in the accounting system.",
+                    AgentDecisions::SENDING => 'The entry is on its way and may exist already, so it cannot be undone here. Once it is posted, correct it with a counter-entry in the accounting system.',
+                    default => 'The decision is not in effect any more, so there is nothing to undo.',
+                });
+            }
+
+            $who = mb_substr($actor, 0, 191);
+            $reason = trim(SecretMask::redact($reason, 500));
+            $reason = $reason === '' ? null : $reason;
+            $this->log($db, $row, $outcome, ['decision' => $decisionId, 'action' => $decision->action, 'state' => $state], $who, $reason);
+            $db->table(PeriodQueries::DECISIONS)->where('id', $decisionId)->update(['outcome' => $outcome, 'closed_at' => Carbon::now(), 'closed_by' => $who, 'closed_reason' => $reason]);
+
+            if ($action === AgentDecisions::UNDO) {
+                return $this->evaluate($db, $ledger, $this->update($db, $row, ['status' => PostingRecord::WAITING, 'reference' => null,
+                    'rejection_open' => (bool) $decision->rejection_open, 'undecided' => true, ...self::NO_DECISION]));
+            }
+
+            if ($state !== AgentDecisions::HELD) {
+                return $row;
+            }
+
+            $row = $this->evaluate($db, $ledger, $this->update($db, $row, ['held_until' => null]));
+            $this->wake($db, [$row]);
+
+            return $row;
+        });
+
+        return (string) $known->action;
     }
 
     /** The day a person chose for an adjustment. */
@@ -382,9 +471,11 @@ final class PeriodRegistry
             // Also after a decision: this report is newer, or the decision would have been refused.
             $check->locked() => [self::LOCKED, $day + ['locked_from' => $check->period?->from, 'locked_until' => $check->period?->until]],
             !$check->open() && !$row->refuses_locked && $row->route === null => [self::UNKNOWN, $day + ['why' => $check->why]],
+            (bool) ($row->undecided ?? false) => [self::UNDONE, $day],
+            PeriodQueries::held($row) => [self::HELD, []],
             default => [null, []],
         };
-        $this->review($db, $row, $code, array_filter($findings, static fn ($v) => $v !== null));
+        $this->review($db, $row, $code === self::HELD ? null : $code, array_filter($findings, static fn ($v) => $v !== null));
 
         return $this->update($db, $row, ['status' => $code === null ? PostingRecord::READY : PostingRecord::WAITING, 'review_code' => $code, 'period' => self::json([
             'state' => $check->state, 'why' => $check->why, 'period' => $check->period?->toArray(), 'checked_at' => $check->checkedAt, 'source' => $check->source])]);
@@ -479,6 +570,7 @@ final class PeriodRegistry
     /** @param array<string, mixed> $columns */
     private function update(DbConnection $db, object $row, array $columns): object
     {
+        $columns = self::tracks($row) ? $columns : array_diff_key($columns, ['undecided' => true, 'held_until' => true, 'decision_id' => true]);
         $db->table(PeriodQueries::POSTINGS)->where('id', $row->id)->update($columns + ['updated_at' => Carbon::now()]);
 
         return $this->row($db, (int) $row->id);
@@ -489,6 +581,17 @@ final class PeriodRegistry
     {
         $db->table(PeriodQueries::LOG)->insert(['posting_id' => $row->id, 'event' => $event, 'attempt' => $attempt ?? (int) $row->attempt, 'data' => self::json($data),
             'actor' => $actor, 'reason' => $reason === '' ? null : $reason, 'created_at' => Carbon::now()]);
+    }
+
+    /** Whether the migration that keeps agents' decisions has run; the outcome of a write must be recorded before that too. */
+    private static function tracks(object $row): bool
+    {
+        return property_exists($row, 'decision_id');
+    }
+
+    private static function agent(string $actor): bool
+    {
+        return DecisionEvidence::roleOf($actor) === DecisionEvidence::AGENT;
     }
 
     /** @param array<object> $rows whose orders' parked deliveries become due */

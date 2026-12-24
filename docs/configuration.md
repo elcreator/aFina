@@ -177,6 +177,7 @@ See [Accounting periods](accounting-periods.md).
 | Option | Where | Default | What it does |
 | --- | --- | --- | --- |
 | `periods.open_valid_minutes` | config file | `60` | How long an `open` answer of the accounting system is relied on. Later the period is unknown until the package asks again. Locked stays locked. |
+| `periods.agent_adjustment_hold_hours` | config file | `24` | How many hours an adjustment that an agent decided is held before it is sent, so that a person can [undo it](accounting-periods.md#decided-by-agents). `0` holds none, `720` is the most. A change is for later decisions. |
 
 ## Document issuers
 

@@ -1161,7 +1161,8 @@ if ($posting->done()) {
 }
 
 if (!$posting->sending()) {                               // a decision or an opened period wakes it
-    return DeliveryOutcome::park($posting->reviewCode, 'The posting waits for its period.', $order->toArray());
+    return DeliveryOutcome::park($posting->reviewCode, 'The posting waits for its period.', $order->toArray(),
+        wakeAt: $posting->heldUntil === null ? null : new DateTimeImmutable($posting->heldUntil));
 }
 
 // 4. Write under the key of the posting, on its day.
@@ -1198,7 +1199,11 @@ if ($result->succeeded()) {
 - **`adjustable`** offers the operator a later day. The entry must then say that it adjusts an earlier one
   (`adjusts()`), and the document keeps its legal dates.
 - **An entry handed to the accountant** comes back as `done()` with the status `PostingRecord::EXTERNAL`. Keep its
-  reference, for reconciliation; never post it.
+  reference, for reconciliation; do not post it. A person can undo a link that an agent made: the posting then waits
+  again, so ask `begin()` at every attempt and never rely on a reference you stored.
+- **An adjustment an agent decided is held first** ([Decided by agents](../accounting-periods.md#decided-by-agents)): `begin()`
+  leaves it `waiting` with the code `DECISION_HELD` until `heldUntil`. Pass that time as `wakeAt`; without it the delivery
+  runs at its next safety recheck, up to `delivery.park.recheck_max_minutes` later. A release wakes it at once.
 - **Two ledgers** locked by themselves, such as sales and VAT, are two `Ledger` objects and two postings.
 - In a transaction that also publishes an event, publish first. Make the remote call outside of any transaction.
 
