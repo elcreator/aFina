@@ -38,6 +38,15 @@ final class SoftEvents
      */
     public const PAYMENT_CAPTURED_AFTER_FAILURE = 'afina.PaymentCapturedAfterFailure';
 
+    /**
+     * A person decided a review of money recorded in an accounting service. Fired as `<this name>.<source>`, such as
+     * `afina.ExternalMoneyDecided.zoho`, so only listeners of the movement's source are called: `{source, connection_id,
+     * environment, organization, kind, remote_id, allocation_id, movement_id, decision, state, commerce_source,
+     * order_local_type, order_local_id, payment_id, ledger_kind, at}`, never with the person or their reason. Fired once
+     * per decision, after it is committed. A hint: ExternalMoneyLedger::find() has the state.
+     */
+    public const EXTERNAL_MONEY_DECIDED = 'afina.ExternalMoneyDecided';
+
     /** `{action, subject, dry_run}`; listeners answer for their own package. */
     public const SUBJECT_DATA = 'evo.SubjectData';
 
@@ -150,6 +159,12 @@ final class SoftEvents
             'code' => $code,
             'at' => self::now(),
         ]);
+    }
+
+    /** @param array<string, string|null> $decided the payload of EXTERNAL_MONEY_DECIDED without `at` */
+    public static function externalMoneyDecided(string $source, array $decided): void
+    {
+        self::fire(self::EXTERNAL_MONEY_DECIDED . '.' . $source, $decided + ['at' => self::now()]);
     }
 
     public static function hasListeners(string $event): bool
