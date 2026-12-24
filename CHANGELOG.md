@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Changed: [days of external money follow the website's time zone](docs/external-money.md#days-and-time-zones), not UTC.
+  `ExternalMoneyLedger` compares and shows the day of a movement at the website and keeps it with the time zone it was
+  taken in. Neither the upgrade nor a later change of the website's time zone opens a review for a day nobody changed;
+  movements recorded before keep their UTC day. Stored payment times and event payloads stay as they are. Migration
+  `2027_01_15_000001`; until it runs, days are compared in UTC as before.
+- Added: `ExternalMovement` takes a day (`occurredOn`) from a service that tells no time, and `Support\SiteDay` gives
+  packages the website's time zone, its days, and a time for a day that is never ahead of now once the day has begun
+  there. A payment a person reports by hand is such a day: it is no longer refused in the morning on a website east of
+  UTC, and west of UTC Finance records it at the start of that day there instead of at midnight UTC.
 - Added: [hold a delivery](docs/delivery.md#hold-a-delivery) while a person's decision about it is stored.
   `Parking::hold($consumerId, $eventId)` locks one delivery in the caller's transaction and returns its current
   `DeliveryRecord`; the worker can neither claim nor expire it meanwhile. `Parking::wakeHeld($delivery)` makes it run again,

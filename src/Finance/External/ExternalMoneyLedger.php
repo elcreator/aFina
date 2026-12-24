@@ -1356,8 +1356,14 @@ final class ExternalMoneyLedger
             return $day === $movement->occurredOn;
         }
 
-        return $day === self::day($movement->occurredAt, self::zoneOf($row))
-            || ($this->zoned() && self::day((string) $row->{self::DAY_TIMES[$which]}, SiteDay::zone()) === self::day($movement->occurredAt, SiteDay::zone()));
+        $shown = self::day($movement->occurredAt, self::zoneOf($row));
+
+        // Exactly a day the row has, this one or the one adopted with, goes before the looser look.
+        if ($shown === $day || !$this->zoned() || ($which !== 'occurred' && $shown === $this->dayOf($row, 'occurred'))) {
+            return $shown === $day;
+        }
+
+        return self::day((string) $row->{self::DAY_TIMES[$which]}, SiteDay::zone()) === self::day($movement->occurredAt, SiteDay::zone());
     }
 
     /** The time of a movement (RFC 3339, UTC): the one reported, or one that stands for the reported day. */

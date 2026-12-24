@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Schema;
  *
  * Existing rows need no filling: without a zone and a day, the day is the UTC one of the time, as it was compared before.
  *
+ * The times of the payments in afina_transactions stay as they are.
+ *
  * The ledger uses the columns only once all exist. Every step is checked on its own, so a run that stopped halfway
  * continues.
  */

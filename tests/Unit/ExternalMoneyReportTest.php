@@ -284,5 +284,7 @@ it('names a service with at most 64 bytes, lowercase and with single spaces', fu
     $movement = app(ManualEvidence::class)->movement('service:x', 'test', '', ExternalMovement::CREDIT, 'cn-1', new Money(100, 'EUR'), '2026-12-04',
         'credit note CN-1', null, new OrderIdentity('test', 'scommerce', '813'), 'EUR', 5000);
 
-    expect($movement->candidates[0]->binding)->toBeNull()->and($movement->basis)->toBe(ExternalMovement::EVIDENCE);
+    expect($movement->candidates[0]->binding)->toBeNull()->and($movement->basis)->toBe(ExternalMovement::EVIDENCE)
+        // The day a person saw is reported as a day, whatever the time zone of the website.
+        ->and([$movement->occurredOn, $movement->occurredAt])->toBe(['2026-12-04', null]);
 });
