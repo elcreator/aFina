@@ -571,6 +571,20 @@ it('runs the history deliveries behind a whole batch it cannot claim', function 
         ->and(afinaHoldRow($taken[0])->status)->toBe(DeliveryStatus::QUEUED);
 });
 
+it('serves the history lane when a full round of live deliveries cannot be claimed', function (int $live, int $limit) {
+    $subscriber = ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
+    $taken = array_map(fn (int $i) => ($this->publish)("r-{$i}"), range(1, $live)); // the worker reads 10 at a time
+    $history = ($this->publish)('h-1');
+    DB::table('afina_deliveries')->where('event_id', $history)->update(['lane' => DeliveryLane::HISTORY]);
+    afinaHoldTaken($taken);
+
+    $report = $this->worker->run($limit);
+
+    expect($report->claimed)->toBe(1)
+        ->and($subscriber->calls)->toBe(1)
+        ->and(afinaHoldRow($history)->status)->toBe(DeliveryStatus::SUCCEEDED);
+})->with(['one full round' => [10, 100], 'two full rounds' => [20, 100], 'a round as small as the limit' => [1, 1]]);
+
 it('claims a history delivery when no live one can be claimed', function () {
     ($this->subscribe)(fn () => DeliveryOutcome::succeeded());
     $live = ($this->publish)('r-1');

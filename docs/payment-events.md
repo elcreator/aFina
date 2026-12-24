@@ -64,7 +64,8 @@ goes into `extras`.
 
 An internal payment source, such as a gift card package, may say how it treats the money of a capture. aFina checks the
 values and carries them; it decides none. A capture without a treatment has no `treatment` member, and its payload and
-hash are what they were before the member existed. A capture never gains or changes its treatment later.
+hash are what they were before the member existed. The event of a capture never gains or changes its treatment later: a
+decision made afterwards is [an event of its own](#a-treatment-decided-later).
 
 | Member | Values |
 | --- | --- |
@@ -82,7 +83,7 @@ What a consumer does with each value:
   changes the order's tax is the accountant's call. Finance and the shop ledger still count it as captured money of the
   order.
 - **`role: review`** book nothing. The source does not know the treatment yet: ask the accountant, and book the capture
-  once the source has a decision (it tells its own consumers, e.g. by a later movement). `unknown` is never a default
+  once the treatment is decided ([how you learn it](#a-treatment-decided-later)). `unknown` is never a default
   for another value, and a consumer never picks one.
 - **`single_purpose`** the voucher was taxed when it was sold
   ([LB-VOUCHER-SPV](legal-basis.md#lb-voucher-spv-single-purpose-voucher)): the part of the order it pays carries no
@@ -96,6 +97,52 @@ What a consumer does with each value:
 The treatment names EU VAT notions only. aFina derives no rate, tax code or country from it. Consumers with an allowlist
 policy see it only when the policy names `/treatment` or its members. `PaymentRefunded` carries no treatment: read it
 from the capture the refund names.
+
+### A treatment decided later
+
+A capture with the role `review` opens one question per payment in the Reviews tab (source `voucher_treatment`, code
+`VOUCHER_TREATMENT_UNKNOWN`), for all connectors together, so a package opens no review of its own. A person chooses one of the
+four treatments; the review cannot be resolved or dismissed without one. When the payment source learns the treatment first, it
+answers the question in the transaction that stores it:
+
+```php
+app(InternalPayments::class)->decideTreatment('giftcard', $redemption->uuid, 'multi_purpose', actor: $actor, reason: $reason);
+```
+
+The first decision stays, as a consumer may have booked the payment by it: the same treatment again returns a duplicate, another
+one throws `TreatmentAlreadyDecided`, which names the one in force. The role follows from the treatment: `discount` for
+`promotional`, `payment` for the others. The shop's ledger row keeps what the capture said.
+
+A decision publishes `PaymentTreatmentDecided` (v1), source `afina`, entity type `payment_treatment`, entity id the payment's
+id, no connection:
+
+| Member | Meaning |
+| --- | --- |
+| `payment_id` | The payment, the entity id of its `PaymentCaptured` |
+| `capture_fact_id`, `provider`, `provider_ref` | The capture, as in its own event |
+| `environment` | `live` or `test`; the event reaches consumers of that environment only |
+| `amount_minor`, `currency`, `method_code` | Of the capture. No money moves with this event, and refunds are not taken off |
+| `order` | `commerce_source`, `order_local_type`, `order_local_id`; empty strings for a payment without an order |
+| `treatment` | The [treatment](#treatment) now in force, with the `movement_ref` of the capture |
+| `decided_by`, `decided_at` | `person` or `source`, and when. Who and why stay in aFina |
+
+It is no payment event of the contract above: `PaymentContract` and `PaymentFact` do not read it.
+
+What a consumer does:
+
+- **Reads the treatment from the payment, not from the capture event.** `PaymentRecord::$treatment` of
+  `PaymentQueries::forOrder()` is the one in force; `$treatmentDecidedAt` is set when it was decided later. This also covers a
+  payment taken before the connection existed, for which the consumer got no event.
+- **Parks a capture it cannot book yet**, and wakes on the decision:
+
+  ```php
+  return DeliveryOutcome::park('AWAITING_VOUCHER_TREATMENT', "The treatment of payment {$paymentId} is not decided yet.",
+      ['source' => PaymentTreatmentDecided::SOURCE, 'entity_type' => PaymentTreatmentDecided::ENTITY, 'entity_id' => $paymentId]);
+  ```
+
+- **Subscribes to `PaymentTreatmentDecided`** when it finished the capture without booking it. The event is an entity of its own,
+  because events of one entity wait for each other and it would never pass a parked capture. So it may also come before the
+  capture is handled: then there is nothing to do, as the capture finds the decision in the payment.
 
 ## Facts and connector webhooks
 

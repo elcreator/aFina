@@ -16,7 +16,7 @@ final readonly class PostingRecord
     public const SENDING = 'sending';
     /** The accounting system has it. Final. */
     public const POSTED = 'posted';
-    /** The accountant's own entry stands for it. Final: never send it. */
+    /** The accountant's own entry stands for it: do not send it. Final, unless a person undoes a link an agent made. */
     public const EXTERNAL = 'external';
 
     /** A person says that the period takes the original day. */
@@ -34,6 +34,8 @@ final readonly class PostingRecord
      * @param string|null $rejection why the accounting system refused it last; it stays after a decision
      * @param list<DocumentDeadline> $deadlines of the plan
      * @param list<Subject> $orders
+     * @param string|null $heldUntil RFC 3339 UTC; until then an adjustment decided by an agent is not sent
+     * @param int|null $agentDecision id of the agent's decision in effect, see AgentDecisions
      */
     public function __construct(
         public string $id,
@@ -57,6 +59,8 @@ final readonly class PostingRecord
         public bool $adjustable,
         public ?string $documentId,
         public array $orders,
+        public ?string $heldUntil = null,
+        public ?int $agentDecision = null,
     ) {
     }
 

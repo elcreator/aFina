@@ -11,7 +11,8 @@ interface TaskQueue
     /**
      * Queues a job, or folds it into the unfinished job of the same scope and deduplication key:
      * a not yet started job takes the newer payload; a running or retrying one records it as the
-     * pending generation, which runs once more after the current one settles.
+     * pending generation, which runs once more after the current one settles. With JobRequest::$bringForward the retry
+     * it waits for also comes sooner.
      *
      * @throws JobException for an unregistered type, an unsupported schema version or an invalid payload
      */

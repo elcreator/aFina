@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Review\ReviewActionInput;
+use Elcreator\aFina\Support\SiteDay;
 
 /**
  * Money an accounting service shows for an invoice that the shop did not send there: a payment, a credit applied or a
@@ -43,10 +44,13 @@ final readonly class ExternalMovement
      * @param bool $partialAllowed a payment below what is open is adopted by itself (customers pay in parts there);
      *        otherwise a person decides
      * @param string|null $occurredAt RFC 3339 UTC with milliseconds; null means unknown and the time of adoption is used.
-     *        Another UTC day in a later report of an adopted payment opens a review, so report the day the service shows
+     *        Another day at the website in a later report of an adopted payment opens a review. Of a service that tells
+     *        only a day, report $occurredOn instead
      * @param string|null $evidence where the proof is, such as a bank statement line; needed for the evidence basis
      * @param string|null $reference the payer's or bank's reference the service shows, such as a statement line or a
      *        variable symbol: it recognises a payment a person already recorded in the shop with the same reference
+     * @param string|null $occurredOn the day (Y-m-d) the service shows when it tells no time; then $occurredAt is null. It is
+     *        compared as it is, whatever the time zones, and SiteDay::at() gives the time of the payment in Finance
      */
     public function __construct(
         public string $source,
@@ -65,6 +69,7 @@ final readonly class ExternalMovement
         public string $methodCode = 'bank_transfer',
         public string $ledgerKind = 'final',
         public ?string $reference = null,
+        public ?string $occurredOn = null,
     ) {
         $ok = preg_match('/^[a-z][a-z0-9_]{1,26}$/D', $source) === 1
             && EventValidator::boundedString($connectionId, 1, 64)
@@ -78,13 +83,14 @@ final readonly class ExternalMovement
             && ($evidence === null || EventValidator::boundedString($evidence, 1, 191))
             && ($basis === self::REMOTE || $evidence !== null)
             && ($occurredAt === null || Timestamp::parse($occurredAt) !== null)
+            && ($occurredOn === null || ($occurredAt === null && SiteDay::isDay($occurredOn)))
             && strlen($methodCode) <= 64
             && in_array($ledgerKind, InternalCapture::LEDGER_KINDS, true)
             && ($reference === null || EventValidator::boundedString($reference, 1, 191));
 
         if (!$ok) {
             throw new FinanceException('An external movement names its source, connection, test or live, kind (' . implode(', ', self::KINDS)
-                . '), remote id and a positive amount; the evidence basis needs evidence.');
+                . '), remote id and a positive amount; the evidence basis needs evidence, and it has a time or a day, not both.');
         }
 
         if (count($candidates) > ReviewActionInput::MAX_OPTIONS) {

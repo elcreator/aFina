@@ -195,7 +195,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         }
 
         // Derived from the idempotency key, as a real PSP deduplicates on it.
-        $remote = 'mock_pay_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
+        $remote = self::id('mock_pay_', $request->idempotencyKey);
 
         if ($this->nextOutcome === OutcomeStatus::REJECTED) {
             return new PaymentResult(OutcomeStatus::REJECTED, errorCode: 'declined');
@@ -250,7 +250,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             return RefundResult::rejected('refund_declined');
         }
 
-        $id = 're_mock_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
+        $id = self::id('re_mock_', $request->idempotencyKey);
         $applied = $this->nextRefund === OutcomeStatus::PENDING
             ? RefundResult::pending($id, ['simulated' => true])
             : RefundResult::confirmed($id, Timestamp::format(Carbon::now()), ['simulated' => true], $this->refundFees);
@@ -281,7 +281,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     public function checkout(SubscriptionCheckoutRequest $request): SubscriptionCheckout
     {
         $this->subscriptionCalls[] = ['method' => 'checkout', 'request' => $request->toArray()];
-        $ref = 'mock_cs_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
+        $ref = self::id('mock_cs_', $request->idempotencyKey);
 
         return new SubscriptionCheckout(OutcomeStatus::PENDING, $ref, 'https://mock.invalid/checkout/' . $ref, evidence: ['simulated' => true],
             expiresAt: Carbon::now()->addDay()->toDateTimeImmutable());
@@ -515,5 +515,16 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     public static function sign(string $body, string $secret, int $timestamp): string
     {
         return 't=' . $timestamp . ',v1=' . hash_hmac('sha256', $timestamp . '.' . $body, $secret);
+    }
+
+    /**
+     * A hash of digits only can read as card data (PanScanner), which refuses the event; a letter then breaks it.
+     * Other ids keep the shape that package tests recompute.
+     */
+    private static function id(string $prefix, string $key): string
+    {
+        $hash = substr(hash('sha256', $key), 0, 16);
+
+        return $prefix . (ctype_digit($hash) ? 'x' : '') . $hash;
     }
 }

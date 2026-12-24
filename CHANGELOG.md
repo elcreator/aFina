@@ -13,6 +13,39 @@
   the aFina refund recorded later, so no second correction is due for it. A replacement settled by the same money keeps that,
   for the part that was identified and the refund still covers (`SettlementRecord::$identifiedMinor`).
   Migration `2027_01_16_000001_create_afina_document_correction_moves`; until it has run, corrections work as before.
+- Added: `JobRequest::$bringForward` lets a hint with news [bring a waiting retry forward](docs/operations.md#background-jobs)
+  past the job's backoff, never past a Retry-After or a deferral. Migration `2027_01_15_000001_add_afina_job_retry_floor`
+  (columns `retry_floor_at` and `bring_forward_at` of `afina_jobs`): run the migrations before the job worker starts on
+  this version.
+- Fixed: masked texts keep Stripe's permission names `report_runs_and_report_types_read` and `_write`, which were taken for
+  tokens in the note of a settlement page. Only these exact names are kept.
+- Fixed: the ids of `MockPaymentProvider` can no longer read as card data, which made a test fail now and then.
+- Added: one question per payment for a [voucher treatment nobody knows](docs/payment-events.md#a-treatment-decided-later).
+  A capture recorded with the treatment `unknown` opens one review (source `voucher_treatment`) for all connectors together,
+  closed only by choosing a treatment. A payment source that learns it first calls `InternalPayments::decideTreatment()`. The
+  first decision stays. New table `afina_payment_treatments` (migration
+  `2027_01_15_000019_create_afina_finance_payment_treatments`), which also opens the question for earlier such captures.
+- Added: event `PaymentTreatmentDecided` (v1, entity `payment_treatment`), published once when such a treatment is decided.
+  `PaymentCaptured` and its hash do not change.
+- Added: `PaymentRecord`, as `PaymentQueries::forOrder()` returns it, has `$methodCode`, `$treatment` (the one in force, with its
+  role) and `$treatmentDecidedAt`.
+- Added: [Decided by agents](docs/accounting-periods.md#decided-by-agents). When an agent links an accountant's entry to a
+  posting or decides to post it as an adjustment, the decision stays in the *Reviews* tab (source `agent_decisions`), with a
+  count on *Overview*, until a person confirms or undoes it. Undo makes the posting wait for a new decision (review code
+  `DECISION_UNDONE` when nothing else stands against it); it is refused while the entry is on its way or posted.
+- Changed: an adjustment decided by an agent is held for `periods.agent_adjustment_hold_hours` (24 by default, 0 for none)
+  before it is sent; a person can release it at once. The posting is `waiting` with the code `DECISION_HELD`, so connectors
+  need no change; `PostingRecord::$heldUntil` tells them when to try again. Migration `2027_01_15_000002`; until it runs,
+  agents' decisions are neither listed nor held.
+- Changed: [days of external money follow the website's time zone](docs/external-money.md#days-and-time-zones), not UTC.
+  `ExternalMoneyLedger` compares and shows the day of a movement at the website and keeps it with the time zone it was
+  taken in. Neither the upgrade nor a later change of the website's time zone opens a review for a day nobody changed;
+  movements recorded before keep their UTC day. Stored payment times and event payloads stay as they are. Migration
+  `2027_01_15_000001`; until it runs, days are compared in UTC as before.
+- Added: `ExternalMovement` takes a day (`occurredOn`) from a service that tells no time, and `Support\SiteDay` gives
+  packages the website's time zone, its days, and a time for a day that is never ahead of now once the day has begun
+  there. A payment a person reports by hand is such a day: it is no longer refused in the morning on a website east of
+  UTC, and west of UTC Finance records it at the start of that day there instead of at midnight UTC.
 - Added: [hold a delivery](docs/delivery.md#hold-a-delivery) while a person's decision about it is stored.
   `Parking::hold($consumerId, $eventId)` locks one delivery in the caller's transaction and returns its current
   `DeliveryRecord`; the worker can neither claim nor expire it meanwhile. `Parking::wakeHeld($delivery)` makes it run again,

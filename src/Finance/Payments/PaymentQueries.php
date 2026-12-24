@@ -8,6 +8,7 @@ use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Internal\TreatmentDecisions;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
@@ -25,7 +26,8 @@ final class PaymentQueries
     /**
      * Payments of a shop order in one environment, newest first; none when Finance is not installed.
      * An order is identified by source, type and id: pass the source and type when a shop has more
-     * than one kind of order. Page with `$offset` until a page comes back shorter than `$limit`.
+     * than one kind of order. Page with `$offset` until a page comes back shorter than `$limit`. A treatment decided after the
+     * capture is in the record from the moment it is committed.
      *
      * @param string|null $commerceSource the shop the order belongs to, such as `scommerce`; null: any
      * @param string|null $orderLocalType the order's type within that shop; null: any
@@ -39,14 +41,17 @@ final class PaymentQueries
             return [];
         }
 
-        return $this->db()->table('afina_payments')
+        $rows = $this->db()->table('afina_payments')
             ->where('order_local_id', $orderLocalId)->where('environment', $environment)
             ->when($commerceSource !== null, static fn ($q) => $q->where('commerce_source', $commerceSource))
             ->when($orderLocalType !== null, static fn ($q) => $q->where('order_local_type', $orderLocalType))
             ->orderByDesc('id')->limit(max(1, min(self::MAX_LIMIT, $limit)))->offset(max(0, $offset))
-            ->get(['uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
-                'status', 'captured_minor', 'refunded_minor', 'created_at', 'remote_payment_id', 'pending_stage'])
-            ->map(static fn (object $p) => new PaymentRecord(
+            ->get(['id', 'uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
+                'status', 'captured_minor', 'refunded_minor', 'created_at', 'remote_payment_id', 'pending_stage', 'method_code']);
+        // Only a source inside the shop, which has no connection, gives a treatment.
+        $treatments = TreatmentDecisions::ofPayments($rows->where('connection_id', '')->map(static fn (object $p) => (int) $p->id)->values()->all(), $this->connection);
+
+        return $rows->map(static fn (object $p) => new PaymentRecord(
                 (string) $p->uuid,
                 (string) $p->connection_id,
                 (string) $p->provider,
@@ -62,6 +67,9 @@ final class PaymentQueries
                 $p->created_at === null ? null : Carbon::parse((string) $p->created_at)->utc()->toImmutable(),
                 $p->remote_payment_id === null ? null : (string) $p->remote_payment_id,
                 PaymentStatus::stage((string) $p->status, $p->pending_stage),
+                (string) $p->method_code === '' ? null : (string) $p->method_code,
+                $treatments[(int) $p->id]['treatment'] ?? null,
+                isset($treatments[(int) $p->id]['decided_at']) ? Carbon::parse($treatments[(int) $p->id]['decided_at'], 'UTC')->toImmutable() : null,
             ))->values()->all();
     }
 

@@ -84,19 +84,19 @@ it('goes on after a killed process with the balances its pages told', function (
 it('reads an incomplete page again, and keeps why it was incomplete for the operator', function () {
     $this->source->cutAt = 2;
     $this->source->cutReason = SettlementPage::PERMISSION_MISSING;
-    $this->source->cutNote = 'The key lacks balance_transactions:read';
+    $this->source->cutNote = 'The key lacks report_runs_and_report_types_read';
     $statement = afinaReadMonth($this->importer, '2027-01');
 
     expect($statement->problem)->toBe(SettlementImporter::CUT_SHORT)->and($statement->reason)->toBe(SettlementPage::PERMISSION_MISSING)
-        ->and($statement->note)->toBe('The key lacks balance_transactions:read')->and(($this->codes)())->toBe([SettlementReconciler::PARTIAL]);
+        ->and($statement->note)->toBe('The key lacks report_runs_and_report_types_read')->and(($this->codes)())->toBe([SettlementReconciler::PARTIAL]);
 
     (new aFinaServiceProvider($this->app))->register();
     $item = $this->app->make(ReviewSources::class)->get(SettlementReviews::KEY)->open(1)[0];
 
     expect($item->title)->toBe('fakepay: the report from 2027-01-01 is not complete: a permission is missing')->and($item->remedy)->toContain('missing permission')
-        ->and($item->details)->toMatchArray(['reason' => SettlementPage::PERMISSION_MISSING, 'note' => 'The key lacks balance_transactions:read']);
+        ->and($item->details)->toMatchArray(['reason' => SettlementPage::PERMISSION_MISSING, 'note' => 'The key lacks report_runs_and_report_types_read']);
     expect((string) afinaManagerGet(['tab' => 'reviews', 'source' => SettlementReviews::KEY, 'case' => $item->id])->getContent())
-        ->toContain('a permission is missing')->toContain('note: The key lacks balance_transactions:read');
+        ->toContain('a permission is missing')->toContain('note: The key lacks report_runs_and_report_types_read');
 
     $this->source->cutAt = null;
     $statement = ($this->resume)('2027-01');

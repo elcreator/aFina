@@ -14,6 +14,9 @@ final readonly class JobRequest
      * @param array<string, mixed> $payload JSON-encodable data the handler validates; never secrets
      * @param string $deduplicationKey '' disables deduplication: every enqueue is a new job
      * @param string $availableAt earliest start, any date Carbon parses; '' is now
+     * @param bool $bringForward this hint carries news, such as a person's decision: a job of its scope that waits to
+     *        retry runs at $availableAt instead of after its backoff, though never before a Retry-After or a deferral
+     *        ends. The run spends an attempt, so leave it off for routine hints such as repeated webhooks
      */
     public function __construct(
         public string $type,
@@ -24,6 +27,7 @@ final readonly class JobRequest
         public string $availableAt = '',
         public RetryPolicy $retryPolicy = new RetryPolicy(),
         public PrincipalReference $principal = new PrincipalReference('system', 'afina'),
+        public bool $bringForward = false,
     ) {
         if (!preg_match('/^[a-z0-9][a-z0-9._:-]{0,127}$/i', $type)) {
             throw new JobException('A job type is 1 to 128 letters, digits, dots, colons, underscores or dashes.');

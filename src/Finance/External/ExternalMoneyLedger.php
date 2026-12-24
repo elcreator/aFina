@@ -17,6 +17,7 @@ use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -81,6 +82,9 @@ final class ExternalMoneyLedger
     /** Codes of an adopted payment the service changed afterwards. */
     public const CASH = [self::CASH_CHANGED, self::CASH_REDATED, self::CASH_REVERSED, self::CASH_DEALLOCATED];
 
+    /** The time each day of a row was taken from. */
+    private const DAY_TIMES = ['occurred' => 'occurred_at', 'reported' => 'reported_occurred_at', 'settled' => 'settled_occurred_at'];
+
     private const TAKES_OUT = [self::CASH_REVERSED, self::CASH_DEALLOCATED, self::UNBOUND];
 
     /** adoptExisting(): no Finance payment has this uuid. */
@@ -125,6 +129,9 @@ final class ExternalMoneyLedger
 
     /** Whether the columns of the days exist (migration 2027_01_13_000001); only a yes is remembered. */
     private bool $dated = false;
+
+    /** Whether the rows keep calendar days and their time zone (migration 2027_01_15_000001); only a yes is remembered. */
+    private bool $zoned = false;
 
     /** Whether the columns of the bindings exist (migration 2027_01_14_000001); only a yes is remembered. */
     private bool $bindings = false;
@@ -532,7 +539,7 @@ final class ExternalMoneyLedger
                 $this->event($row, 'settled', (int) $row->amount_minor, 0, null, $actor, $reason);
                 // Both reviews name the two days; one of a withdrawn payment does not ask about them.
                 $values = $this->dated() && in_array($row->code, [self::CASH_CHANGED, self::CASH_REDATED], true)
-                    ? ['settled_occurred_at' => $this->shownAt($row)] : [];
+                    ? ['settled_occurred_at' => $this->shownAt($row)] + $this->kept('settled_on', $this->shownDay($row)) : [];
                 $next = null;
 
                 // Keeping the money decides only the invoice shown: not the next one, nor the change asked about before.
@@ -1195,13 +1202,13 @@ final class ExternalMoneyLedger
             $unbound = $row->code === self::UNBOUND;
             $asks = $amount !== (int) $row->amount_minor || ($unbound ? $row->waiting_code : $row->code) === self::CASH_CHANGED;
             $code = $this->differs($row, $movement, $asks);
-            $this->event($row, $this->changeOf($row, $movement), $amount, 0, $movement->evidence, at: $movement->occurredAt);
+            $this->event($row, $this->changeOf($row, $movement), $amount, 0, $movement->evidence, at: $this->timeOf($movement));
             $this->update($row, ['amount_minor' => $amount] + $this->days($row, $movement) + $this->asking($row, $code, $unbound));
 
             return $this->result($code === null && !$unbound ? AdoptionResult::ADOPTED : AdoptionResult::REVIEW, $this->reload($row));
         }
 
-        $this->event($row, $this->changeOf($row, $movement), $amount, $amount - (int) $row->applied_minor, $movement->evidence, at: $movement->occurredAt);
+        $this->event($row, $this->changeOf($row, $movement), $amount, $amount - (int) $row->applied_minor, $movement->evidence, at: $this->timeOf($movement));
         // An open question about its invoice shows the new amount.
         $this->update($row, ['amount_minor' => $amount, 'applied_minor' => $amount] + $this->days($row, $movement)
             + ($row->code === self::UNBOUND ? $this->opened($row, self::UNBOUND) : []));
@@ -1254,14 +1261,14 @@ final class ExternalMoneyLedger
         if ($cash) {
             // Finance holds the capture: back at any other amount or day, the payment still differs from it.
             $code = $this->differs($row, $movement, true);
-            $this->event($row, 'restored', $amount, 0, $movement->evidence, at: $movement->occurredAt);
+            $this->event($row, 'restored', $amount, 0, $movement->evidence, at: $this->timeOf($movement));
             $this->update($row, ['state' => self::ADOPTED, 'amount_minor' => $amount] + $through + $this->days($row, $movement)
                 + $this->asking($row, $code, $unbound));
 
             return $this->result($code === null && !$unbound ? AdoptionResult::ADOPTED : AdoptionResult::REVIEW, $this->reload($row));
         }
 
-        $this->event($row, 'restored', $amount, $amount, $movement->evidence, at: $movement->occurredAt);
+        $this->event($row, 'restored', $amount, $amount, $movement->evidence, at: $this->timeOf($movement));
         $this->update($row, ['state' => self::ADOPTED, 'amount_minor' => $amount, 'applied_minor' => $amount] + $through + $this->days($row, $movement)
             + $this->asking($row, null, $unbound));
 
@@ -1271,7 +1278,7 @@ final class ExternalMoneyLedger
     /** A declined or own movement with another amount or day: recorded, it still does not count. */
     private function noted(object $row, ExternalMovement $movement): AdoptionResult
     {
-        $this->event($row, $this->changeOf($row, $movement), $movement->money->amount_minor, 0, $movement->evidence, at: $movement->occurredAt);
+        $this->event($row, $this->changeOf($row, $movement), $movement->money->amount_minor, 0, $movement->evidence, at: $this->timeOf($movement));
         $this->update($row, ['amount_minor' => $movement->money->amount_minor] + $this->days($row, $movement));
 
         return $this->result(AdoptionResult::CHANGED, $this->reload($row));
@@ -1291,9 +1298,13 @@ final class ExternalMoneyLedger
             return null;
         }
 
-        $day = self::day($movement->occurredAt) ?? self::day($this->shownAt($row));
+        if ($this->redated($row, $movement)) {
+            return $this->sameDay($row, 'occurred', $movement) ? null : self::CASH_REDATED;
+        }
 
-        return $day === self::day($row->occurred_at) || $day === self::day($row->settled_occurred_at) ? null : self::CASH_REDATED;
+        $day = $this->shownDay($row);
+
+        return $day === $this->dayOf($row, 'occurred') || $day === $this->dayOf($row, 'settled') ? null : self::CASH_REDATED;
     }
 
     /** The event of a change: `corrected` for the amount, with or without the day, `redated` for the day alone. */
@@ -1302,10 +1313,92 @@ final class ExternalMoneyLedger
         return $movement->money->amount_minor === (int) $row->amount_minor ? 'redated' : 'corrected';
     }
 
-    /** The calendar day (UTC) of a stored or reported time; null when unknown. */
-    private static function day(?string $time): ?string
+    /** The calendar day of a stored or reported time in a time zone; null when unknown. */
+    private static function day(?string $time, string $zone): ?string
     {
-        return $time === null ? null : Carbon::parse($time, 'UTC')->format('Y-m-d');
+        return $time === null ? null : Carbon::parse($time, 'UTC')->setTimezone($zone)->format('Y-m-d');
+    }
+
+    /**
+     * The calendar day of a movement's row: the one kept with it, else (recorded before the days were kept) that of its
+     * time in the row's zone, UTC. It never follows a later change of the website's time zone.
+     *
+     * @param string $which `occurred` (the day adopted with), `reported` (another one shown since) or `settled`
+     */
+    private function dayOf(object $row, string $which): ?string
+    {
+        $time = $row->{self::DAY_TIMES[$which]} ?? null;
+
+        return $time === null ? null : (string) ($row->{$which . '_on'} ?? self::day((string) $time, self::zoneOf($row)));
+    }
+
+    /** The day the service showed last; null when it never told one. */
+    private function shownDay(object $row): ?string
+    {
+        return $this->dayOf($row, 'reported') ?? $this->dayOf($row, 'occurred');
+    }
+
+    private static function zoneOf(object $row): string
+    {
+        return (string) ($row->day_zone ?? 'UTC');
+    }
+
+    /**
+     * Whether the movement shows the day the row has. A reported day is compared as it is. A reported time is of the same
+     * day when it is so in the zone the row's days were taken in, or at the website now: neither an upgrade nor a new time
+     * zone of the website makes a change of a day nobody changed.
+     */
+    private function sameDay(object $row, string $which, ExternalMovement $movement): bool
+    {
+        $day = $this->dayOf($row, $which);
+
+        if ($day === null || $movement->occurredOn !== null) {
+            return $day === $movement->occurredOn;
+        }
+
+        $shown = self::day($movement->occurredAt, self::zoneOf($row));
+
+        // Exactly a day the row has, this one or the one adopted with, goes before the looser look.
+        if ($shown === $day || !$this->zoned() || ($which !== 'occurred' && $shown === $this->dayOf($row, 'occurred'))) {
+            return $shown === $day;
+        }
+
+        return self::day((string) $row->{self::DAY_TIMES[$which]}, SiteDay::zone()) === self::day($movement->occurredAt, SiteDay::zone());
+    }
+
+    /** The time of a movement (RFC 3339, UTC): the one reported, or one that stands for the reported day. */
+    private function timeOf(ExternalMovement $movement): ?string
+    {
+        return match (true) {
+            $movement->occurredOn === null => $movement->occurredAt,
+            $this->zoned() => Timestamp::format(SiteDay::at($movement->occurredOn)),
+            // Until the days are kept they are compared in UTC.
+            default => $movement->occurredOn . 'T00:00:00.000Z',
+        };
+    }
+
+    /** @return array<string, string|null> a column of migration 2027_01_15_000001, nothing before it ran */
+    private function kept(string $column, ?string $value): array
+    {
+        return $this->zoned() ? [$column => $value] : [];
+    }
+
+    /**
+     * The first day of a row, taken at the website.
+     *
+     * @return array<string, string|null>
+     */
+    private function occurred(ExternalMovement $movement): array
+    {
+        $time = $this->timeOf($movement);
+
+        if ($time === null) {
+            return ['occurred_at' => null];
+        }
+
+        $zone = SiteDay::zone();
+
+        return ['occurred_at' => self::stored($time)] + $this->kept('occurred_on', $movement->occurredOn ?? self::day($time, $zone)) + $this->kept('day_zone', $zone);
     }
 
     private static function stored(string $occurredAt): string
@@ -1326,8 +1419,8 @@ final class ExternalMoneyLedger
      */
     public function daysOf(object $row): ?array
     {
-        $adopted = self::day($row->occurred_at);
-        $shown = self::day($row->reported_occurred_at ?? null);
+        $adopted = $this->dayOf($row, 'occurred');
+        $shown = $this->dayOf($row, 'reported');
 
         return $adopted === null || $shown === null || $adopted === $shown ? null : [$adopted, $shown];
     }
@@ -1335,7 +1428,8 @@ final class ExternalMoneyLedger
     /** Whether the service shows another day than last time. A report without a day, or of another hour, says nothing new. */
     private function redated(object $row, ExternalMovement $movement): bool
     {
-        return $this->dated() && $movement->occurredAt !== null && self::day($movement->occurredAt) !== self::day($this->shownAt($row));
+        return $this->dated() && ($movement->occurredAt !== null || $movement->occurredOn !== null)
+            && !$this->sameDay($row, $this->dayOf($row, 'reported') === null ? 'occurred' : 'reported', $movement);
     }
 
     /**
@@ -1345,17 +1439,25 @@ final class ExternalMoneyLedger
      */
     private function days(object $row, ExternalMovement $movement): array
     {
-        return $this->redated($row, $movement) ? ['reported_occurred_at' => self::stored((string) $movement->occurredAt), 'settled_occurred_at' => null] : [];
+        if (!$this->redated($row, $movement)) {
+            return [];
+        }
+
+        // Back at the day it was adopted with: nothing else is shown any more.
+        $time = $this->sameDay($row, 'occurred', $movement) ? null : $this->timeOf($movement);
+
+        return ['reported_occurred_at' => $time === null ? null : self::stored($time), 'settled_occurred_at' => null]
+            + $this->kept('reported_on', $time === null ? null : $movement->occurredOn ?? self::day($time, self::zoneOf($row))) + $this->kept('settled_on', null);
     }
 
     /** A movement recorded without a day takes the first one reported as its own, quietly: later days are compared with it. */
     private function firstDay(object $row, ExternalMovement $movement): object
     {
-        if ($row->occurred_at !== null || $movement->occurredAt === null || !$this->dated()) {
+        if ($row->occurred_at !== null || $this->timeOf($movement) === null || !$this->dated()) {
             return $row;
         }
 
-        $this->update($row, ['occurred_at' => self::stored($movement->occurredAt)]);
+        $this->update($row, $this->occurred($movement));
 
         return $this->reload($row);
     }
@@ -1368,9 +1470,10 @@ final class ExternalMoneyLedger
     }
 
     /** What a decision rests on: a change of it makes a page shown before stale. */
-    private static function shownBy(object $row): string
+    private function shownBy(object $row): string
     {
-        return implode('|', [$row->code, $row->candidates, $row->amount_minor, self::day($row->occurred_at)]);
+        // With its zone, as another day may have the same date there.
+        return implode('|', [$row->code, $row->candidates, $row->amount_minor, $this->dayOf($row, 'occurred'), self::zoneOf($row)]);
     }
 
     /**
@@ -1381,9 +1484,9 @@ final class ExternalMoneyLedger
      */
     private function opened(object $row, string $code): array
     {
-        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first(['code', 'candidates', 'amount_minor', 'occurred_at', 'opened_at']);
+        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first();
         $shown = (string) ($row->shown ?? '');
-        $same = $shown !== '' && $fresh->code === $code && $shown === self::shownBy($fresh);
+        $same = $shown !== '' && $fresh->code === $code && $shown === $this->shownBy($fresh);
 
         return $same ? [] : ['code' => $code, 'revision' => (int) $row->revision + 1, 'opened_at' => $fresh->opened_at ?? Carbon::now()] + $this->nothingWaits();
     }
@@ -1403,17 +1506,17 @@ final class ExternalMoneyLedger
     private function refresh(object $row, ExternalMovement $movement): object
     {
         // What the open review showed, to tell whether the recheck changed it.
-        $shown = $row->code === null ? '' : self::shownBy($row);
+        $shown = $row->code === null ? '' : $this->shownBy($row);
         $row = $this->firstDay($row, $movement);
         $redated = $this->redated($row, $movement);
 
         if ($redated || (int) $row->amount_minor !== $movement->money->amount_minor) {
-            $this->event($row, $this->changeOf($row, $movement), $movement->money->amount_minor, 0, $movement->evidence, at: $movement->occurredAt);
+            $this->event($row, $this->changeOf($row, $movement), $movement->money->amount_minor, 0, $movement->evidence, at: $this->timeOf($movement));
         }
 
         // Finance does not have it yet, or not any more: it is adopted with the day the service shows now.
-        $days = $this->dated() ? ['occurred_at' => $redated ? self::stored((string) $movement->occurredAt) : $this->shownAt($row),
-            'reported_occurred_at' => null, 'settled_occurred_at' => null] : [];
+        $days = $this->dated() ? ($redated ? $this->occurred($movement) : ['occurred_at' => $this->shownAt($row)] + $this->kept('occurred_on', $this->shownDay($row)))
+            + ['reported_occurred_at' => null, 'settled_occurred_at' => null] + $this->kept('reported_on', null) + $this->kept('settled_on', null) : [];
         $this->update($row, $days + ['amount_minor' => $movement->money->amount_minor, 'evidence' => $movement->evidence ?? $row->evidence, 'basis' => $movement->basis]);
         $row = $this->reload($row);
         $row->shown = $shown;
@@ -1429,7 +1532,8 @@ final class ExternalMoneyLedger
         try {
             // A savepoint: a lost race rolls back only this insert.
             $counter = $this->counted() ? ['last_event_seq' => 0] : [];
-            DB::transaction(static fn () => DB::table(self::TABLE)->insert($counter + [
+            $days = $this->occurred($movement);
+            DB::transaction(static fn () => DB::table(self::TABLE)->insert($counter + $days + [
                 'uuid' => (string) Str::uuid(),
                 'identity_key' => $movement->identityKey(),
                 'source' => $movement->source,
@@ -1446,7 +1550,6 @@ final class ExternalMoneyLedger
                 'state' => self::REVIEW,
                 'method_code' => $movement->methodCode,
                 'ledger_kind' => $movement->ledgerKind,
-                'occurred_at' => $movement->occurredAt === null ? null : self::stored($movement->occurredAt),
                 'created_at' => $now,
                 'updated_at' => $now,
             ]));
@@ -1583,6 +1686,11 @@ final class ExternalMoneyLedger
     private function dated(): bool
     {
         return $this->dated = $this->dated || DB::getSchemaBuilder()->hasColumns(self::TABLE, ['reported_occurred_at', 'settled_occurred_at']);
+    }
+
+    private function zoned(): bool
+    {
+        return $this->zoned = $this->zoned || DB::getSchemaBuilder()->hasColumns(self::TABLE, ['occurred_on', 'reported_on', 'settled_on', 'day_zone']);
     }
 
     private function result(string $status, object $row, ?string $code = null): AdoptionResult
