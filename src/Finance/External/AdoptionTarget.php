@@ -53,13 +53,26 @@ final readonly class AdoptionTarget
             'due_minor' => $this->dueMinor,
             'bound' => $this->binding !== null,
             'label' => $this->label,
+            'binding' => $this->binding === null ? null : [
+                'provider' => $this->binding->provider,
+                'entity_type' => $this->binding->entityType,
+                'external_id' => $this->binding->externalId,
+                'connection_id' => $this->binding->connectionId,
+                'environment' => $this->binding->environment,
+                'role' => $this->binding->role,
+            ],
         ];
     }
 
     /** @param array<string, mixed> $row */
     public static function fromArray(array $row): self
     {
+        $binding = $row['binding'] ?? null;
+
         return new self(new OrderIdentity((string) $row['environment'], (string) $row['source'], (string) $row['id'], (string) $row['type']),
-            (string) $row['organization'], (string) $row['currency'], isset($row['due_minor']) ? (int) $row['due_minor'] : null, null, (string) ($row['label'] ?? ''));
+            (string) $row['organization'], (string) $row['currency'], isset($row['due_minor']) ? (int) $row['due_minor'] : null,
+            is_array($binding) ? new ExternalIdentity((string) $binding['provider'], (string) $binding['entity_type'], (string) $binding['external_id'],
+                (string) $binding['connection_id'], (string) $binding['environment'], isset($binding['role']) ? (string) $binding['role'] : null) : null,
+            (string) ($row['label'] ?? ''));
     }
 }

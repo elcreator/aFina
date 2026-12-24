@@ -182,7 +182,7 @@ app('events')->listen('afina.ExternalMoneyDecided.zoho', function (array $decide
 |---|---|
 | `source`, `connection_id`, `environment`, `organization`, `kind`, `remote_id`, `allocation_id` | the identity the package reported; `organization` and `allocation_id` are `''` when it has none |
 | `movement_id` | the uuid of aFina's row of the movement |
-| `decision` | `adopt`, `same`, `decline`, `settled` or `take_out` |
+| `decision` | `adopt`, `same`, `decline`, `settled` (also *Keep it on the order*) or `take_out` |
 | `state` | the state after the decision: `adopted`, `declined`, `reversed` or `deallocated` |
 | `commerce_source`, `order_local_type`, `order_local_id` | the order it counts for; `null` when it counts for none, also after `take_out` |
 | `payment_id`, `ledger_kind` | the Finance payment and its ledger kind; `null` without one, also after `take_out` |
@@ -211,7 +211,8 @@ order's source (`scommerce.order`); its source is the order's or empty. A type p
 (`shopify.order`) never binds an order of `scommerce`. When the service unlinks the invoice from the order, the package calls
 `ExternalReferenceRepository::detach()`:
 
-- a movement adopted before stays adopted; reported again it is unchanged;
+- a movement adopted before stays adopted; reported again it is unchanged. `detach()` does not look at it: the package
+  calls `unbound()` for that, see [An unlinked invoice](#an-unlinked-invoice);
 - a movement still in review is classified again on its next report, so one that lost its only binding becomes
   *unmatched*, with a new revision of the review;
 - new money on that invoice goes to review as *unmatched*.
@@ -219,6 +220,66 @@ order's source (`scommerce.order`); its source is the order's or empty. A type p
 Attaching the invoice to the order again binds it again, in the same row. The ledger reads the binding with a shared
 lock inside the transaction that adopts, so a detach running at the same time waits: it lands either before the
 read, and the money goes to review, or after the adoption, which stays.
+
+## An unlinked invoice
+
+Money adopted through an invoice keeps counting for the order after the invoice is unlinked from it. When the service
+unlinks an invoice, the package tells the ledger in the same transaction, just before `detach()`:
+
+```php
+DB::transaction(function () use ($ledger, $references, $invoice, $order, $binding) {
+    $results = $ledger->unbound($invoice, $order, 'unlinked_in_service'); // ExternalIdentity, OrderIdentity
+    $references->detach($binding, 'unlinked_in_service');
+});
+```
+
+Keep this order: a report of money locks the order's money and then reads the reference, so `detach()` first could
+deadlock with it. `$invoice` is the binding the package names in its `AdoptionTarget`; its role does not matter. The
+reason has at most 64 characters and is kept with the events. When `detach()` answers that the binding is still live, the
+next report of the movement sets it right.
+
+`unbound()` looks at every movement of the invoice's connection that was adopted for that order through that invoice,
+and answers one `AdoptionResult` for each:
+
+| Movement | What happens | Result |
+|---|---|---|
+| payment | stays `adopted`, Finance is unchanged, the review `EXTERNAL_MONEY_UNBOUND` opens | `REVIEW` |
+| credit or write-off | taken off the order (event `unbound`, state `deallocated`) | `CHANGED` |
+| any kind, adopted through an invoice aFina does not know | may be of this invoice: it keeps counting and `EXTERNAL_MONEY_UNBOUND` opens | `REVIEW` |
+| withdrawn by the service before | only remembered, for its return | `CHANGED` |
+| done before | nothing, also after a person decided | `UNCHANGED` |
+
+aFina keeps the invoice with each movement it adopts since migration `2027_01_14_000001`; for older ones it is unknown.
+With an unknown invoice, a person is asked once about each invoice unlinked from the order. Invoices unlinked before the
+review is decided wait their turn: the review names the oldest one first, and keeping the money opens the next as a new
+revision. Money a person counted for an
+order that was not bound to its invoice is not looked at: they chose the order without it.
+
+A person closes the review with one of these decisions:
+
+| Decision | When it is offered | What it does |
+|---|---|---|
+| *Take it out of Finance* (`take_out`) | a payment that is a capture of the movement's source, while Finance still holds some of it | refunds it as under [Later changes](#later-changes), with the reason `external_money_unbound` |
+| *Take it off the order* (`take_out`) | a credit or write-off | it stops counting for the order; Finance has nothing of it |
+| *Keep it on the order* (`settled`) | always | decides the invoice shown, then closes the review or asks about the next one; the money keeps counting |
+
+`take_out` needs the `afina_capture` permission and a confirmation, and ends the questions about every invoice. When the
+amount or day changed too, that question waits behind these and opens after the last *Keep it on the order*.
+
+What the next reports do:
+
+- While the invoice stays unlinked, a report changes nothing about it: what was taken off stays off, and a kept payment
+  is not asked about again. Another amount or day is recorded as usual.
+- Once the invoice is bound to the order again, the next `observe()` of the movement closes the review, or counts the
+  credit or write-off again, once.
+- Once it is bound to another order, a credit or write-off, and anything a person took off, is classified as new money
+  for that order. A payment still on the first order waits for the person: take it out there first.
+- A payment the service withdraws opens the review of the withdrawal instead. When it returns while the invoice is
+  still unlinked, `EXTERNAL_MONEY_UNBOUND` opens again.
+
+For package authors: check `method_exists(ExternalMoneyLedger::class, 'unbound')` and `tracksBindings()`, which is false
+until the migration ran; `unbound()` throws a `FinanceException` then, so that no money is left behind unseen. It also
+throws when the environment of the invoice is not the order's.
 
 ## Later changes
 

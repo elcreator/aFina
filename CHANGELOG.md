@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: [money of an unlinked invoice](docs/external-money.md#an-unlinked-invoice). The money ledger keeps the invoice
+  each movement was adopted through, and `ExternalMoneyLedger::unbound($invoice, $order, $reason)` acts on the
+  movements of an invoice that is no longer the order's: a payment opens the review `EXTERNAL_MONEY_UNBOUND` and
+  Finance stays as it is, a credit or write-off is taken off the order. Movements adopted before have no known invoice,
+  so each that may be of it is asked about, one review at a time. A person keeps the money on the order or takes it out
+  (`afina_capture`, confirmed; the refund's reason is `external_money_unbound`). A repeat changes nothing; once the
+  invoice is bound again, the next `observe()` closes the review or counts the credit again. A package calls it just
+  before `ExternalReferenceRepository::detach()`, which does not call it by itself. `tracksBindings()` tells whether
+  the migration `2027_01_14_000001` ran. An `external_money` review open during the upgrade gets a new revision on its
+  next recheck, because its candidates now name their invoice.
 - Added: [typed reference refusals](docs/integration/accounting-erp.md#external-references).
   `ExternalReferenceRepository` throws `ReferenceContentionException` (try again), `ReferenceErasedException` (stop for
   good) or `ReferenceConflictException` (ask a person). All extend `ReferenceException`, which is no longer final and

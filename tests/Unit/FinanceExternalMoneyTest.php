@@ -565,15 +565,16 @@ it('registers its review source with Finance', function () {
 it('has an English title, remedy and labels for every review code and decision', function () {
     $lang = require afinaPath('lang/en/global.php');
 
-    foreach ([...ExternalMoneyLedger::SELECTION, ...ExternalMoneyLedger::CASH] as $code) {
+    foreach ([...ExternalMoneyLedger::SELECTION, ...ExternalMoneyLedger::CASH, ExternalMoneyLedger::UNBOUND] as $code) {
         expect($lang)->toHaveKeys(['review_' . strtolower($code), 'review_' . strtolower($code) . '_remedy']);
     }
 
-    foreach ([ExternalMoneyLedger::ADOPT, ExternalMoneyLedger::DECLINE, ExternalMoneyLedger::SETTLED, ExternalMoneyLedger::TAKE_OUT] as $action) {
+    foreach ([ExternalMoneyLedger::ADOPT, ExternalMoneyLedger::DECLINE, ExternalMoneyLedger::SETTLED, ExternalMoneyLedger::TAKE_OUT,
+        'keep', 'take_out_unbound', 'take_off'] as $action) {
         expect($lang)->toHaveKeys(['review_external_money_' . $action, 'review_external_money_' . $action . '_confirm']);
     }
 
-    expect($lang)->toHaveKeys(['review_external_money', 'review_external_money_target', 'review_external_money_waits', 'review_external_money_cash_waits']);
+    expect($lang)->toHaveKeys(['review_external_money', 'review_external_money_target', 'review_external_money_waits', 'review_external_money_cash_waits', 'review_external_money_unbound_waits']);
 });
 
 it('links a payment the service shows with the reference of one a person recorded, and adds no money', function () {

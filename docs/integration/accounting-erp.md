@@ -484,7 +484,9 @@ When the service takes the link away (an invoice unlinked from its order in the 
 binding ends, but its row is kept with the time and the code (`ExternalReference::$detachedAt`, `$detachReason`), so
 `history(ReferenceQuery)` and subject exports still show it; `find()`, `reverse()`, `reverseMany()`, `page()` and
 the [money ledger](../external-money.md#bindings) no longer use it. A repeat answers the stored row unchanged, an
-unknown binding answers null. Attaching the binding to the same remote id again revives that row; attaching it to
+unknown binding answers null. Money adopted through an unlinked invoice stays on the order: call
+[`ExternalMoneyLedger::unbound()`](../external-money.md#an-unlinked-invoice) just before `detach()`, in one transaction.
+Attaching the binding to the same remote id again revives that row; attaching it to
 another remote id is a new row, while a live binding still never changes its remote id. Call `detach()` on its own or
 in a short transaction that takes no order's money lock afterwards: the money ledger holds that lock while it reads the
 binding, so the other order could deadlock. `existsForConnection()` counts
