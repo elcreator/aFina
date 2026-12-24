@@ -115,8 +115,8 @@ one connection. Every step needs `afina_manage`:
    another is given, at most 90 days ahead, until the end of that day in UTC). Sharing is refused when the draft or what it
    shows changed since the preview. When somebody changed the draft, preview it again. When a value or the text of a
    question moved since the draft was saved, previewing again does not help: it shows the draft as saved, and sharing it
-   stays refused. Use *Change the questions* on the page (the same questions may stay ticked; untick one that is no longer
-   listed), which reads them anew, or draft a new request.
+   stays refused. Use *Change the questions* on the page (its questions are ticked already; one that is no longer
+   open is not offered and drops out), which reads them anew, or draft a new request.
    Sharing records each decision as asked of the accountant, so the list shows *Awaiting response*.
 3. **Answer.** Only the named account, signed in with `afina_advice_answer`, reads and answers it. Anybody else, also an
    administrator or another accountant with the link, is told it does not exist. An answer gives an explanation and may
