@@ -112,6 +112,7 @@
                 @if($d['identifiers'] !== []) · {{ $ui->t('ui_document_identifiers') }}: @foreach($d['identifiers'] as $key => $value){{ $key }} <code>{{ $value }}</code> @endforeach @endif
             </p>
             @if(($d['links'] ?? []) !== [])<p class="af-small">{{ $ui->t('ui_document_open_in') }}: @include('aFina::manager.partials.links', ['links' => $d['links']])</p>@endif
+            @if(($d['corrections'] ?? null) !== null)@include('aFina::manager.partials.corrections')@endif
             @if($d['deadlines'] !== [])
                 <table class="af-table">
                     <thead><tr><th>{{ $ui->t('ui_document_deadlines') }}</th><th>{{ $ui->t('ui_deadline_due') }}</th><th>{{ $ui->t('ui_status') }}</th><th>{{ $ui->t('ui_deadline_basis') }}</th><th></th></tr></thead>

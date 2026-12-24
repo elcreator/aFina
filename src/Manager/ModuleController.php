@@ -25,7 +25,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * allowlist of shown fields and the audit trail (`manager:<id>`) are those of Operations. The
  * identity is the manager session only; CSRF is checked by the `mgr` middleware of the module
  * routes. The only money action is the decision on a refund request (afina_refund); direct refunds and captures are
- * not offered.
+ * not offered. Decisions about corrections (afina_refund too) record what happened and move no money.
  *
  * A change answers with a redirect to the tab it came from and a notice code, or renders that tab
  * again with the refusal.
@@ -58,7 +58,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
@@ -211,6 +211,27 @@ final class ModuleController
     {
         return $this->change($request, 'documents', static fn (Operations $o, array $in) => [
             $o->documentDeadlineWaive(self::pick($in, ['document', 'kind', 'reason'])), 'deadline_waived',
+        ]);
+    }
+
+    public function correctionSettle(Request $request): HttpResponse
+    {
+        return $this->change($request, 'documents', static fn (Operations $o, array $in) => [
+            $o->correctionAdmin()->settle(self::pick($in, ['correction', 'seen', 'with', 'refund', 'amount', 'settled_on', 'evidence', 'reason', 'confirm'])), 'correction_settled',
+        ]);
+    }
+
+    public function correctionRecord(Request $request): HttpResponse
+    {
+        return $this->change($request, 'documents', static fn (Operations $o, array $in) => [
+            $o->correctionAdmin()->record(self::pick($in, ['correction', 'seen', 'number', 'evidence', 'reason', 'confirm'])), 'correction_recorded',
+        ]);
+    }
+
+    public function correctionAbandon(Request $request): HttpResponse
+    {
+        return $this->change($request, 'documents', static fn (Operations $o, array $in) => [
+            $o->correctionAdmin()->abandon(self::pick($in, ['correction', 'seen', 'reason_code', 'reason', 'confirm'])), 'correction_abandoned',
         ]);
     }
 

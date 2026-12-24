@@ -716,6 +716,12 @@ final class Operations
         return new IssuerAdmin($this->app, $this->access, $this->gate);
     }
 
+    /** Where the corrections of documents stand and a person's decisions about them, with this manager, channel and gate. */
+    public function correctionAdmin(): CorrectionAdmin
+    {
+        return new CorrectionAdmin($this->app, $this->access, $this->logger(), $this->gate);
+    }
+
     /** Previewing, dating, applying and taking back changes of settings, and their history, with this manager, channel and gate. */
     public function settingAdmin(): SettingAdmin
     {
@@ -1352,6 +1358,8 @@ final class Operations
         $followers = $this->documentFollowers(array_values($uuids));
         $stored = $this->access->channel === Access::MANAGER ? $this->storedFiles($documents) : [];
         $personal = $this->access->channel === Access::MANAGER && $this->access->can(Permissions::DOCUMENTS);
+        // On the manager pages only: agents see no corrections yet.
+        $corrections = $this->access->channel === Access::MANAGER ? $this->correctionAdmin()->of($documents, $ids, $personal) : null;
         $queries = $this->app->make(DocumentQueries::class);
         $connections = [];
 
@@ -1376,6 +1384,7 @@ final class Operations
             ] + $d->toArray($personal) + $this->links($connections[$d->connectionId] ?? null, $d) + [
                 'observations' => array_map(static fn (RecordedObservation $o) => $o->toArray($personal), $observed[$ids[$d->id]] ?? []),
                 'followed_by' => $followers[$d->id] ?? [],
+            ] + ($corrections === null ? [] : ['corrections' => $corrections[$d->id] ?? null]) + [
                 'history' => array_map(static fn (StatusReport $r) => [
                     'dimension' => $r->dimension,
                     'status' => $r->status,

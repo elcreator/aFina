@@ -166,10 +166,32 @@ any order. aFina keeps what a correction changes apart from the money that settl
   payment recorded after a credit was applied to the document that leaves it paid above its open amount
   (`applied_then_paid`, by that much; nothing is reversed), or remaining amounts below zero).
 
-Not covered yet: the Documents tab, agents and events do not show corrections; a correction is not checked against
+### Decisions by hand
+
+The Documents tab shows the corrections of a document with their status, route, amount, correcting document, settlements
+and open duties. Evidence, notes and who decided show with `afina_documents_view` only. A manager with `afina_refund`
+closes what no package can (`Documents\Corrections\CorrectionDecisions`), each time with a confirmation of the amounts and
+a note that may stay empty:
+
+- **What settled a credit** (`settlement_due`): a confirmed aFina refund of the document's payments that other corrections
+  have not used up, money returned outside aFina with its day and evidence, or what the document itself still had open.
+  Each takes at most what the credit still owes. The same evidence settles one correction once.
+- **It was issued by hand** (`issue_due`): the person names the correcting document by its number, with evidence. aFina must
+  hold that document, linked to the original; it is recorded by the external route with the person as actor. When a
+  package could still issue the correction itself, the page says so.
+- **No correction will be issued**: releases a reservation that is blocked, with a reason from a short list. One that is
+  not blocked stays the package's, which may be asking the issuer at that moment (`not_blocked`).
+
+Each decision is kept with the manager (`manager:<id>`), the amount and the time. It is checked under the original's lock
+against what the page showed: when the correction, a refund or the open amount changed meanwhile, it is refused (`changed`)
+and nothing is stored, so of two people deciding at once only the first is recorded. No decision returns money, asks for a refund or
+issues a document. Agents cannot take them: there is no MCP tool. A package can link a person to a correction with
+the tab's `number` filter and the anchor `#correction-<id>`.
+
+Not covered yet: agents and events do not show corrections; a correction is not checked against
 locked [accounting periods](accounting-periods.md); amounts in another currency than the original's are refused, never
-converted; treatments are VAT rate and category only, so other [tax components](taxes.md) are not corrected apart; the
-external route takes any actor, so the manager action that checks a permission for it is still to come. A
+converted; treatments are VAT rate and category only, so other [tax components](taxes.md) are not corrected apart; a package that calls
+the ledger itself names any actor. A
 refund named by a withdrawn correction can settle its replacement, yet the withdrawn correction keeps it in its history
 and its `withdrawn_settled` duty stays open for a person; a withdrawn correction is never put back in force;
 withdrawing needs no permission check yet.
