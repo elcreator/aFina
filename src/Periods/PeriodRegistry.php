@@ -33,7 +33,7 @@ use Illuminate\Support\Str;
  * An adjustment or a linked entry that an agent decided stays listed (AgentDecisions) until a person confirms or undoes it,
  * and such an adjustment is held for a while before begin() hands it out.
  *
- * Locks go from the ledger to the posting to its review, and then to the agent's decision.
+ * Locks go from the ledger to the posting to its review or the agent's decision; the ledger's keeps the last two apart.
  */
 final class PeriodRegistry
 {

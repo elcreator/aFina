@@ -1162,7 +1162,7 @@ if ($posting->done()) {
 
 if (!$posting->sending()) {                               // a decision or an opened period wakes it
     return DeliveryOutcome::park($posting->reviewCode, 'The posting waits for its period.', $order->toArray(),
-        wakeAt: $posting->heldUntil === null ? null : new DateTimeImmutable($posting->heldUntil));
+        wakeAt: isset($posting->heldUntil) ? new DateTimeImmutable($posting->heldUntil) : null); // not set on an older aFina
 }
 
 // 4. Write under the key of the posting, on its day.
