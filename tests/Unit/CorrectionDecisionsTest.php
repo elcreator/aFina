@@ -500,6 +500,25 @@ it('asks only about the part of a partly identified external refund that no stan
         ->and(array_filter(($this->duties)(), static fn (array $d) => $d[0] !== CorrectionDuty::SETTLE))->toBe([]);
 })->with(['move', 'release']);
 
+it('asks about all of an identified external refund again once the refund that settled another correction failed', function () {
+    [$old, $external, $refund, $withdraw] = afinaDecisionPartlyIdentified($this);
+    $withdraw();
+    $other = $this->ledger->record(afinaDecisionCredit($this, 'cn-other', 407, 93));
+    $this->ledger->settle($other->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'failed']);
+
+    // The 7.00 did go back outside aFina, whatever became of the refund: they can settle the other credit now.
+    expect(($this->duties)())->toBe([[CorrectionDuty::REVIEW, 700, 'withdrawn_settled'], [CorrectionDuty::SETTLE, 500, null]])
+        ->and($this->decisions->options($this->invoice)[$old->id]['held'])->toBe([['id' => $external->id, 'kind' => Settlement::EXTERNAL_REFUND, 'refund_id' => $refund, 'held_minor' => 700,
+            'targets' => [['correction' => $other->id, 'key' => 'cn-other', 'document_id' => null, 'takes_minor' => 500]]]]);
+
+    $this->decisions->move($old->id, $external->id, $other->id, ($this->seen)($old->id), 'manager:7');
+    $this->decisions->release($old->id, $external->id, ($this->seen)($old->id), 'manager:7');
+
+    expect(($this->duties)())->toBe([])
+        ->and(array_column($this->decisions->history([$old->id])[$old->id], 'amount_minor'))->toBe([500, 200]);
+});
+
 it('shows the forms of a withdrawn correction with afina_refund only, and decides from the page', function () {
     $refund = afinaDecisionRefund($this->payment, 5000);
     $old = afinaDecisionWithdrawn($this, $refund);

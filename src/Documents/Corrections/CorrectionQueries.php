@@ -171,6 +171,7 @@ final class CorrectionQueries
     /**
      * What withdrawn corrections hold of their settlements that nothing tells about yet, by settlement id: not the parts
      * another correction took over or a person released, nor what is of a refund the corrections that stand use up.
+     * A refund that failed is used by none: money outside aFina that was identified as it still went back.
      *
      * @internal for CorrectionDecisions
      * @param list<CorrectionRecord> $records
@@ -194,7 +195,7 @@ final class CorrectionQueries
 
         $refunds = array_values(array_unique($named));
         $amounts = $refunds === [] || !$db->getSchemaBuilder()->hasTable('afina_refunds') ? []
-            : $db->table('afina_refunds')->whereIn('uuid', $refunds)->pluck('amount_minor', 'uuid')->all();
+            : $db->table('afina_refunds')->whereIn('uuid', $refunds)->where('status', '!=', 'failed')->pluck('amount_minor', 'uuid')->all();
         $used = $this->standing($amounts === [] ? [] : $this->refundSettlements($db, $refunds));
 
         foreach ($named as $id => $refund) {
