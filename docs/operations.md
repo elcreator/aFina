@@ -72,7 +72,8 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
   its backoff; so does the retry of a running job that ends in one. A Retry-After or a deferral of the last outcome is
   never cut short. The retry still spends an attempt, so routine hints such as repeated webhooks leave the flag off.
   The hint itself runs after that retry, as any hint does. A retry that was already waiting when the migration ran
-  keeps its time.
+  keeps its time. Seconds given to `JobOutcome::retry()` count as a Retry-After: a handler that wants news to cut the
+  wait short retries without them.
 - **Leases and fencing.** Claims, retries and the burial of a lost final attempt work as for deliveries. A job whose
   lease ran out is claimed again, and every write matches the lease token, so a superseded worker can neither finish
   the job nor extend its lease. Handlers call `JobRuntime::heartbeat()` or `progress()` to extend the lease and
