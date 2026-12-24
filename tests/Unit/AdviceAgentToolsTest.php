@@ -268,6 +268,24 @@ it('needs afina_manage for every tool, and never reviews an answer of its own ac
         ->and(($this->events)())->toBe($before);
 });
 
+it('marks advice entered for a request as the recipient\'s own answer', function () {
+    $id = ($this->shared)();
+    afinaMcpAs(1, [Permissions::VIEW, Permissions::MANAGE]);
+    $answer = (new QuestionnaireAdmin($this->app, new Access(1)))->recordOffline(['id' => $id, 'revision' => 1, 'subject' => AFINA_AGENT_GIFT, 'respondent' => 'Jana Novakova',
+        'answered_on' => '2026-12-20', 'explanation' => 'Tax when the card is used.'])['answer'];
+    expect(DB::table(Questionnaires::ANSWERS)->where('id', $answer)->value('respondent_user_id'))->toBeNull();
+    $listed = fn (int $user, array $args = []): array => ($this->agent)(AdviceAnswersTool::class, $args, $user)['data'];
+    $flags = fn (array $row): array => [$row['own'], $row['can_review']];
+
+    expect($flags($listed(7)['requests'][0]['answers'][0]))->toBe([true, false])
+        ->and($flags($listed(7, ['request' => $id])['request']['answers'][0]))->toBe([true, false])
+        ->and($flags($listed(1)['requests'][0]['answers'][0]))->toBe([false, true]);
+
+    afinaMcpAs(7, [Permissions::VIEW, Permissions::MANAGE]);
+    $page = (new QuestionnaireAdmin($this->app, new Access(7)))->show(['id' => $id])['answers'][0];
+    expect([$page['own'], $page['can_accept'], $page['can_reject']])->toBe([true, false, false]);
+});
+
 it('writes nothing on an eMCP that cannot gate writes', function () {
     $answer = ($this->answered)(($this->shared)());
     $before = ($this->events)();
