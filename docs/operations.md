@@ -67,6 +67,12 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
   generation, which runs once after the current one settles. A handler that implements `MergesPendingPayload`
   decides how hints merge; otherwise the newest wins. A request with another schema version is refused while the
   job is unfinished. An empty key disables deduplication. Once a job settles, the same key starts a new job.
+- **Bringing a retry forward.** A hint with news, such as a person's decision, can set `JobRequest::$bringForward`.
+  A job of its scope that waits to retry then runs at the request's `availableAt` (now, by default) instead of after
+  its backoff; so does the retry of a running job that ends in one. A Retry-After or a deferral of the last outcome is
+  never cut short. The retry still spends an attempt, so routine hints such as repeated webhooks leave the flag off.
+  The hint itself runs after that retry, as any hint does. A retry that was already waiting when the migration ran
+  keeps its time.
 - **Leases and fencing.** Claims, retries and the burial of a lost final attempt work as for deliveries. A job whose
   lease ran out is claimed again, and every write matches the lease token, so a superseded worker can neither finish
   the job nor extend its lease. Handlers call `JobRuntime::heartbeat()` or `progress()` to extend the lease and

@@ -199,9 +199,30 @@ final class DatabaseTaskQueue implements TaskQueue
             'pending_generation' => max((int) $row->pending_generation, (int) $row->generation) + 1,
             'pending_payload' => JobRequest::encodePayload($pending),
             'updated_at' => $now,
-        ]);
+        ] + ($request->bringForward ? self::sooner($row, $request->availableAt()) : []));
 
         return $updated === 1 ? (string) $row->id : null;
+    }
+
+    /**
+     * The columns that bring the retry of a started job forward to $wanted. A running one has no retry yet:
+     * JobWorker::complete() applies the wish if the run ends in one.
+     *
+     * @return array<string, Carbon>
+     */
+    private static function sooner(object $row, Carbon $wanted): array
+    {
+        if ($row->status === JobStatus::RUNNING) {
+            return ['bring_forward_at' => $row->bring_forward_at === null ? $wanted : $wanted->min(Carbon::parse($row->bring_forward_at))];
+        }
+
+        if ($row->retry_floor_at === null) {
+            return [];
+        }
+
+        $at = $wanted->max(Carbon::parse($row->retry_floor_at));
+
+        return $at->lessThan(Carbon::parse($row->available_at)) ? ['available_at' => $at] : [];
     }
 
     /**

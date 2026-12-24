@@ -156,6 +156,12 @@ final class JobWorker
 
                 $now = Carbon::now();
                 [$status, $values] = $this->outcomeValues($row, $lease, $outcome, $now);
+
+                // A hint asked for an earlier retry while the job ran (DatabaseTaskQueue::sooner()).
+                if ($status === JobStatus::RETRY && $row->bring_forward_at !== null) {
+                    $wanted = Carbon::parse($row->bring_forward_at)->max($values['retry_floor_at']);
+                    $values['available_at'] = $wanted->min($values['available_at']);
+                }
                 $values = $status === JobStatus::RETRY
                     ? $values + ['status' => JobStatus::RETRY, 'lease_token' => null, 'lease_until' => null, 'updated_at' => $now]
                     : JobTable::settle($row, $status, $values, $now);
@@ -203,9 +209,12 @@ final class JobWorker
         }
 
         if ($outcome->kind === JobOutcome::DEFERRED) {
+            $until = $now->copy()->addSeconds((int) $outcome->retryAfterSeconds);
+
             return [JobStatus::RETRY, [
                 'attempts' => max(0, $lease->attempts - 1),
-                'available_at' => $now->copy()->addSeconds((int) $outcome->retryAfterSeconds),
+                'available_at' => $until,
+                'retry_floor_at' => $until,
                 'last_error' => self::error($error),
                 'remedy' => null,
             ]];
@@ -222,8 +231,12 @@ final class JobWorker
             return [JobStatus::DEAD, ['last_error' => self::error("{$error} Gave up after {$lease->attempts} attempts."), 'remedy' => null]];
         }
 
+        $next = $now->copy()->addSeconds($backoff->delay($lease->attempts, $outcome->retryAfterSeconds));
+
         return [JobStatus::RETRY, [
-            'available_at' => $now->copy()->addSeconds($backoff->delay($lease->attempts, $outcome->retryAfterSeconds)),
+            'available_at' => $next,
+            // Our own backoff may be cut short by a hint; a time the service asked for may not.
+            'retry_floor_at' => $outcome->retryAfterSeconds === null ? $now : $next,
             'last_error' => self::error($error),
             'remedy' => null,
         ]];
@@ -342,6 +355,8 @@ final class JobWorker
             'lease_token' => $token,
             'lease_until' => $until,
             'attempts' => $attempts + 1,
+            // This run sees what an earlier wish was about.
+            'bring_forward_at' => null,
             'updated_at' => $now,
         ]);
 
