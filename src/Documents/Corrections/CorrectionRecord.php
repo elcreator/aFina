@@ -23,6 +23,7 @@ final readonly class CorrectionRecord
      * @param list<CorrectionLine> $lines
      * @param list<SettlementRecord> $settlements
      * @param string|null $reissuedAs the correction an abandoned reservation was reissued as (CorrectionLedger::reissue())
+     * @param string|null $replacedBy the correction reserved in place of a withdrawn one (CorrectionLedger::withdrawAndReserve())
      */
     public function __construct(
         public string $id,
@@ -48,6 +49,7 @@ final readonly class CorrectionRecord
         public ?string $withdrawnBy = null,
         public ?string $documentExternalId = null,
         public ?string $reissuedAs = null,
+        public ?string $replacedBy = null,
     ) {
     }
 
@@ -67,6 +69,24 @@ final readonly class CorrectionRecord
     public function outstandingMinor(): int
     {
         return $this->status === self::ISSUED ? max(0, abs($this->netMinor) - $this->settledMinor()) : 0;
+    }
+
+    /** The ref, or `ref#n` for the next part when the correction holds that one already. */
+    public function freeRef(string $kind, string $ref): string
+    {
+        $held = array_map(static fn (SettlementRecord $s) => $s->kind === $kind ? $s->ref : null, $this->settlements);
+
+        for ($free = $ref, $n = 2; in_array($free, $held, true); $n++) {
+            $free = $ref . '#' . $n;
+        }
+
+        return $free;
+    }
+
+    /** Whether it holds a settlement of that kind and ref. */
+    public function names(string $kind, string $ref): bool
+    {
+        return array_filter($this->settlements, static fn (SettlementRecord $s) => $s->kind === $kind && $s->ref === $ref) !== [];
     }
 
     public static function directionOf(int $netMinor): string

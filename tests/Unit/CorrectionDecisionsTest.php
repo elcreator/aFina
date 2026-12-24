@@ -250,7 +250,7 @@ it('refuses a decision without afina_refund, and any decision of an agent', func
     $credit = $this->ledger->record(afinaDecisionCredit($this, 'cn-1', 4000, 920));
     $args = ['correction' => $credit->id, 'seen' => ($this->seen)($credit->id), 'with' => 'refund', 'refund' => $refund, 'confirm' => '1'];
 
-    foreach (['settle', 'record', 'abandon'] as $action) {
+    foreach (['settle', 'record', 'abandon', 'move', 'release'] as $action) {
         expect(afinaDecisionRefused(fn () => ($this->admin)([Permissions::VIEW, Permissions::MANAGE, Permissions::DOCUMENTS])->{$action}($args)))->toBe('forbidden')
             ->and(fn () => ($this->admin)([Permissions::VIEW, Permissions::REFUND], Access::MCP)->{$action}($args))->toThrow(AdminFailure::class, 'Only a person');
     }
@@ -276,6 +276,112 @@ it('refuses a decision from a page shown before the correction changed', functio
         ->and(($this->find)($credit->id)->settledMinor())->toBe(1000)
         ->and($this->decisions->history([$credit->id]))->toBe([])
         ->and(afinaDecisionRefused(fn () => $this->decisions->applyToDocument((string) Str::uuid(), $seen, 'manager:7')))->toBe('correction_unknown');
+});
+
+/** A credit of 50.00 settled by the refund, whose credit note was voided: withdrawn, with the refund still on it. */
+function afinaDecisionWithdrawn(object $test, string $refund, string $key = 'cn-old'): CorrectionRecord
+{
+    $note = afinaDecisionNote($test->invoice, $key, 4065, 935);
+    $credit = $test->ledger->record(new Correction($test->invoice, 'efaktura', $key, 'EUR', documentId: $note));
+    $test->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 5000, 'EUR'));
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-15T08:00:00.000Z'));
+
+    return $test->ledger->withdraw($credit->id, 'issuer_voided');
+}
+
+it('moves the settlement of a withdrawn correction to one that stands, up to what that one owes, and releases the rest', function () {
+    $refund = afinaDecisionRefund($this->payment, 5000);
+    $old = afinaDecisionWithdrawn($this, $refund);
+    $settlement = $old->settlements[0]->id;
+    $new = $this->ledger->record(afinaDecisionCredit($this, 'cn-new', 2439, 561));
+    $this->ledger->reserve(afinaDecisionCredit($this, 'cn-pending', 100, 23));
+    $debit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'dn-1', 'EUR', [new CorrectionLine('23', 1000, 230, 'S')]));
+    $before = ($this->money)();
+    $admin = ($this->admin)();
+    $args = fn (array $more = []): array => $more + ['correction' => $old->id, 'seen' => ($this->seen)($old->id), 'settlement' => $settlement, 'target' => $new->id, 'confirm' => '1'];
+
+    // Neither a reservation nor a debit can take it.
+    expect($this->decisions->options($this->invoice)[$old->id]['held'])->toBe([['id' => $settlement, 'kind' => Settlement::REFUND, 'refund_id' => $refund, 'held_minor' => 5000,
+        'targets' => [['correction' => $new->id, 'key' => 'cn-new', 'document_id' => null, 'takes_minor' => 3000]]]])
+        ->and(afinaDecisionRefused(fn () => $admin->move($args(['target' => $debit->id]))))->toBe('target_unknown')
+        ->and(afinaDecisionRefused(fn () => $admin->move($args(['settlement' => (string) Str::uuid()]))))->toBe('settlement_unknown')
+        ->and(fn () => $admin->move($args(['confirm' => ''])))->toThrow(AdminFailure::class, 'Confirm');
+
+    $seen = ($this->seen)($old->id);
+    $admin->move($args(['reason' => 'same return']));
+
+    expect(array_map(static fn ($s) => [$s->kind, $s->ref, $s->amountMinor, $s->actor], ($this->find)($new->id)->settlements))->toBe([[Settlement::REFUND, $refund, 3000, 'manager:5']])
+        // The withdrawn correction keeps what it was settled by; 20.00 of it is still for a person, and nothing is unknown.
+        ->and([($this->find)($old->id)->settledMinor(), ($this->find)($old->id)->settlements[0]->heldMinor()])->toBe([5000, 2000])
+        ->and(array_filter(($this->duties)(), static fn (array $d) => $d[0] === CorrectionDuty::REVIEW || $d[0] === CorrectionDuty::CORRECT))->toBe([[CorrectionDuty::REVIEW, 2000, 'withdrawn_settled']])
+        ->and(afinaDecisionRefused(fn () => $admin->release($args(['seen' => $seen]))))->toBe('afina.conflict')
+        ->and($this->decisions->options($this->invoice)[$old->id]['held'][0]['targets'])->toBe([]);
+
+    $admin->release($args());
+
+    // Released, it does not vanish: it is money returned without a correction again.
+    expect(array_values(array_filter(($this->duties)(), static fn (array $d) => $d[0] === CorrectionDuty::REVIEW || $d[0] === CorrectionDuty::CORRECT)))->toBe([[CorrectionDuty::CORRECT, 2000, null]])
+        ->and($this->decisions->options($this->invoice))->not->toHaveKey($old->id)
+        ->and(($this->money)())->toBe($before);
+
+    $history = $this->decisions->history([$old->id])[$old->id];
+    $row = DB::table('afina_document_correction_decisions')->where('action', 'move')->first();
+    $ids = DB::table('afina_document_correction_settlements')->pluck('uuid', 'id')->all();
+
+    expect(array_map(static fn (array $d) => [$d['action'], $d['amount_minor'], $d['target'], $d['note'], $d['actor']], $history))
+        ->toBe([['move', 3000, $new->id, 'same return', 'manager:5'], ['release', 2000, null, null, 'manager:5']])
+        ->and([$ids[$row->settlement_id], $ids[$row->target_id]])->toBe([$settlement, ($this->find)($new->id)->settlements[0]->id]);
+});
+
+it('keeps a released refund among the refunds made through aFina when it tells what is open', function () {
+    // 50.00 refunded and released, 10.00 returned outside aFina for another credit: the payment shows only the first.
+    $refund = afinaDecisionRefund($this->payment, 5000);
+    $old = afinaDecisionWithdrawn($this, $refund);
+    $credit = $this->ledger->record(afinaDecisionCredit($this, 'cn-1', 813, 187));
+    $this->ledger->settle($credit->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 1000, 'EUR', evidence: 'statement 1'));
+    $open = fn (): ?int => (new CorrectionQueries())->openMinor(DB::connection(), DB::table('afina_documents')->where('uuid', $this->invoice)->first());
+    $before = $open();
+    $this->decisions->release($old->id, $old->settlements[0]->id, ($this->seen)($old->id), 'manager:7');
+
+    expect([$before, $open()])->toBe([5000, 5000]);
+});
+
+it('moves money returned outside aFina once, and the refund it was identified as with it', function () {
+    $note = afinaDecisionNote($this->invoice, 'cn-old', 2000, 460);
+    $old = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'cn-old', 'EUR', documentId: $note));
+    $external = $this->ledger->settle($old->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 2460, 'EUR', '2027-01-14', 'statement 1', 'efaktura'));
+    $refund = afinaDecisionRefund($this->payment, 2460);
+    $this->ledger->identifySettlement($external->id, $refund);
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-15T08:00:00.000Z'));
+    $this->ledger->withdraw($old->id, 'issuer_voided');
+    $new = $this->ledger->record(afinaDecisionCredit($this, 'cn-new', 2000, 460));
+    $moved = $this->decisions->move($old->id, $external->id, $new->id, ($this->seen)($old->id), 'manager:7');
+
+    expect([$moved->kind, $moved->ref, $moved->settledOn, $moved->evidence, $moved->actor, $moved->identifiedAs])
+        ->toBe([Settlement::EXTERNAL_REFUND, 'bank-1', '2027-01-14', 'statement 1', 'manager:7', $refund])
+        ->and(($this->duties)())->toBe([])
+        ->and(afinaDecisionRefused(fn () => $this->ledger->releaseSettlement($external->id)))->toBe('exceeds_held')
+        ->and(afinaDecisionRefused(fn () => $this->ledger->releaseSettlement($moved->id)))->toBe('not_withdrawn');
+});
+
+it('shows the forms of a withdrawn correction with afina_refund only, and decides from the page', function () {
+    $refund = afinaDecisionRefund($this->payment, 5000);
+    $old = afinaDecisionWithdrawn($this, $refund);
+    $new = $this->ledger->record(afinaDecisionCredit($this, 'cn-new', 2439, 561));
+
+    expect(($this->page)([Permissions::VIEW]))->toContain('withdrawn_settled')->not->toContain('documents/corrections/move')->not->toContain('documents/corrections/release')
+        ->and($this->decisions->options($this->invoice))->toHaveKeys([$old->id, $new->id])
+        ->and(($this->page)())->toContain('documents/corrections/move')->toContain('documents/corrections/release')->toContain('cn-new takes 30.00 EUR')
+        ->toContain('Release 50.00 EUR')->not->toContain('aFina::global.');
+
+    $fields = fn (): array => ['return' => 'tab=documents&number=FA-2027-0001', 'correction' => $old->id, 'seen' => ($this->seen)($old->id), 'settlement' => $old->settlements[0]->id, 'confirm' => '1'];
+    $moved = afinaManagerPost('correctionMove', $fields() + ['target' => $new->id]);
+    $released = afinaManagerPost('correctionRelease', $fields());
+
+    expect((string) $moved->headers->get('Location'))->toContain('notice=correction_moved')
+        ->and((string) $released->headers->get('Location'))->toContain('notice=correction_released')
+        ->and(($this->page)())->toContain('moved to another correction:')->toContain('released from this correction:')->toContain('50.00 EUR moved or released')
+        ->toContain('Money returned without a correction')->not->toContain('withdrawn_settled')->not->toContain('aFina::global.');
 });
 
 it('records only the first of two people settling the same credit at once', function () {

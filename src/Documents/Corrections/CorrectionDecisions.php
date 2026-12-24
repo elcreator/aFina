@@ -15,7 +15,8 @@ use Illuminate\Support\Str;
 
 /**
  * What a person decides about the corrections of a document, for the manager's Documents tab: what settled a credit,
- * that a reserved correction was issued by hand, or that none is due. Each decision goes through CorrectionLedger, whose
+ * that a reserved correction was issued by hand, that none is due, or where the money a withdrawn correction still holds
+ * belongs. Each decision goes through CorrectionLedger, whose
  * refusals stand, and is kept with who took it. Nothing here moves money or asks for a refund.
  *
  * options() gives each correction's choices with `seen`, a fingerprint of what they were made from. A decision takes it
@@ -27,6 +28,8 @@ final class CorrectionDecisions
     public const SETTLE = 'settle';
     public const RECORD = 'record';
     public const ABANDON = 'abandon';
+    public const MOVE = 'move';
+    public const RELEASE = 'release';
 
     /** Why a person takes back a blocked reservation. */
     public const ABANDON_REASONS = ['no_correction_due', 'corrected_otherwise', 'reserved_by_mistake'];
@@ -55,7 +58,8 @@ final class CorrectionDecisions
      *
      * `settle`: the amount still owed, the confirmed refunds that can settle it and how much of each it takes, and how
      * much can be applied to the document's own open amount (null: not known). `record`: the correcting documents aFina
-     * holds for it. `abandon`: whether it may be taken back.
+     * holds for it. `abandon`: whether it may be taken back. `held`: what a withdrawn correction still holds of each
+     * settlement, and the corrections that can take it over with how much each takes.
      *
      * @return array<string, array<string, mixed>> by correction id
      */
@@ -71,18 +75,20 @@ final class CorrectionDecisions
      * Decisions taken about these corrections, oldest first, by correction id.
      *
      * @param list<string> $correctionIds
-     * @return array<string, list<array{action: string, amount_minor: int, currency: string, reason_code: ?string, evidence: ?string, note: ?string, actor: string, at: string}>>
+     * @return array<string, list<array{action: string, amount_minor: int, currency: string, reason_code: ?string, evidence: ?string, note: ?string, actor: string, at: string, target: ?string}>> `target`: move, the correction that took the part over
      */
     public function history(array $correctionIds): array
     {
         $out = [];
+        $moves = $this->queries->tracesMoves($this->db());
         $rows = $this->db()->table(self::TABLE . ' as d')->join('afina_document_corrections as c', 'c.id', '=', 'd.correction_id')
-            ->whereIn('c.uuid', $correctionIds)->orderBy('d.id')->get(['c.uuid as correction', 'd.*']);
+            ->when($moves, static fn ($q) => $q->leftJoin('afina_document_correction_settlements as ts', 'ts.id', '=', 'd.target_id')->leftJoin('afina_document_corrections as tc', 'tc.id', '=', 'ts.correction_id'))
+            ->whereIn('c.uuid', $correctionIds)->orderBy('d.id')->get(['c.uuid as correction', 'd.*', ...$moves ? ['tc.uuid as target'] : []]);
 
         foreach ($rows as $r) {
             $out[(string) $r->correction][] = ['action' => (string) $r->action, 'amount_minor' => (int) $r->amount_minor, 'currency' => (string) $r->currency,
                 'reason_code' => $r->reason_code, 'evidence' => $r->evidence, 'note' => $r->note, 'actor' => (string) $r->actor,
-                'at' => Timestamp::format(Carbon::parse((string) $r->created_at, 'UTC'))];
+                'at' => Timestamp::format(Carbon::parse((string) $r->created_at, 'UTC')), 'target' => $r->target ?? null];
         }
 
         return $out;
@@ -99,7 +105,7 @@ final class CorrectionDecisions
             $refund = array_values(array_filter($options['settle']['refunds'] ?? [], static fn (array $r) => $r['id'] === $refundId))[0]
                 ?? throw new CorrectionException('refund_unknown', "Refund {$refundId} cannot settle correction {$record->id}.");
 
-            return $this->settle($record, new Settlement(Settlement::REFUND, self::freeRef($record, Settlement::REFUND, $refundId), $refund['settles_minor'],
+            return $this->settle($record, new Settlement(Settlement::REFUND, $record->freeRef(Settlement::REFUND, $refundId), $refund['settles_minor'],
                 $record->currency, actor: $actor));
         });
     }
@@ -136,7 +142,7 @@ final class CorrectionDecisions
                 throw new CorrectionException($amount === null ? 'open_unknown' : 'exceeds_open', "Nothing open is known on document {$record->originalId}.");
             }
 
-            return $this->settle($record, new Settlement(Settlement::APPLIED, self::freeRef($record, Settlement::APPLIED, $record->originalId), $amount,
+            return $this->settle($record, new Settlement(Settlement::APPLIED, $record->freeRef(Settlement::APPLIED, $record->originalId), $amount,
                 $record->currency, actor: $actor));
         });
     }
@@ -187,14 +193,55 @@ final class CorrectionDecisions
     }
 
     /**
+     * The money of a settlement a withdrawn correction still holds settled another correction of the document instead: as
+     * much of it as that one still owes. The withdrawn correction keeps the settlement in its history.
+     *
+     * @return SettlementRecord the settlement of the correction that took it over
+     * @throws CorrectionException
+     */
+    public function move(string $correctionId, string $settlementId, string $targetId, string $seen, string $actor, ?string $note = null): SettlementRecord
+    {
+        return $this->decide($correctionId, $seen, self::MOVE, $actor, $note, function (CorrectionRecord $record, array $options) use ($settlementId, $targetId, $actor) {
+            $target = array_values(array_filter(self::heldOf($record, $options, $settlementId)['targets'], static fn (array $t) => $t['correction'] === $targetId))[0]
+                ?? throw new CorrectionException('target_unknown', "Correction {$targetId} cannot take settlement {$settlementId} over.");
+
+            return $this->ledger->moveSettlement($settlementId, $targetId, $target['takes_minor'], $actor);
+        }, settlementId: $settlementId);
+    }
+
+    /**
+     * What a withdrawn correction still holds of a settlement belongs to no correction of the document. An aFina refund is
+     * then money returned without a correction again; for any other money nothing is owed here any more.
+     *
+     * @return SettlementRecord the settlement released
+     * @throws CorrectionException
+     */
+    public function release(string $correctionId, string $settlementId, string $seen, string $actor, ?string $note = null): SettlementRecord
+    {
+        return $this->decide($correctionId, $seen, self::RELEASE, $actor, $note, function (CorrectionRecord $record, array $options) use ($settlementId) {
+            self::heldOf($record, $options, $settlementId);
+
+            return $this->ledger->releaseSettlement($settlementId);
+        }, settlementId: $settlementId);
+    }
+
+    /** @return array<string, mixed> the choices for a settlement the withdrawn correction still holds */
+    private static function heldOf(CorrectionRecord $record, array $options, string $settlementId): array
+    {
+        return array_values(array_filter($options['held'] ?? [], static fn (array $h) => $h['id'] === $settlementId))[0]
+            ?? throw new CorrectionException('settlement_unknown', "Correction {$record->id} holds no settlement {$settlementId}.");
+    }
+
+    /**
      * One decision: the original locked before anything is read, the choices compared with what the person saw, the
      * ledger's call, and who decided, all in one transaction.
      *
      * @template T of CorrectionRecord|SettlementRecord
      * @param callable(CorrectionRecord, array<string, mixed>, DbConnection, object): T $act
+     * @param string|null $settlementId move and release: the settlement decided about, stored with the one that took it over
      * @return T
      */
-    private function decide(string $correctionId, string $seen, string $action, string $actor, ?string $note, callable $act, ?string $evidence = null, ?string $reasonCode = null): CorrectionRecord|SettlementRecord
+    private function decide(string $correctionId, string $seen, string $action, string $actor, ?string $note, callable $act, ?string $evidence = null, ?string $reasonCode = null, ?string $settlementId = null): CorrectionRecord|SettlementRecord
     {
         if (!EventValidator::boundedString($actor, 1, 64)) {
             throw new \InvalidArgumentException('A decision names its actor in 1 to 64 characters.');
@@ -204,7 +251,7 @@ final class CorrectionDecisions
         $originalId = $this->db()->table('afina_document_corrections')->where('uuid', $correctionId)->value('original_id')
             ?? throw new CorrectionException('correction_unknown', "No correction {$correctionId}.");
 
-        return $this->db()->transaction(function (DbConnection $db) use ($originalId, $correctionId, $seen, $action, $actor, $note, $act, $evidence, $reasonCode) {
+        return $this->db()->transaction(function (DbConnection $db) use ($originalId, $correctionId, $seen, $action, $actor, $note, $act, $evidence, $reasonCode, $settlementId) {
             $original = $db->table('afina_documents')->where('id', $originalId)->lockForUpdate()->first();
             $options = $this->optionsOf($db, $original)[$correctionId] ?? null;
 
@@ -216,15 +263,18 @@ final class CorrectionDecisions
             $record = $this->queries->records($db, [$row])[0];
             $result = $act($record, $options, $db, $original);
             $settled = $result instanceof SettlementRecord;
+            $rowId = static fn (string $uuid) => $db->table('afina_document_correction_settlements')->where('uuid', $uuid)->value('id');
+            // Released: all that the correction still held, as the record read before tells.
+            $amount = !$settled ? abs($record->netMinor) : ($action === self::RELEASE ? array_sum(array_map(static fn (SettlementRecord $s) => $s->id === $settlementId ? $s->heldMinor() : 0, $record->settlements))
+                : $result->amountMinor);
             $note = $note === null || $original->restricted_at !== null ? null : SecretMask::redact($note, self::NOTE_MAX);
 
             $db->table(self::TABLE)->insert([
                 'uuid' => (string) Str::uuid(), 'correction_id' => $row->id, 'action' => $action,
-                'settlement_id' => $settled ? $db->table('afina_document_correction_settlements')->where('uuid', $result->id)->value('id') : null,
-                'amount_minor' => $settled ? $result->amountMinor : abs($record->netMinor), 'currency' => $record->currency, 'reason_code' => $reasonCode,
+                'settlement_id' => $settled ? $rowId($settlementId ?? $result->id) : null, 'amount_minor' => $amount, 'currency' => $record->currency, 'reason_code' => $reasonCode,
                 'evidence' => $settled ? $result->evidence : $evidence, 'note' => $note === '' ? null : $note, 'actor' => $actor,
                 'created_at' => Carbon::now('UTC')->format('Y-m-d H:i:s.v'),
-            ]);
+            ] + ($action === self::MOVE ? ['target_id' => $rowId($result->id)] : []));
 
             return $result;
         });
@@ -233,25 +283,11 @@ final class CorrectionDecisions
     /** settle(), where the same settlement again is refused: the person would be told that it was stored now, by them. */
     private function settle(CorrectionRecord $record, Settlement $settlement): SettlementRecord
     {
-        foreach ($record->settlements as $s) {
-            if ($s->kind === $settlement->kind && $s->ref === $settlement->ref) {
-                throw new CorrectionException('already_recorded', "Correction {$record->id} holds {$s->kind} {$s->ref} already.");
-            }
+        if ($record->names($settlement->kind, $settlement->ref)) {
+            throw new CorrectionException('already_recorded', "Correction {$record->id} holds {$settlement->kind} {$settlement->ref} already.");
         }
 
         return $this->ledger->settle($record->id, $settlement);
-    }
-
-    /** The ref, or `ref#n` for the next part when the correction holds that one already. */
-    private static function freeRef(CorrectionRecord $record, string $kind, string $ref): string
-    {
-        $held = array_map(static fn (SettlementRecord $s) => $s->kind === $kind ? $s->ref : null, $record->settlements);
-
-        for ($free = $ref, $n = 2; in_array($free, $held, true); $n++) {
-            $free = $ref . '#' . $n;
-        }
-
-        return $free;
     }
 
     /** The correcting document of that number: linked to the original by the correction's relation, or the original itself for a cancellation. */
@@ -288,6 +324,7 @@ final class CorrectionDecisions
         $credits = array_filter($records, static fn (CorrectionRecord $r) => $r->direction === CorrectionRecord::CREDIT && $r->outstandingMinor() > 0);
         $refunds = $credits === [] ? [] : $this->queries->refundsLeft($db, $original);
         $open = $credits === [] ? null : $this->queries->openMinor($db, $original, $records);
+        $held = $this->held($db, $original, $records, $open);
         $taken = array_filter(array_map(static fn (CorrectionRecord $r) => $r->documentId, $records));
         $out = [];
 
@@ -306,11 +343,54 @@ final class CorrectionDecisions
                 $options['record'] = ['documents' => array_values(array_filter($this->linkedDocuments($db, $original, $r->relation),
                     static fn (array $d) => $d['issued'] && $d['number'] !== null && ($d['id'] === $r->documentId || !in_array($d['id'], $taken, true))))];
                 $options['abandon'] = $r->blockedCode !== null;
+            } elseif (isset($held[$r->id])) {
+                $options['held'] = $held[$r->id];
             }
 
             if ($options !== []) {
                 $seen = [$r->id, $r->status, $r->blockedCode, $r->documentId, array_map(static fn (SettlementRecord $s) => [$s->id, $s->status], $r->settlements), $options];
                 $out[$r->id] = $options + ['seen' => hash('sha256', (string) json_encode($seen, JSON_THROW_ON_ERROR))];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * What withdrawn corrections still hold and which corrections that stand can take it over, by correction id.
+     *
+     * @param list<CorrectionRecord> $records
+     * @param int|null $open what the document itself has open, null when not known
+     * @return array<string, list<array{id: string, kind: string, refund_id: ?string, held_minor: int, targets: list<array{correction: string, key: string, document_id: ?string, takes_minor: int}>}>>
+     */
+    private function held(DbConnection $db, object $original, array $records, ?int $open): array
+    {
+        $undecided = $this->queries->tracesMoves($db) ? $this->queries->undecided($db, $records) : [];
+        $refunds = $undecided === [] ? [] : array_column($this->queries->refundsLeft($db, $original, true), 'left_minor', 'id');
+        $out = [];
+
+        foreach ($undecided === [] ? [] : $records as $r) {
+            foreach ($r->settlements as $s) {
+                if (!isset($undecided[$s->id])) {
+                    continue;
+                }
+
+                $targets = [];
+
+                foreach ($records as $t) {
+                    $takes = $t->direction !== $r->direction ? 0 : min($undecided[$s->id], $t->outstandingMinor(), match ($s->kind) {
+                        Settlement::REFUND => $refunds[(string) $s->refundId()] ?? 0,
+                        Settlement::APPLIED => $open ?? 0,
+                        // Its ref is the same money: a correction that names it already does not take it twice.
+                        default => $t->names($s->kind, $s->ref) ? 0 : PHP_INT_MAX,
+                    });
+
+                    if ($takes > 0) {
+                        $targets[] = ['correction' => $t->id, 'key' => $t->key, 'document_id' => $t->documentId, 'takes_minor' => $takes];
+                    }
+                }
+
+                $out[$r->id][] = ['id' => $s->id, 'kind' => $s->kind, 'refund_id' => $s->refundId(), 'held_minor' => $undecided[$s->id], 'targets' => $targets];
             }
         }
 

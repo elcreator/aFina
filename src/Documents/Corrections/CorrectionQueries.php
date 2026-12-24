@@ -21,6 +21,8 @@ final class CorrectionQueries
 {
     private const RELATIONS = [Correction::CORRECTS, Correction::CANCELS, Correction::REPLACES];
 
+    private const MOVES = 'afina_document_correction_moves';
+
     public function __construct(private ?string $connection = null)
     {
     }
@@ -48,6 +50,16 @@ final class CorrectionQueries
         } catch (\Throwable) {
             return false;
         }
+    }
+
+    /**
+     * Whether settlements of withdrawn corrections can be moved and released, and settlements outside aFina identified.
+     *
+     * @internal for the ledger
+     */
+    public function tracesMoves(DbConnection $db): bool
+    {
+        return $db->getSchemaBuilder()->hasTable(self::MOVES);
     }
 
     public function find(string $correctionId): ?CorrectionRecord
@@ -96,6 +108,8 @@ final class CorrectionQueries
         $cancelled = $db->table('afina_documents')->whereIn('uuid', array_filter(array_map(static fn (CorrectionRecord $r) => $r->documentId, $records)))
             ->where('lifecycle', DocumentStatus::CANCELLED)->pluck('uuid')->all();
 
+        $undecided = $this->undecided($db, $records);
+
         foreach ($records as $r) {
             // A cancellation in place names the cancelled original itself: that is what it records, nothing to review.
             if ($r->status === CorrectionRecord::ISSUED && !$r->inPlace() && in_array($r->documentId, $cancelled, true)) {
@@ -103,9 +117,11 @@ final class CorrectionQueries
                 $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, abs($r->netMinor), $r->currency, $r->id, $r->documentId, code: 'correcting_document_cancelled');
             }
 
-            if ($r->status === CorrectionRecord::WITHDRAWN && $r->settledMinor() > 0) {
+            $held = array_sum(array_map(static fn (SettlementRecord $s) => $undecided[$s->id] ?? 0, $r->settlements));
+
+            if ($held > 0) {
                 // Its settlements are kept: where that money belongs now is for a person to tell.
-                $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, $r->settledMinor(), $r->currency, $r->id, $r->documentId, code: 'withdrawn_settled');
+                $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, $held, $r->currency, $r->id, $r->documentId, code: 'withdrawn_settled');
             }
 
             if ($r->status === CorrectionRecord::PENDING) {
@@ -150,6 +166,36 @@ final class CorrectionQueries
 
         return new CorrectionPosition((string) $original->uuid, $currency, $state['original'], $state['total'], $state['buckets'], $state['lines'], $state['closed'],
             $records, array_column($state['unrecorded'], 0), $duties);
+    }
+
+    /**
+     * What withdrawn corrections hold of their settlements that nothing tells about yet, by settlement id: not the parts
+     * another correction took over or a person released, nor those of a refund the corrections that stand use up.
+     *
+     * @internal for CorrectionDecisions
+     * @param list<CorrectionRecord> $records
+     * @return array<string, int>
+     */
+    public function undecided(DbConnection $db, array $records): array
+    {
+        $held = [];
+        $named = [];
+
+        foreach ($records as $r) {
+            foreach ($r->status === CorrectionRecord::WITHDRAWN ? $r->settlements : [] as $s) {
+                if ($s->heldMinor() > 0) {
+                    $held[$s->id] = $s->heldMinor();
+                    $named += $s->refundId() === null ? [] : [$s->id => $s->refundId()];
+                }
+            }
+        }
+
+        $refunds = array_values(array_unique($named));
+        $amounts = $refunds === [] || !$db->getSchemaBuilder()->hasTable('afina_refunds') ? []
+            : $db->table('afina_refunds')->whereIn('uuid', $refunds)->pluck('amount_minor', 'uuid')->all();
+        $used = $this->standing($amounts === [] ? [] : $this->refundSettlements($db, $refunds));
+
+        return array_filter($held, static fn (string $id) => !isset($named[$id], $amounts[$named[$id]]) || ($used[$named[$id]] ?? 0) < (int) $amounts[$named[$id]], ARRAY_FILTER_USE_KEY);
     }
 
     /**
@@ -247,6 +293,7 @@ final class CorrectionQueries
      * Null when that cannot be told: no total or currency, a related payment in another currency or of unknown status,
      * or an external refund told while the payments show refunds beyond those settled through aFina.
      * A withdrawn correction's settlements no longer count: its credit is gone, `withdrawn_settled` asks a person about them.
+     * An external refund identified as an aFina refund counts as that refund, once it is confirmed.
      *
      * @internal for the ledger
      * @param list<CorrectionRecord>|null $records the original's corrections, read when not given
@@ -276,20 +323,25 @@ final class CorrectionQueries
 
         $viaAfina = [];
         $external = 0;
+        $identified = array_filter(array_merge([], ...array_map(static fn (CorrectionRecord $r) => array_column($r->settlements, 'identifiedAs'), $records)));
+        $identified = $identified === [] ? [] : $db->table('afina_refunds')->whereIn('uuid', $identified)->pluck('status', 'uuid')->all();
+        $confirmed = static fn (SettlementRecord $s): bool => $s->kind === Settlement::REFUND ? $s->status === SettlementRecord::SETTLED
+            : ($identified[(string) $s->identifiedAs] ?? null) === 'confirmed';
+        // The money went back outside aFina: were the refund it was taken for to fail, it is an external refund again.
+        $unidentified = static fn (SettlementRecord $s): bool => $s->kind === Settlement::EXTERNAL_REFUND && ($identified[(string) $s->identifiedAs] ?? 'failed') === 'failed';
 
         foreach ($records as $r) {
             foreach ($r->settlements as $s) {
-                // Money refunded for a withdrawn correction is in the payment totals too.
-                if ($s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED) {
-                    $refund = (string) Settlement::refundId($s->ref);
-                    self::hold($viaAfina[$refund], $r->status === CorrectionRecord::WITHDRAWN, $r->id, $s->amountMinor);
+                // Money refunded for a withdrawn correction is in the payment totals too, also a part moved or released since.
+                if ($confirmed($s)) {
+                    self::hold($viaAfina[(string) $s->refundId()], $r->status === CorrectionRecord::WITHDRAWN, $r->id, $s->amountMinor);
                 }
 
-                $external += $r->status !== CorrectionRecord::WITHDRAWN && $s->kind === Settlement::EXTERNAL_REFUND ? $s->amountMinor : 0;
+                $external += $r->status !== CorrectionRecord::WITHDRAWN && $unidentified($s) ? $s->amountMinor : 0;
             }
 
             foreach ($r->status === CorrectionRecord::WITHDRAWN ? [] : $r->settlements as $s) {
-                $refunded = $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED;
+                $refunded = $confirmed($s);
                 // A credit kept or offset elsewhere lowered the total with no money returned; a debit's offset lowers nothing here.
                 $noMoney = $r->direction === CorrectionRecord::CREDIT && in_array($s->kind, [Settlement::OFFSET, Settlement::RETAINED], true);
                 $open -= $refunded || $noMoney || $s->kind === Settlement::APPLIED ? $s->amountMinor : 0;
@@ -318,12 +370,14 @@ final class CorrectionQueries
     /**
      * Adds what a correction settled of a refund: standing ones add up, withdrawn ones are kept apart per correction.
      *
-     * @param array{standing?: int, withdrawn?: array<int|string, int>}|null $parts
+     * @param array{standing?: int, withdrawn?: array<int|string, int>, moved?: array<int|string, int>}|null $parts
+     * @param int $moved what corrections that stand took over from this withdrawn one: known to be another part than the amount
      */
-    private static function hold(?array &$parts, bool $withdrawn, int|string $correction, int $amount): void
+    private static function hold(?array &$parts, bool $withdrawn, int|string $correction, int $amount, int $moved = 0): void
     {
         if ($withdrawn) {
             $parts['withdrawn'][$correction] = ($parts['withdrawn'][$correction] ?? 0) + $amount;
+            $parts['moved'][$correction] = ($parts['moved'][$correction] ?? 0) + $moved;
         } else {
             $parts['standing'] = ($parts['standing'] ?? 0) + $amount;
         }
@@ -331,13 +385,16 @@ final class CorrectionQueries
 
     /**
      * What a refund is held for at least: the standing allocations, or the largest one a single withdrawn correction
-     * held when that is more. Successive replacements may each name the same part, so withdrawn ones are not summed here.
+     * held when that is more, together with what others took over from it. Successive replacements may each name the same
+     * part, so withdrawn ones are not summed here.
      *
-     * @param array{standing?: int, withdrawn?: array<int|string, int>} $parts
+     * @param array{standing?: int, withdrawn?: array<int|string, int>, moved?: array<int|string, int>} $parts
      */
     private static function heldOnce(array $parts): int
     {
-        return max([$parts['standing'] ?? 0, ...array_values($parts['withdrawn'] ?? [])]);
+        $withdrawn = $parts['withdrawn'] ?? [];
+
+        return max([$parts['standing'] ?? 0, ...array_map(static fn (int|string $c) => $withdrawn[$c] + ($parts['moved'][$c] ?? 0), array_keys($withdrawn))]);
     }
 
     /**
@@ -606,7 +663,7 @@ final class CorrectionQueries
         $parts = [];
 
         foreach ($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')) as $s) {
-            self::hold($parts[$s['refund']], $s['withdrawn'], $s['correction'], $s['amount']);
+            self::hold($parts[$s['refund']], $s['withdrawn'], $s['correction'], $s['amount'] - $s['freed'], $s['moved']);
         }
 
         $open = [];
@@ -627,25 +684,21 @@ final class CorrectionQueries
 
     /**
      * Confirmed refunds of the original's payments that corrections still standing do not use up, oldest first: what
-     * settle() still takes of each (a withdrawn correction holds nothing back).
+     * settle() still takes of each (a withdrawn correction holds nothing back). With $unconfirmed, also those not confirmed
+     * yet, but no failed one.
      *
      * @internal for CorrectionDecisions
      * @return list<array{id: string, amount_minor: int, left_minor: int, currency: string, created_at: ?string}>
      */
-    public function refundsLeft(DbConnection $db, object $original): array
+    public function refundsLeft(DbConnection $db, object $original, bool $unconfirmed = false): array
     {
         if (!$db->getSchemaBuilder()->hasTable('afina_refunds')) {
             return [];
         }
 
-        $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))->where('status', 'confirmed')->orderBy('id')
-            ->get(['uuid', 'amount_minor', 'currency', 'created_at'])->all();
-        $used = [];
-
-        foreach ($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')) as $s) {
-            $used[$s['refund']] = ($used[$s['refund']] ?? 0) + ($s['withdrawn'] ? 0 : $s['amount']);
-        }
-
+        $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))
+            ->where('status', $unconfirmed ? '!=' : '=', $unconfirmed ? 'failed' : 'confirmed')->orderBy('id')->get(['uuid', 'amount_minor', 'currency', 'created_at'])->all();
+        $used = $this->standing($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')));
         $left = [];
 
         foreach ($refunds as $r) {
@@ -659,38 +712,97 @@ final class CorrectionQueries
     }
 
     /**
-     * REFUND settlements of the refunds, untagged or tagged, of any correction.
+     * What corrections that stand settled of each refund.
+     *
+     * @param list<array{refund: string, amount: int, withdrawn: bool}> $settlements as refundSettlements()
+     * @return array<string, int>
+     */
+    private function standing(array $settlements): array
+    {
+        $used = [];
+
+        foreach ($settlements as $s) {
+            $used[$s['refund']] = ($used[$s['refund']] ?? 0) + ($s['withdrawn'] ? 0 : $s['amount']);
+        }
+
+        return $used;
+    }
+
+    /**
+     * Settlements of the refunds, of any correction: untagged or tagged, or made outside aFina and identified as one since.
+     * `freed` is what a withdrawn correction no longer holds, `moved` the part of that a correction that stands took over.
      *
      * @param list<string> $uuids
-     * @return list<array{refund: string, correction: int, amount: int, withdrawn: bool}>
+     * @return list<array{refund: string, correction: int, amount: int, withdrawn: bool, freed: int, moved: int}>
      */
     private function refundSettlements(DbConnection $db, array $uuids): array
     {
         $rows = [];
+        $traces = $this->tracesMoves($db);
+        $of = static fn () => $db->table('afina_document_correction_settlements as s')->join('afina_document_corrections as c', 'c.id', '=', 's.correction_id');
 
         // Chunked: one OR per refund would exceed the SQL expression depth limit of a large history.
         foreach (array_chunk($uuids, 100) as $chunk) {
-            $rows = array_merge($rows, $db->table('afina_document_correction_settlements as s')->join('afina_document_corrections as c', 'c.id', '=', 's.correction_id')
-                ->where('s.kind', Settlement::REFUND)->where(static function ($q) use ($chunk) {
+            $rows = array_merge($rows, $of()->where('s.kind', Settlement::REFUND)->where(static function ($q) use ($chunk) {
                     $q->whereIn('s.ref', $chunk);
 
                     foreach ($chunk as $uuid) {
                         $q->orWhere('s.ref', 'like', $uuid . '#%');
                     }
-                })->get(['s.ref', 's.amount_minor', 's.correction_id', 'c.status'])->all());
+                })->get(['s.id', 's.kind', 's.ref', 's.amount_minor', 's.correction_id', 'c.status'])->all(), !$traces ? []
+                : $of()->where('s.kind', Settlement::EXTERNAL_REFUND)->whereIn('s.refund_uuid', $chunk)
+                    ->get(['s.id', 's.kind', 's.ref', 's.refund_uuid', 's.amount_minor', 's.correction_id', 'c.status'])->all());
         }
 
+        $moves = $this->moves($db, array_map(static fn (object $r) => (int) $r->id, array_filter($rows, static fn (object $r) => $r->status === CorrectionRecord::WITHDRAWN)));
         $out = [];
 
         foreach ($rows as $r) {
-            $refund = Settlement::refundId((string) $r->ref);
+            $refund = self::refundOf($r);
 
             if ($refund !== null && in_array($refund, $uuids, true)) {
-                $out[] = ['refund' => $refund, 'correction' => (int) $r->correction_id, 'amount' => (int) $r->amount_minor, 'withdrawn' => $r->status === CorrectionRecord::WITHDRAWN];
+                $out[] = ['refund' => $refund, 'correction' => (int) $r->correction_id, 'amount' => (int) $r->amount_minor, 'withdrawn' => $r->status === CorrectionRecord::WITHDRAWN]
+                    + ($moves[(int) $r->id] ?? ['freed' => 0, 'moved' => 0]);
             }
         }
 
         return $out;
+    }
+
+    /**
+     * What withdrawn corrections no longer hold of these settlements, by settlement row id; one with nothing freed is left out.
+     *
+     * @internal for the ledger
+     * @param list<int> $ids
+     * @return array<int, array{freed: int, moved: int}>
+     */
+    public function moves(DbConnection $db, array $ids): array
+    {
+        $out = [];
+
+        foreach ($ids === [] || !$this->tracesMoves($db) ? [] : array_chunk(array_values($ids), 500) as $chunk) {
+            $rows = $db->table(self::MOVES . ' as m')->leftJoin('afina_document_correction_settlements as t', 't.id', '=', 'm.to_settlement_id')
+                ->leftJoin('afina_document_corrections as c', 'c.id', '=', 't.correction_id')->whereIn('m.from_settlement_id', $chunk)
+                ->get(['m.from_settlement_id', 'm.amount_minor', 'c.status']);
+
+            foreach ($rows as $m) {
+                $sum = $out[(int) $m->from_settlement_id] ?? ['freed' => 0, 'moved' => 0];
+                $out[(int) $m->from_settlement_id] = ['freed' => $sum['freed'] + (int) $m->amount_minor,
+                    'moved' => $sum['moved'] + ($m->status === CorrectionRecord::ISSUED ? (int) $m->amount_minor : 0)];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The refund a settlement row names or was identified as.
+     *
+     * @internal for the ledger
+     */
+    public static function refundOf(object $row): ?string
+    {
+        return $row->kind === Settlement::REFUND ? Settlement::refundId((string) $row->ref) : ($row->refund_uuid ?? null);
     }
 
     /**
@@ -737,7 +849,7 @@ final class CorrectionQueries
         $ids = array_map(static fn (object $r) => (int) $r->id, $rows);
         $docs = $db->table('afina_documents')->whereIn('id', array_filter([...array_column($rows, 'original_id'), ...array_column($rows, 'document_id')]))
             ->pluck('uuid', 'id')->all();
-        $reissued = $db->table('afina_document_corrections')->whereIn('id', array_filter(array_map(static fn (object $r) => $r->reissued_as_id ?? null, $rows)))
+        $named = $db->table('afina_document_corrections')->whereIn('id', array_filter(array_merge(...array_map(static fn (object $r) => [$r->reissued_as_id ?? null, $r->replaced_by_id ?? null], $rows))))
             ->pluck('uuid', 'id')->all();
         $lines = [];
 
@@ -748,7 +860,11 @@ final class CorrectionQueries
         $settlements = [];
         $hasRefunds = $db->getSchemaBuilder()->hasTable('afina_refunds');
 
-        foreach ($db->table('afina_document_correction_settlements')->whereIn('correction_id', $ids)->orderBy('id')->get() as $s) {
+        $settled = $db->table('afina_document_correction_settlements')->whereIn('correction_id', $ids)->orderBy('id')->get()->all();
+        $withdrawn = array_filter($rows, static fn (object $r) => $r->status === CorrectionRecord::WITHDRAWN) !== [];
+        $moves = $withdrawn ? $this->moves($db, array_map(static fn (object $s) => (int) $s->id, $settled)) : [];
+
+        foreach ($settled as $s) {
             $status = SettlementRecord::SETTLED;
 
             if ($s->kind === Settlement::REFUND) {
@@ -762,7 +878,7 @@ final class CorrectionQueries
             }
 
             $settlements[(int) $s->correction_id][] = new SettlementRecord((string) $s->uuid, (string) $s->kind, (string) $s->ref, (int) $s->amount_minor,
-                (string) $s->currency, $status, self::day($s->settled_on), $s->evidence, $s->actor, (string) self::time($s->created_at));
+                (string) $s->currency, $status, self::day($s->settled_on), $s->evidence, $s->actor, (string) self::time($s->created_at), $s->refund_uuid ?? null, $moves[(int) $s->id]['freed'] ?? 0);
         }
 
         return array_map(static fn (object $r) => new CorrectionRecord(
@@ -788,7 +904,8 @@ final class CorrectionQueries
             $r->withdrawn_reason ?? null,
             $r->withdrawn_by ?? null,
             $r->document_external_id ?? null,
-            ($r->reissued_as_id ?? null) === null ? null : (string) $reissued[$r->reissued_as_id],
+            ($r->reissued_as_id ?? null) === null ? null : (string) $named[$r->reissued_as_id],
+            ($r->replaced_by_id ?? null) === null ? null : (string) $named[$r->replaced_by_id],
         ), $rows);
     }
 

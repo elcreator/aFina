@@ -143,6 +143,8 @@ final class CorrectionLedger
     /**
      * withdraw() and reserve() of its replacement under one lock of the original, so a voided correcting document is
      * swapped for a new one with nothing in between: both are stored, or neither. Repeated, it returns both as stored.
+     * The withdrawn correction names its replacement (CorrectionRecord::$replacedBy): when that is settled by the same
+     * refund, balance or document, it takes over what the withdrawn one held of it.
      *
      * @return array{0: CorrectionRecord, 1: CorrectionRecord} the withdrawn correction and the reserved replacement
      * @throws CorrectionException
@@ -159,8 +161,28 @@ final class CorrectionLedger
                 throw new \InvalidArgumentException("The replacement corrects {$replacement->originalId}, not {$withdrawn->originalId}.");
             }
 
-            return [$withdrawn, $this->writeLocked($db, $db->table('afina_documents')->where('id', $originalId)->first(), $replacement, CorrectionRecord::PENDING)];
+            $reserved = $this->writeLocked($db, $db->table('afina_documents')->where('id', $originalId)->first(), $replacement, CorrectionRecord::PENDING);
+
+            return [$this->replacedBy($db, $correctionId, $reserved->id) ?? $withdrawn, $reserved];
         });
+    }
+
+    /** Names the replacement of a withdrawn correction, unless the one named before still counts. */
+    private function replacedBy(DbConnection $db, string $withdrawnId, string $replacementId): ?CorrectionRecord
+    {
+        if (!$this->queries->tracesMoves($db)) {
+            return null;
+        }
+
+        $corrections = static fn () => $db->table('afina_document_corrections');
+        $row = $corrections()->where('uuid', $withdrawnId)->first();
+        $before = $row->replaced_by_id === null ? null : $corrections()->where('id', $row->replaced_by_id)->value('status');
+
+        if (!in_array($before, [CorrectionRecord::PENDING, CorrectionRecord::ISSUED], true)) {
+            $corrections()->where('id', $row->id)->update(['replaced_by_id' => $corrections()->where('uuid', $replacementId)->value('id'), 'updated_at' => self::now()]);
+        }
+
+        return $this->queries->records($db, [$corrections()->where('id', $row->id)->first()])[0];
     }
 
     /**
@@ -177,57 +199,261 @@ final class CorrectionLedger
 
         return $this->db()->transaction(function (DbConnection $db) use ($correctionId, $settlement, $originalId) {
             [$original, $row] = $this->lockCorrection($db, $originalId, $correctionId);
-            $record = $this->queries->records($db, [$row])[0];
-            $refuse = static fn (string $reason, string $message) => new CorrectionException($reason, $message);
-            $stored = $db->table('afina_document_correction_settlements')->where('correction_id', $row->id)->where('kind', $settlement->kind)->where('ref', $settlement->ref)->first();
 
-            if ($stored !== null) {
-                if ((int) $stored->amount_minor !== $settlement->amountMinor || $stored->currency !== $settlement->currency) {
-                    throw $refuse('conflict', "Correction {$correctionId} already holds {$settlement->kind} {$settlement->ref} with another amount.");
+            return $this->settleLocked($db, $original, $row, $settlement);
+        });
+    }
+
+    /**
+     * A withdrawn correction's settlement, or part of it, belongs to a correction of the same document that stands: that one
+     * is settled by the same money, and the withdrawn one no longer holds the part. A person's decision, so it is taken
+     * through CorrectionDecisions, which keeps who took it.
+     *
+     * @internal for CorrectionDecisions
+     * @throws CorrectionException not_withdrawn, target_unknown, exceeds_held, already_recorded, and what settle() refuses
+     */
+    public function moveSettlement(string $settlementId, string $targetId, int $amountMinor, string $actor): SettlementRecord
+    {
+        return $this->held($settlementId, function (DbConnection $db, object $original, SettlementRecord $from, CorrectionRecord $withdrawn, object $row) use ($targetId, $amountMinor, $actor) {
+            $target = $db->table('afina_document_corrections')->where('uuid', $targetId)->where('original_id', $original->id)->lockForUpdate()->first();
+            $record = $target === null ? null : $this->queries->records($db, [$target])[0];
+
+            if ($record === null || $record->direction !== $withdrawn->direction) {
+                throw new CorrectionException('target_unknown', "No {$withdrawn->direction} {$targetId} of document {$original->uuid}.");
+            }
+
+            if ($amountMinor > $from->heldMinor()) {
+                throw new CorrectionException('exceeds_held', "Correction {$withdrawn->id} holds " . $from->heldMinor() . " of {$from->kind} {$from->ref}.");
+            }
+
+            $ref = match ($from->kind) {
+                Settlement::REFUND => $record->freeRef(Settlement::REFUND, (string) $from->refundId()),
+                Settlement::APPLIED => $record->freeRef(Settlement::APPLIED, (string) $original->uuid),
+                default => $from->ref,
+            };
+
+            if ($record->names($from->kind, $ref)) {
+                throw new CorrectionException('already_recorded', "Correction {$targetId} holds {$from->kind} {$ref} already.");
+            }
+
+            return $this->settleLocked($db, $original, $target, new Settlement($from->kind, $ref, $amountMinor, $from->currency, $from->settledOn, $from->evidence, $actor), $row);
+        });
+    }
+
+    /**
+     * What a withdrawn correction still holds of a settlement belongs to no correction: an aFina refund is then money
+     * returned without a correction again (`correction_due`). A person's decision, as moveSettlement().
+     *
+     * @internal for CorrectionDecisions
+     * @throws CorrectionException not_withdrawn, exceeds_held
+     */
+    public function releaseSettlement(string $settlementId): SettlementRecord
+    {
+        return $this->held($settlementId, function (DbConnection $db, object $original, SettlementRecord $from, CorrectionRecord $withdrawn, object $row) {
+            $this->free($db, (int) $row->id, null, $from->heldMinor());
+
+            return self::settlementOf($this->queries->records($db, [$db->table('afina_document_corrections')->where('uuid', $withdrawn->id)->first()])[0], $from->id);
+        });
+    }
+
+    /**
+     * An external refund (EXTERNAL_REFUND) turned out to be this aFina refund, recorded later for the same money: the refund
+     * is then held by that settlement, up to its amount, and no correction is due for it. The settlement keeps its kind,
+     * ref, evidence and actor, and no money moves. The same pair again returns it as stored; another refund is `conflict`.
+     *
+     * @param string|null $actor who or what told that they are one, such as `manager:7` or the package
+     * @throws CorrectionException settlement_unknown, wrong_settlement, conflict, exceeds_held, refund_unknown, refund_failed,
+     *     refund_not_related, currency_mismatch, refund_exhausted when corrections that stand leave less of the refund than the settlement's amount,
+     *     not_installed until the migrations have run
+     */
+    public function identifySettlement(string $settlementId, string $refundId, ?string $actor = null): SettlementRecord
+    {
+        if ($actor !== null && (trim($actor) === '' || mb_strlen($actor) > 64)) {
+            throw new \InvalidArgumentException('An actor is 1 to 64 characters.');
+        }
+
+        return $this->onSettlement($settlementId, function (DbConnection $db, object $original, object $row, object $settled) use ($settlementId, $refundId, $actor) {
+            if ($settled->kind !== Settlement::EXTERNAL_REFUND) {
+                throw new CorrectionException('wrong_settlement', "Settlement {$settlementId} is {$settled->kind}: only a refund made outside aFina is identified as an aFina refund.");
+            }
+
+            if ($settled->refund_uuid !== $refundId) {
+                // A refund that failed was not that money after all: another one may be.
+                if ($settled->refund_uuid !== null && $db->table('afina_refunds')->where('uuid', $settled->refund_uuid)->value('status') !== 'failed') {
+                    throw new CorrectionException('conflict', "Settlement {$settlementId} is identified as refund {$settled->refund_uuid}.");
                 }
 
-                return self::settlementOf($this->queries->records($db, [$row])[0], (string) $stored->uuid);
+                if (self::settlementOf($this->queries->records($db, [$row])[0], $settlementId)->heldMinor() === 0) {
+                    throw new CorrectionException('exceeds_held', "Settlement {$settlementId} was moved or released: identify the one that took it over.");
+                }
+
+                $this->checkRefund($db, $original, $refundId, (int) $settled->amount_minor, (string) $settled->currency);
+                $db->table('afina_document_correction_settlements')->where('id', $settled->id)->update(['refund_uuid' => $refundId, 'refund_linked_by' => $actor]);
             }
 
-            $allowed = match ($record->direction) {
-                CorrectionRecord::CREDIT => [Settlement::REFUND, Settlement::EXTERNAL_REFUND, Settlement::OFFSET, Settlement::RETAINED, Settlement::APPLIED],
-                CorrectionRecord::DEBIT => [Settlement::PAYMENT, Settlement::OFFSET],
-                default => [],
+            return self::settlementOf($this->queries->records($db, [$row])[0], $settlementId);
+        });
+    }
+
+    /** @param object|null $from the settlement row of a withdrawn correction the amount is taken from; else its predecessors are asked */
+    private function settleLocked(DbConnection $db, object $original, object $row, Settlement $settlement, ?object $from = null): SettlementRecord
+    {
+        $correctionId = (string) $row->uuid;
+        $record = $this->queries->records($db, [$row])[0];
+        $refuse = static fn (string $reason, string $message) => new CorrectionException($reason, $message);
+        $stored = $db->table('afina_document_correction_settlements')->where('correction_id', $row->id)->where('kind', $settlement->kind)->where('ref', $settlement->ref)->first();
+
+        if ($stored !== null) {
+            if ((int) $stored->amount_minor !== $settlement->amountMinor || $stored->currency !== $settlement->currency) {
+                throw $refuse('conflict', "Correction {$correctionId} already holds {$settlement->kind} {$settlement->ref} with another amount.");
+            }
+
+            return self::settlementOf($this->queries->records($db, [$row])[0], (string) $stored->uuid);
+        }
+
+        $allowed = match ($record->direction) {
+            CorrectionRecord::CREDIT => [Settlement::REFUND, Settlement::EXTERNAL_REFUND, Settlement::OFFSET, Settlement::RETAINED, Settlement::APPLIED],
+            CorrectionRecord::DEBIT => [Settlement::PAYMENT, Settlement::OFFSET],
+            default => [],
+        };
+
+        match (true) {
+            $record->status !== CorrectionRecord::ISSUED => throw $refuse('not_issued', "Correction {$correctionId} is not issued."),
+            $allowed === [] => throw $refuse('nothing_to_settle', "Correction {$correctionId} changes no amount owed."),
+            !in_array($settlement->kind, $allowed, true) => throw $refuse('wrong_settlement', "A {$record->direction} is settled by " . implode(', ', $allowed) . '.'),
+            $settlement->currency !== $record->currency => throw $refuse('currency_mismatch', "Correction {$correctionId} is in {$record->currency}."),
+            $record->settledMinor() + $settlement->amountMinor > abs($record->netMinor) => throw $refuse('exceeds_settleable',
+                "Correction {$correctionId} has " . (abs($record->netMinor) - $record->settledMinor()) . ' left to settle.'),
+            default => null,
+        };
+
+        if ($settlement->kind === Settlement::REFUND) {
+            // Without its tag; a malformed one names no refund.
+            $this->checkRefund($db, $original, Settlement::refundId($settlement->ref), $settlement->amountMinor, $settlement->currency, $settlement->ref);
+        }
+
+        $target = $settlement->kind === Settlement::OFFSET ? $db->table('afina_documents')->where('uuid', $settlement->ref)->first() : null;
+
+        if ($settlement->kind === Settlement::OFFSET && ($target === null || $target->uuid === $original->uuid || $target->environment !== $original->environment
+            || ($target->currency !== null && $target->currency !== $settlement->currency))) {
+            throw $refuse('offset_unknown', "An offset names another recorded document of the environment and currency: {$settlement->ref}.");
+        }
+
+        if ($settlement->kind === Settlement::APPLIED) {
+            $this->checkApplied($db, $original, $settlement);
+        }
+
+        $uuid = (string) Str::uuid();
+        $id = (int) $db->table('afina_document_correction_settlements')->insertGetId([
+            'uuid' => $uuid, 'correction_id' => $row->id, 'kind' => $settlement->kind, 'ref' => $settlement->ref, 'amount_minor' => $settlement->amountMinor,
+            'currency' => $settlement->currency, 'settled_on' => $settlement->settledOn, 'evidence' => $settlement->evidence, 'actor' => $settlement->actor,
+            'created_at' => self::now(),
+        ]);
+        $this->takeOver($db, $original, $row, $id, $from);
+
+        return self::settlementOf($this->queries->records($db, [$row])[0], $uuid);
+    }
+
+    /**
+     * The settlement just stored takes its amount from the withdrawn one a person named, or from the corrections this one
+     * replaced, as far as they still hold the same refund, balance or document.
+     */
+    private function takeOver(DbConnection $db, object $original, object $row, int $settlementId, ?object $from): void
+    {
+        if (!$this->queries->tracesMoves($db)) {
+            return;
+        }
+
+        $settlements = static fn () => $db->table('afina_document_correction_settlements');
+        $stored = $settlements()->where('id', $settlementId)->first();
+        $same = static fn (object $s) => $s->kind . "\n" . ($s->kind === Settlement::APPLIED ? $original->uuid : $s->ref);
+        $held = $from !== null ? [$from] : array_filter($settlements()->whereIn('correction_id', $this->replacedCorrections($db, $original, (int) $row->id))->orderBy('id')->get()->all(),
+            static fn (object $s) => $same($s) === $same($stored) || (CorrectionQueries::refundOf($s) !== null && CorrectionQueries::refundOf($s) === CorrectionQueries::refundOf($stored)));
+        $moves = $this->queries->moves($db, array_map(static fn (object $s) => (int) $s->id, $held));
+        $left = (int) $stored->amount_minor;
+
+        foreach ($held as $s) {
+            $part = min($left, (int) $s->amount_minor - ($moves[(int) $s->id]['freed'] ?? 0));
+
+            if ($part <= 0) {
+                continue;
+            }
+
+            $this->free($db, (int) $s->id, $settlementId, $part);
+            $left -= $part;
+
+            // The money outside aFina is still the refund it was identified as, as far as that one covers the amount.
+            if ($stored->kind === Settlement::EXTERNAL_REFUND && $stored->refund_uuid === null && $s->refund_uuid !== null
+                && $this->refundLeft($db, (string) $s->refund_uuid) >= (int) $stored->amount_minor) {
+                $settlements()->where('id', $settlementId)->update(['refund_uuid' => $s->refund_uuid, 'refund_linked_by' => $s->refund_linked_by]);
+                $stored->refund_uuid = $s->refund_uuid;
+            }
+        }
+    }
+
+    /**
+     * The withdrawn corrections this one replaced, also through replacements withdrawn, abandoned or reissued since.
+     *
+     * @return list<int>
+     */
+    private function replacedCorrections(DbConnection $db, object $original, int $correctionId): array
+    {
+        $rows = $db->table('afina_document_corrections')->where('original_id', $original->id)->orderBy('id')->get(['id', 'status', 'replaced_by_id', 'reissued_as_id'])->all();
+        $ids = [$correctionId => false];
+
+        do {
+            $known = count($ids);
+
+            foreach ($rows as $r) {
+                if (!isset($ids[(int) $r->id]) && (isset($ids[(int) $r->replaced_by_id]) || isset($ids[(int) $r->reissued_as_id]))) {
+                    $ids[(int) $r->id] = $r->status === CorrectionRecord::WITHDRAWN;
+                }
+            }
+        } while (count($ids) > $known);
+
+        return array_keys(array_filter($ids));
+    }
+
+    /** A withdrawn correction no longer holds that much of a settlement: another one took it over, or none did (null). */
+    private function free(DbConnection $db, int $fromId, ?int $toId, int $amountMinor): void
+    {
+        $db->table('afina_document_correction_moves')->insert(['from_settlement_id' => $fromId, 'to_settlement_id' => $toId, 'amount_minor' => $amountMinor, 'created_at' => self::now()]);
+    }
+
+    /**
+     * Runs with the settlement of a withdrawn correction that still holds some of it, under the original's lock.
+     *
+     * @param callable(DbConnection, object, SettlementRecord, CorrectionRecord, object): SettlementRecord $act
+     */
+    private function held(string $settlementId, callable $act): SettlementRecord
+    {
+        return $this->onSettlement($settlementId, function (DbConnection $db, object $original, object $row, object $settled) use ($settlementId, $act) {
+            $record = $this->queries->records($db, [$row])[0];
+            $from = self::settlementOf($record, $settlementId);
+
+            return match (true) {
+                $record->status !== CorrectionRecord::WITHDRAWN => throw new CorrectionException('not_withdrawn', "Correction {$record->id} is {$record->status}: it keeps its settlements."),
+                $from->heldMinor() === 0 => throw new CorrectionException('exceeds_held', "Correction {$record->id} holds nothing of {$from->kind} {$from->ref} any more."),
+                default => $act($db, $original, $from, $record, $settled),
             };
+        });
+    }
 
-            match (true) {
-                $record->status !== CorrectionRecord::ISSUED => throw $refuse('not_issued', "Correction {$correctionId} is not issued."),
-                $allowed === [] => throw $refuse('nothing_to_settle', "Correction {$correctionId} changes no amount owed."),
-                !in_array($settlement->kind, $allowed, true) => throw $refuse('wrong_settlement', "A {$record->direction} is settled by " . implode(', ', $allowed) . '.'),
-                $settlement->currency !== $record->currency => throw $refuse('currency_mismatch', "Correction {$correctionId} is in {$record->currency}."),
-                $record->settledMinor() + $settlement->amountMinor > abs($record->netMinor) => throw $refuse('exceeds_settleable',
-                    "Correction {$correctionId} has " . (abs($record->netMinor) - $record->settledMinor()) . ' left to settle.'),
-                default => null,
-            };
+    /** @param callable(DbConnection, object, object, object): SettlementRecord $act with the original and the correction locked, and the settlement's row */
+    private function onSettlement(string $settlementId, callable $act): SettlementRecord
+    {
+        // Read before the transaction, as originalOf(): neither ever changes.
+        $correction = $this->db()->table('afina_document_correction_settlements as s')->join('afina_document_corrections as c', 'c.id', '=', 's.correction_id')
+            ->where('s.uuid', $settlementId)->first(['c.uuid', 'c.original_id']) ?? throw new CorrectionException('settlement_unknown', "No settlement {$settlementId}.");
 
-            if ($settlement->kind === Settlement::REFUND) {
-                $this->checkRefund($db, $original, $settlement);
-            }
+        if (!$this->queries->tracesMoves($this->db())) {
+            throw new CorrectionException('not_installed', 'Run the aFina migrations first.');
+        }
 
-            $target = $settlement->kind === Settlement::OFFSET ? $db->table('afina_documents')->where('uuid', $settlement->ref)->first() : null;
+        return $this->db()->transaction(function (DbConnection $db) use ($correction, $settlementId, $act) {
+            [$original, $row] = $this->lockCorrection($db, (int) $correction->original_id, (string) $correction->uuid);
 
-            if ($settlement->kind === Settlement::OFFSET && ($target === null || $target->uuid === $original->uuid || $target->environment !== $original->environment
-                || ($target->currency !== null && $target->currency !== $settlement->currency))) {
-                throw $refuse('offset_unknown', "An offset names another recorded document of the environment and currency: {$settlement->ref}.");
-            }
-
-            if ($settlement->kind === Settlement::APPLIED) {
-                $this->checkApplied($db, $original, $settlement);
-            }
-
-            $uuid = (string) Str::uuid();
-            $db->table('afina_document_correction_settlements')->insert([
-                'uuid' => $uuid, 'correction_id' => $row->id, 'kind' => $settlement->kind, 'ref' => $settlement->ref, 'amount_minor' => $settlement->amountMinor,
-                'currency' => $settlement->currency, 'settled_on' => $settlement->settledOn, 'evidence' => $settlement->evidence, 'actor' => $settlement->actor,
-                'created_at' => self::now(),
-            ]);
-
-            return self::settlementOf($this->queries->records($db, [$row])[0], $uuid);
+            return $act($db, $original, $row, $db->table('afina_document_correction_settlements')->where('uuid', $settlementId)->first());
         });
     }
 
@@ -544,37 +770,54 @@ final class CorrectionLedger
         }
     }
 
-    private function checkRefund(DbConnection $db, object $original, Settlement $settlement): void
+    private function checkRefund(DbConnection $db, object $original, ?string $refundId, int $amountMinor, string $currency, ?string $ref = null): void
     {
-        $refundId = Settlement::refundId($settlement->ref);
+        $ref ??= $refundId;
         $refund = $refundId !== null && $db->getSchemaBuilder()->hasTable('afina_refunds')
             ? $db->table('afina_refunds')->where('uuid', $refundId)->lockForUpdate()->first() : null;
 
         match (true) {
             // A database may compare ids without case: the ref names the refund exactly, or its parts would not add up.
-            $refund === null || $refund->uuid !== $refundId => throw new CorrectionException('refund_unknown', "No refund {$settlement->ref}."),
-            $refund->status === 'failed' => throw new CorrectionException('refund_failed', "Refund {$settlement->ref} failed: no money went back."),
-            $refund->currency !== $settlement->currency => throw new CorrectionException('currency_mismatch', "Refund {$settlement->ref} is in {$refund->currency}."),
+            $refund === null || $refund->uuid !== $refundId => throw new CorrectionException('refund_unknown', "No refund {$ref}."),
+            $refund->status === 'failed' => throw new CorrectionException('refund_failed', "Refund {$ref} failed: no money went back."),
+            $refund->currency !== $currency => throw new CorrectionException('currency_mismatch', "Refund {$ref} is in {$refund->currency}."),
             !in_array((int) $refund->payment_id, $this->queries->relatedPayments($db, $original), true) => throw new CorrectionException('refund_not_related',
-                "Refund {$settlement->ref} returns a payment that is neither linked to the document nor made for its order."),
+                "Refund {$ref} returns a payment that is neither linked to the document nor made for its order."),
             default => null,
         };
+
+        $left = $this->refundLeft($db, $refundId);
+
+        if ($amountMinor > $left) {
+            throw new CorrectionException('refund_exhausted', "Refund {$ref} has {$left} left to allocate.");
+        }
+    }
+
+    /** What corrections that stand leave of a refund, read under its lock; 0 when it is not known or failed. */
+    private function refundLeft(DbConnection $db, string $refundId): int
+    {
+        $refund = $db->table('afina_refunds')->where('uuid', $refundId)->lockForUpdate()->first();
+
+        if ($refund === null || $refund->status === 'failed') {
+            return 0;
+        }
 
         // Every part of the refund, untagged or tagged, held by a correction that stands: a withdrawn one no longer holds it.
         // The corrections are read, not locked: they may be of other originals, and the refund's lock serialises its allocation.
         // Withdrawn ones are left out, not standing ones kept, so a correction an older snapshot misses still counts.
         $allocated = 0;
+        $standing = static fn () => $db->table('afina_document_correction_settlements')
+            ->whereNotIn('correction_id', static fn ($q) => $q->select('id')->from('afina_document_corrections')->where('status', CorrectionRecord::WITHDRAWN))->lockForUpdate();
+        // Two queries, so each locks by its own index.
+        $parts = [...$standing()->where('kind', Settlement::REFUND)->where(static fn ($q) => $q->where('ref', $refund->uuid)->orWhere('ref', 'like', $refund->uuid . '#%'))
+            ->get(['kind', 'ref', 'amount_minor'])->all(), ...!$this->queries->tracesMoves($db) ? [] : $standing()->where('refund_uuid', $refund->uuid)
+            ->get(['kind', 'ref', 'amount_minor', 'refund_uuid'])->all()];
 
-        foreach ($db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)
-            ->where(static fn ($q) => $q->where('ref', $refund->uuid)->orWhere('ref', 'like', $refund->uuid . '#%'))
-            ->whereNotIn('correction_id', static fn ($q) => $q->select('id')->from('afina_document_corrections')->where('status', CorrectionRecord::WITHDRAWN))
-            ->lockForUpdate()->get(['ref', 'amount_minor']) as $s) {
-            $allocated += Settlement::refundId((string) $s->ref) === $refund->uuid ? (int) $s->amount_minor : 0;
+        foreach ($parts as $s) {
+            $allocated += CorrectionQueries::refundOf($s) === $refund->uuid ? (int) $s->amount_minor : 0;
         }
 
-        if ($allocated + $settlement->amountMinor > (int) $refund->amount_minor) {
-            throw new CorrectionException('refund_exhausted', "Refund {$settlement->ref} has " . ((int) $refund->amount_minor - $allocated) . ' left to allocate.');
-        }
+        return (int) $refund->amount_minor - $allocated;
     }
 
     /**

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)
+  on the Documents tab (permission `afina_refund`): to a correction of the same document that stands, up to what it owes, or
+  to none, which makes an aFina refund `correction_due` again. Both are kept as decisions with who took them.
+- Added: `CorrectionLedger::withdrawAndReserve()` links the withdrawn correction to its replacement
+  (`CorrectionRecord::$replacedBy`), and the replacement takes over the settlement when it is settled by the same money.
+- Changed: the `withdrawn_settled` review counts only what a withdrawn correction still holds, and closes when its linked
+  replacement is settled by the same money or standing corrections use the whole refund. It stayed open for good before.
+- Added: `CorrectionLedger::identifySettlement($settlementId, $refundId, $actor)` tells that a refund made outside aFina is
+  the aFina refund recorded later, so no second correction is due for it.
+  Migration `2027_01_16_000001_create_afina_document_correction_moves`; until it has run, corrections work as before.
 - Added: [hold a delivery](docs/delivery.md#hold-a-delivery) while a person's decision about it is stored.
   `Parking::hold($consumerId, $eventId)` locks one delivery in the caller's transaction and returns its current
   `DeliveryRecord`; the worker can neither claim nor expire it meanwhile. `Parking::wakeHeld($delivery)` makes it run again,
