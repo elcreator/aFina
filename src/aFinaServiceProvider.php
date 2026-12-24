@@ -134,6 +134,9 @@ class aFinaServiceProvider extends ServiceProvider
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Periods\PeriodReviews::KEY) === null
             ? $sources->add(new Periods\PeriodReviews($app->make(Periods\PeriodRegistry::class), $app->make(Periods\PeriodQueries::class), $app->make(DocumentQueries::class),
                 $app->bound('translator') ? $app->make('translator') : null)) : null);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Periods\AgentDecisions::KEY) === null
+            ? $sources->add(new Periods\AgentDecisions($app->make(Periods\PeriodRegistry::class), $app->make(Periods\PeriodQueries::class),
+                $app->bound('translator') ? $app->make('translator') : null)) : null);
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Settlement\SettlementReviews::KEY) === null
             ? $sources->add(new Settlement\SettlementReviews($app->make(Settlement\SettlementLedger::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
         // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.

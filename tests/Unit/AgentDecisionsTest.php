@@ -1,0 +1,321 @@
+<?php
+
+require_once __DIR__ . '/../manager.php';
+require_once __DIR__ . '/../documents.php';
+
+use Carbon\Carbon;
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\Operations;
+use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Mcp\Tools\ReviewActTool;
+use Elcreator\aFina\Periods\AccountingDate;
+use Elcreator\aFina\Periods\AccountingDates;
+use Elcreator\aFina\Periods\AgentDecisions;
+use Elcreator\aFina\Periods\Ledger;
+use Elcreator\aFina\Periods\Period;
+use Elcreator\aFina\Periods\PeriodQueries;
+use Elcreator\aFina\Periods\PeriodRegistry;
+use Elcreator\aFina\Periods\PeriodReviews;
+use Elcreator\aFina\Periods\PostingPlan;
+use Elcreator\aFina\Periods\PostingRecord;
+use Elcreator\aFina\Review\ReviewDecision;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Security\Permissions;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+beforeEach(function () {
+    $this->app = afinaDocumentsBoot();
+    Carbon::setTestNow('2027-01-20 10:00:00');
+    afinaDecisionsWith($this, new PeriodQueries());
+    $this->ledger = new Ledger('zoho', 'live', 'org-1', connectionId: 'c1');
+    $this->plan = new PostingPlan(ledger: $this->ledger, eventKey: 'credit_note:refund:17', purpose: 'credit_note',
+        dates: new AccountingDates(posting: new AccountingDate('2026-12-31', 'Europe/Bratislava', 'zoho_credit_note')), adjustable: true,
+        orders: [Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => '42'])]);
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+    unset($_SESSION['_token'], $_SESSION['mgrValidated']);
+});
+
+function afinaDecisionsWith(object $test, PeriodQueries $queries): void
+{
+    $test->queries = $queries;
+    $test->periods = new PeriodRegistry($queries);
+    $test->reviews = new PeriodReviews($test->periods, $queries, afinaDocQueries());
+    $test->decisions = new AgentDecisions($test->periods, $queries);
+}
+
+function afinaBooks(object $test, ?string $lockedThrough): void
+{
+    $test->periods->report($test->ledger, Period::lockedThrough($lockedThrough), 'Europe/Bratislava', 'zoho_transaction_lock');
+}
+
+/** A posting in the locked December, decided by the actor. */
+function afinaDecided(object $test, string $action, string $actor = 'mcp:5'): PostingRecord
+{
+    afinaBooks($test, '2026-12-31');
+    $posting = $test->periods->plan($test->plan);
+    afinaDecideOpen($test, $action, $actor);
+
+    return $test->queries->find($posting->id);
+}
+
+function afinaDecideOpen(object $test, string $action, string $actor = 'mcp:5'): void
+{
+    $test->reviews->resolveWithInputs($test->reviews->open(1)[0]->id, $action, $actor, 'the owner said so', match ($action) {
+        PeriodReviews::POST_ADJUSTMENT => ['date' => '2027-01-20', 'evidence' => 'mail of 2027-01-19'],
+        PeriodReviews::POST_ORIGINAL => ['evidence' => 'mail of 2027-01-19'],
+        default => ['reference' => 'JE-7'],
+    });
+}
+
+/** @return list<string> */
+function afinaOpenCodes(object $test): array
+{
+    return array_map(static fn ($item) => $item->code, $test->reviews->open(1));
+}
+
+/** @return list<string> */
+function afinaOffered(object $test): array
+{
+    return array_map(static fn ($action) => $action->key, $test->decisions->open(1)[0]->actions);
+}
+
+/** @return list<string> */
+function afinaDecisionEvents(object $test, PostingRecord $posting): array
+{
+    return array_column($test->queries->history($posting->id), 'event');
+}
+
+it('holds an adjustment an agent decided, and sends it once the hold is over', function () {
+    $held = afinaDecided($this, PeriodReviews::POST_ADJUSTMENT);
+    $item = $this->decisions->open(1)[0];
+
+    expect($held->waiting())->toBeTrue()->and($held->reviewCode)->toBe(PeriodRegistry::HELD)->and($held->heldUntil)->toBe('2027-01-21T10:00:00.000Z')
+        ->and(afinaOpenCodes($this))->toBe([])->and($this->decisions->openCount())->toBe(1)
+        ->and([$item->code, $item->subject, $item->details['agent'], $item->details['reason'], $item->details['evidence'], $item->details['adjustment_date']])
+        ->toBe([AgentDecisions::ADJUSTMENT, 'order:42', 'mcp:5', 'the owner said so', 'mail of 2027-01-19', '2027-01-20'])
+        ->and($item->createdAt->format('Y-m-d H:i'))->toBe('2027-01-20 10:00')->and($item->details)->toHaveKey('held_until');
+
+    // A connector written before the hold parks with the code it gets.
+    expect(fn () => DeliveryOutcome::park($held->reviewCode, 'waits', []))->not->toThrow(Throwable::class);
+
+    Carbon::setTestNow('2027-01-21 09:59:59');
+    afinaBooks($this, '2026-12-31');
+    expect($this->periods->begin($this->periods->plan($this->plan)->id)->waiting())->toBeTrue();
+
+    Carbon::setTestNow('2027-01-21 10:00:00');
+    $sent = $this->periods->begin($held->id);
+    expect($sent->sending())->toBeTrue()->and($sent->postingDate->date)->toBe('2027-01-20')->and($sent->heldUntil)->toBeNull();
+});
+
+it('releases a held adjustment when a person confirms it, and wakes its delivery', function () {
+    $held = afinaDecided($this, PeriodReviews::POST_ADJUSTMENT);
+    $signals = DB::table('afina_wake_signals')->max('seq');
+    $id = $this->decisions->open(1)[0]->id;
+    $this->decisions->resolveWith($id, AgentDecisions::CONFIRM, 'manager:7', 'right');
+    $history = afinaDecisionEvents($this, $held);
+
+    expect($this->queries->find($held->id)->ready())->toBeTrue()->and($this->decisions->open(1))->toBe([])
+        ->and(DB::table('afina_wake_signals')->max('seq'))->toBeGreaterThan($signals)
+        ->and($history)->toBe(['planned', 'decided', 'confirmed']);
+
+    $this->decisions->resolveWith($id, AgentDecisions::CONFIRM, 'manager:7', 'again');
+    expect(fn () => $this->decisions->resolveWith($id, AgentDecisions::UNDO, 'manager:7', 'too late'))->toThrow(ReviewException::class, 'already confirmed')
+        ->and(afinaDecisionEvents($this, $held))->toBe($history)->and($this->periods->begin($held->id)->sending())->toBeTrue();
+});
+
+it('undoes a decision that made no entry: the posting waits and its review opens again', function (string $action) {
+    $posting = afinaDecided($this, $action);
+    $id = $this->decisions->open(1)[0]->id;
+    expect(afinaOffered($this))->toBe([AgentDecisions::CONFIRM, AgentDecisions::UNDO]);
+
+    $notice = $this->decisions->resolveWithNotice(new ReviewDecision($id, AgentDecisions::UNDO, 'manager:7', 'wrong'));
+    $this->decisions->resolveWith($id, AgentDecisions::UNDO, 'manager:7', 'again');
+    $now = $this->queries->find($posting->id);
+    $history = $this->queries->history($posting->id);
+
+    expect($notice)->not->toBeNull()->and($now->waiting())->toBeTrue()->and($now->reviewCode)->toBe(PeriodRegistry::LOCKED)
+        ->and([$now->route, $now->reference, $now->actor, $now->evidence, $now->heldUntil, $now->agentDecision])->toBe([null, null, null, null, null, null])
+        ->and($now->postingDate->date)->toBe('2026-12-31')->and(afinaOpenCodes($this))->toBe([PeriodRegistry::LOCKED])->and($this->decisions->openCount())->toBe(0)
+        ->and(array_column($history, 'event'))->toBe(['planned', 'decided', 'undone'])->and(array_column($history, 'actor'))->toBe([null, 'mcp:5', 'manager:7'])
+        ->and($this->periods->begin($posting->id)->sending())->toBeFalse();
+})->with([PeriodReviews::POST_ADJUSTMENT, PeriodReviews::LINK_EXTERNAL]);
+
+it('never sends an undone posting before somebody decides, also when the period has opened', function () {
+    $posting = afinaDecided($this, PeriodReviews::LINK_EXTERNAL);
+    afinaBooks($this, null);
+    $this->decisions->resolveWith($this->decisions->open(1)[0]->id, AgentDecisions::UNDO, 'manager:7', 'another entry');
+    afinaBooks($this, null);
+
+    expect($this->periods->begin($posting->id)->waiting())->toBeTrue()->and(afinaOpenCodes($this))->toBe([PeriodRegistry::UNDONE]);
+
+    afinaDecideOpen($this, PeriodReviews::POST_ORIGINAL, 'manager:7');
+    expect($this->periods->begin($posting->id)->sending())->toBeTrue();
+});
+
+it('brings a refusal back when the decision that followed it is undone', function () {
+    afinaBooks($this, null);
+    $sent = $this->periods->begin($this->periods->plan($this->plan)->id);
+    $this->periods->rejected($sent->id, $sent->key, 'transaction_locked');
+    afinaDecideOpen($this, PeriodReviews::POST_ADJUSTMENT);
+    $this->decisions->resolveWith($this->decisions->open(1)[0]->id, AgentDecisions::UNDO, 'manager:7', 'wrong');
+
+    expect(afinaOpenCodes($this))->toBe([PeriodRegistry::REFUSED])->and($this->periods->begin($sent->id)->waiting())->toBeTrue();
+});
+
+it('does not undo what is on its way or posted, and lets it be confirmed', function () {
+    afinaDecisionsWith($this, PeriodQueries::fromSettings(['agent_adjustment_hold_hours' => 0]));
+    $posting = afinaDecided($this, PeriodReviews::POST_ADJUSTMENT);
+    expect($posting->ready())->toBeTrue()->and($posting->heldUntil)->toBeNull();
+
+    $sent = $this->periods->begin($posting->id);
+    $id = $this->decisions->open(1)[0]->id;
+    $undo = fn () => $this->decisions->resolveWith($id, AgentDecisions::UNDO, 'manager:7', 'wrong');
+    expect(afinaOffered($this))->toBe([AgentDecisions::CONFIRM])->and($undo)->toThrow(ReviewException::class, 'counter-entry')
+        ->and($this->queries->find($posting->id)->sending())->toBeTrue();
+
+    $this->periods->posted($sent->id, $sent->key, 'CN-9');
+    expect(afinaOffered($this))->toBe([AgentDecisions::CONFIRM])->and($undo)->toThrow(ReviewException::class, 'CN-9')
+        ->and($this->decisions->open(1)[0]->details['posted_entry'])->toBe('CN-9');
+
+    $this->decisions->resolveWith($id, AgentDecisions::CONFIRM, 'manager:7', 'fine');
+    expect($this->decisions->openCount())->toBe(0)->and($this->queries->find($posting->id)->status)->toBe(PostingRecord::POSTED);
+});
+
+it('undoes an attempt that is proven to have made no entry, and lists it again when the entry turns up', function () {
+    afinaDecisionsWith($this, new PeriodQueries(holdHours: 0));
+    $sent = $this->periods->begin(afinaDecided($this, PeriodReviews::POST_ADJUSTMENT)->id);
+    $this->periods->notPosted($sent->id, $sent->key, 'timeout, not found');
+    $this->decisions->resolveWith($this->decisions->open(1)[0]->id, AgentDecisions::UNDO, 'manager:7', 'wrong');
+    expect($this->decisions->openCount())->toBe(0);
+
+    $this->periods->posted($sent->id, $sent->key, 'CN-9');
+    expect(afinaOffered($this))->toBe([AgentDecisions::CONFIRM])->and($this->decisions->open(1)[0]->details['posted_entry'])->toBe('CN-9')
+        ->and(afinaOpenCodes($this))->toBe([])->and(afinaDecisionEvents($this, $sent))->toBe(['planned', 'decided', 'sending', 'not_posted', 'undone', 'posted']);
+});
+
+it('keeps a decision that is not in effect any more until a person has seen it', function () {
+    afinaDecisionsWith($this, new PeriodQueries(holdHours: 0));
+    $sent = $this->periods->begin(afinaDecided($this, PeriodReviews::POST_ADJUSTMENT)->id);
+    $this->periods->rejected($sent->id, $sent->key, 'transaction_locked');
+    $id = $this->decisions->open(1)[0]->id;
+
+    expect(afinaOffered($this))->toBe([AgentDecisions::CONFIRM])
+        ->and(fn () => $this->decisions->resolveWith($id, AgentDecisions::UNDO, 'manager:7', 'x'))->toThrow(ReviewException::class, 'not in effect');
+
+    afinaDecideOpen($this, PeriodReviews::LINK_EXTERNAL, 'manager:7');
+    $this->decisions->resolveWith($id, AgentDecisions::CONFIRM, 'manager:7', 'seen');
+    expect($this->queries->find($sent->id)->status)->toBe(PostingRecord::EXTERNAL)->and($this->decisions->openCount())->toBe(0);
+});
+
+it('asks again when the chosen day is locked during the hold', function () {
+    $posting = afinaDecided($this, PeriodReviews::POST_ADJUSTMENT);
+    afinaBooks($this, '2027-01-31');
+    expect(afinaOpenCodes($this))->toBe([PeriodRegistry::LOCKED])->and(afinaOffered($this))->toBe([AgentDecisions::CONFIRM, AgentDecisions::UNDO]);
+
+    $this->decisions->resolveWith($this->decisions->open(1)[0]->id, AgentDecisions::UNDO, 'manager:7', 'wrong');
+    expect($this->reviews->open(1)[0]->details['posting_date'])->toBe('2026-12-31')->and($this->queries->find($posting->id)->waiting())->toBeTrue();
+});
+
+it('neither lists nor holds what a person decided', function () {
+    expect(afinaDecided($this, PeriodReviews::POST_ADJUSTMENT, 'manager:7')->ready())->toBeTrue()->and($this->decisions->openCount())->toBe(0);
+});
+
+it('takes the hold from the setting and keeps the default for a value it cannot read', function (mixed $value, ?string $until) {
+    expect(PeriodQueries::fromSettings($value === 'none' ? [] : ['agent_adjustment_hold_hours' => $value])->holdUntil())->toBe($until);
+})->with([
+    'left out' => ['none', '2027-01-21T10:00:00.000Z'],
+    'two hours' => ['2', '2027-01-20T12:00:00.000Z'],
+    'off' => [0, null],
+    'negative' => [-1, '2027-01-21T10:00:00.000Z'],
+    'text' => ['a day', '2027-01-21T10:00:00.000Z'],
+    'too long' => [100000, '2027-02-19T10:00:00.000Z'],
+]);
+
+it('reads everything it settles with locks', function () {
+    afinaDecided($this, PeriodReviews::POST_ADJUSTMENT);
+    $id = (int) $this->decisions->open(1)[0]->id;
+    $grammar = afinaUnlockedReads();
+    $this->periods->settle($id, AgentDecisions::UNDO, 'manager:7', 'wrong');
+
+    // Only what never changes: which posting and ledger it belongs to, and what the agent had chosen.
+    expect(array_values(array_unique($grammar->unlocked)))->toHaveCount(2)
+        ->and(implode(' ', $grammar->unlocked))->not->toContain('closed_at')->not->toContain('status');
+});
+
+it('stores the longest values it takes', function () {
+    afinaBooks($this, '2026-12-31');
+    $this->periods->plan($this->plan);
+    $this->reviews->resolveWithInputs($this->reviews->open(1)[0]->id, PeriodReviews::LINK_EXTERNAL, 'mcp:' . str_repeat('9', 300), str_repeat('r', 600), ['reference' => str_repeat('J', 191)]);
+    $item = $this->decisions->open(1)[0];
+    $this->decisions->resolveWith($item->id, AgentDecisions::CONFIRM, 'manager:' . str_repeat('7', 300), str_repeat('c', 600));
+    $row = DB::table('afina_posting_decisions')->first();
+
+    expect($item->details['linked_entry'])->toBe(str_repeat('J', 191))->and(mb_strlen($row->closed_by))->toBe(191)->and(mb_strlen($row->closed_reason))->toBeLessThanOrEqual(500);
+});
+
+it('works as before until the migration has run, and the migration can run twice', function () {
+    $migration = require dirname(__DIR__, 2) . '/database/migrations/2027_01_15_000002_create_afina_posting_decisions.php';
+    Schema::drop('afina_posting_decisions');
+    Schema::table('afina_postings', fn ($table) => $table->dropColumn(['decision_id', 'undecided', 'held_until']));
+
+    $sent = $this->periods->begin(afinaDecided($this, PeriodReviews::POST_ADJUSTMENT)->id);
+    expect($sent->sending())->toBeTrue()->and($this->periods->posted($sent->id, $sent->key, 'CN-9')->done())->toBeTrue()
+        ->and($this->decisions->openCount())->toBe(0)->and($this->decisions->open(1))->toBe([]);
+
+    $migration->up();
+    $migration->up();
+    expect($this->decisions->openCount())->toBe(0)->and($this->queries->find($sent->id)->agentDecision)->toBeNull();
+});
+
+it('shows the decision to people, tells the agent, and refuses an agent to settle it', function () {
+    $this->app = afinaManagerBoot();
+    Carbon::setTestNow('2027-01-20 10:00:00');
+    (new aFinaServiceProvider($this->app))->register();
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $periods = $this->app->make(PeriodRegistry::class);
+    $periods->report($this->ledger, Period::lockedThrough('2026-12-31'), 'Europe/Bratislava', 'zoho_transaction_lock');
+    $posting = $periods->plan($this->plan);
+    $operations = new Operations($this->app, Access::current(Access::MANAGER));
+    $review = $operations->reviews(['source' => 'periods'])['sources'][0]['items'][0]['id'];
+    expect((string) afinaManagerGet()->getContent())->not->toContain('source=agent_decisions');
+
+    $told = afinaMcpCall(ReviewActTool::class, ['source' => 'periods', 'id' => $review, 'action' => PeriodReviews::POST_ADJUSTMENT, 'confirm' => true,
+        'inputs' => ['date' => '2027-01-20', 'evidence' => 'mail of 2027-01-19']]);
+    expect($told['ok'])->toBeTrue()->and($told['data']['notice']['text'])->toContain('held until')->toContain('2027-01-21');
+
+    $item = $operations->reviews(['source' => AgentDecisions::KEY])['sources'][0]['items'][0];
+    $form = ['source' => AgentDecisions::KEY, 'id' => $item['id'], 'action' => AgentDecisions::UNDO, 'reason' => 'wrong day', 'confirm' => '1'];
+    expect((string) afinaManagerGet()->getContent())->toContain('1 to confirm or undo')->toContain('source=agent_decisions')
+        ->and((string) afinaManagerGet(['tab' => 'reviews', 'source' => AgentDecisions::KEY])->getContent())
+        ->toContain('An agent decided to post credit_note:refund:17 as an adjustment on 2027-01-20')->toContain('Confirm and release now')
+        ->and(afinaMcpCall(ReviewActTool::class, ['confirm' => true] + $form)['ok'])->toBeFalse()
+        ->and(fn () => $periods->settle((int) $item['id'], AgentDecisions::CONFIRM, 'mcp:5', ''))->toThrow(ReviewException::class, 'Only a person');
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+    $viewer = new Operations($this->app, Access::current(Access::MANAGER));
+    expect(fn () => $viewer->reviewAct($form))->toThrow(AdminFailure::class)->and($operations->reviewCounts()[AgentDecisions::KEY])->toBe(1);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    afinaManagerPost('reviewAct', $form);
+    expect($operations->reviewCounts()[AgentDecisions::KEY])->toBe(0)->and($operations->reviewCounts()['periods'])->toBe(1)
+        ->and($periods->begin($posting->id)->waiting())->toBeTrue();
+});
+
+it('has a text for every state and action', function () {
+    $lang = require dirname(__DIR__, 2) . '/lang/en/global.php';
+
+    foreach (['held', 'pending', 'sending', 'posted', 'linked', 'replaced'] as $state) {
+        expect($lang)->toHaveKey('review_agent_state_' . $state);
+    }
+
+    foreach (['confirm', 'release', 'undo'] as $action) {
+        expect($lang)->toHaveKeys(['review_agent_' . $action, 'review_agent_' . $action . '_confirm']);
+    }
+});

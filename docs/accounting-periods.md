@@ -50,7 +50,7 @@ and ledger, such as `general`, `sales` or `vat`. A report replaces the one befor
 | `waiting` | a person has to decide, or the period has to open; nothing is sent |
 | `sending` | handed over, the outcome may be unknown; day and idempotency key are frozen |
 | `posted` | the accounting system has it |
-| `external` | the accountant's own entry stands for it; no package posts it |
+| `external` | the accountant's own entry stands for it; no package posts it, unless a person [undoes an agent's link](#decided-by-agents) |
 
 A period can be locked between the check and the write. The accounting system then refuses the entry, the connector
 reports that, and the posting waits with all its dates unchanged. Only a known refusal gives a new idempotency key, so
@@ -69,6 +69,7 @@ periods* (`periods`). They close with a named decision only, never with Resolve 
 | `PERIOD_LOCKED` | the period is reported as locked | adjust on a later day, link the accountant's entry |
 | `PERIOD_REFUSED` | the accounting system refused the posting after the check | post on the original day, adjust on a later day, link the accountant's entry |
 | `PERIOD_UNKNOWN` | nobody knows, and the system would not refuse by itself | the same |
+| `DECISION_UNDONE` | a person undid an agent's decision, and nothing else stands against the posting | the same |
 
 - **Post on the original day** is for a period the accountant has opened. It is refused while the newest report says locked.
 - **Adjust on a later day** is offered only when the connector can do it and the rules of the ledger permit it. The
@@ -77,6 +78,26 @@ periods* (`periods`). They close with a named decision only, never with Resolve 
 - **Link the accountant's entry** records its number and finishes the posting.
 
 Each decision keeps who took it, the reason when one was given, and its evidence. Write no customer names in them.
+
+### Decided by agents
+
+An agent may adjust on a later day or link an entry, on the owner's word. A person sees it afterwards and can undo it.
+
+- **The list.** Each such decision appears in the **Reviews** tab and the daily digest as the source *Decided by agents*
+  (`agent_decisions`), with a count on **Overview**: what was decided, when, by which agent, the reason and the evidence.
+  It stays until a person confirms or undoes it, also when the entry was sent meanwhile.
+- **An adjustment is held** for `periods.agent_adjustment_hold_hours` (24 by default) before it is sent. The posting is
+  `waiting` with the code `DECISION_HELD`. *Confirm and release now* lets it go at once.
+- **Undo** takes the link or the adjustment off. The posting waits, its review opens again and the history keeps both
+  decisions. It is not sent until somebody decides again, even if the period has opened meanwhile.
+- **What is on its way or posted cannot be undone here.** The entry exists or may exist, and only a counter-entry in the
+  accounting system corrects it. The page says so. An attempt proven not to have made an entry can be undone again.
+- **After a link is undone, the delivery does not start by itself** when it had ended with the link. Run it again in the
+  **Deliveries** tab once you have decided to post.
+- Confirm and undo need `afina_manage` as the decision did, and agents cannot run them.
+
+What a person decides is not listed and not held, and neither is an agent's *post on the original day*. Decisions from
+before migration `2027_01_15_000002` are in the history of their postings only.
 
 **aFina never opens a period** and never moves a posting to another day by itself. When the accountant opens the
 period in the accounting system, the next report lets the postings that waited for it go. A refused one still needs a
