@@ -210,7 +210,7 @@ final class CorrectionLedger
      * through CorrectionDecisions, which keeps who took it.
      *
      * @internal for CorrectionDecisions
-     * @throws CorrectionException not_withdrawn, target_unknown, exceeds_held, already_recorded, and what settle() refuses
+     * @throws CorrectionException not_withdrawn, target_unknown, exceeds_held, already_recorded, refund_exhausted, and what settle() refuses
      */
     public function moveSettlement(string $settlementId, string $targetId, int $amountMinor, string $actor): SettlementRecord
     {
@@ -224,6 +224,13 @@ final class CorrectionLedger
 
             if ($amountMinor > $from->heldMinor()) {
                 throw new CorrectionException('exceeds_held', "Correction {$withdrawn->id} holds " . $from->heldMinor() . " of {$from->kind} {$from->ref}.");
+            }
+
+            // More than the identified refund has left would arrive as money of no refund; a refund of its own kind is checked when settled.
+            if ($from->kind === Settlement::EXTERNAL_REFUND && $from->identifiedAs !== null
+                && $db->table('afina_refunds')->where('uuid', $from->identifiedAs)->lockForUpdate()->value('status') !== 'failed'
+                && $amountMinor > ($left = $this->refundLeft($db, $from->identifiedAs))) {
+                throw new CorrectionException('refund_exhausted', "Refund {$from->identifiedAs} has {$left} left to allocate.");
             }
 
             $ref = match ($from->kind) {

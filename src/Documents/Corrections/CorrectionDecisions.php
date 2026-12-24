@@ -367,6 +367,9 @@ final class CorrectionDecisions
     {
         $undecided = $this->queries->tracesMoves($db) ? $this->queries->undecided($db, $records) : [];
         $refunds = $undecided === [] ? [] : array_column($this->queries->refundsLeft($db, $original, true), 'left_minor', 'id');
+        $identified = array_filter(array_merge([], ...array_map(static fn (CorrectionRecord $r) => array_column($r->settlements, 'identifiedAs'), $records)));
+        $failed = $undecided === [] || $identified === [] ? []
+            : array_flip($db->table('afina_refunds')->whereIn('uuid', $identified)->where('status', 'failed')->pluck('uuid')->all());
         $out = [];
 
         foreach ($undecided === [] ? [] : $records as $r) {
@@ -376,10 +379,13 @@ final class CorrectionDecisions
                 }
 
                 $targets = [];
+                // An external refund identified as an aFina one is that refund's money too; a failed one says nothing about it.
+                $refundId = $s->refundId();
+                $ofRefund = $refundId === null || isset($failed[$refundId]) ? PHP_INT_MAX : $refunds[$refundId] ?? 0;
 
                 foreach ($records as $t) {
-                    $takes = $t->direction !== $r->direction ? 0 : min($undecided[$s->id], $t->outstandingMinor(), match ($s->kind) {
-                        Settlement::REFUND => $refunds[(string) $s->refundId()] ?? 0,
+                    $takes = $t->direction !== $r->direction ? 0 : min($undecided[$s->id], $t->outstandingMinor(), $ofRefund, match ($s->kind) {
+                        Settlement::REFUND => PHP_INT_MAX,
                         Settlement::APPLIED => $open ?? 0,
                         // Its ref is the same money: a correction that names it already does not take it twice.
                         default => $t->names($s->kind, $s->ref) ? 0 : PHP_INT_MAX,

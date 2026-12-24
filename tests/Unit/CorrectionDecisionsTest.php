@@ -386,6 +386,32 @@ it('refuses to identify a settlement a part of which was moved away, and identif
         ->and($this->ledger->identifySettlement($moved->id, $refund)->identifiedAs)->toBe($refund);
 });
 
+it('moves an identified external refund only as far as the refund has left', function () {
+    [$old, $external, $refund] = afinaDecisionIdentified($this);
+    $this->ledger->identifySettlement($external->id, $refund);
+    $other = $this->ledger->record(afinaDecisionCredit($this, 'cn-other', 813, 187));
+    $this->ledger->settle($other->id, new Settlement(Settlement::REFUND, $refund, 1000, 'EUR'));
+    $new = $this->ledger->record(afinaDecisionCredit($this, 'cn-new', 2000, 460));
+
+    expect($this->decisions->options($this->invoice)[$old->id]['held'][0]['targets'][0]['takes_minor'])->toBe(1460)
+        ->and(afinaDecisionRefused(fn () => $this->ledger->moveSettlement($external->id, $new->id, 1461, 'manager:7')))->toBe('refund_exhausted');
+
+    $moved = $this->decisions->move($old->id, $external->id, $new->id, ($this->seen)($old->id), 'manager:7');
+
+    expect([$moved->amountMinor, $moved->identifiedAs])->toBe([1460, $refund])
+        ->and($this->decisions->options($this->invoice))->not->toHaveKey($old->id);
+});
+
+it('moves all of an external refund whose identified aFina refund failed, as money of no refund', function () {
+    [$old, $external, $refund] = afinaDecisionIdentified($this);
+    $this->ledger->identifySettlement($external->id, $refund);
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'failed']);
+    $new = $this->ledger->record(afinaDecisionCredit($this, 'cn-new', 2000, 460));
+    $moved = $this->decisions->move($old->id, $external->id, $new->id, ($this->seen)($old->id), 'manager:7');
+
+    expect([$moved->amountMinor, $moved->identifiedAs])->toBe([2460, null]);
+});
+
 it('shows the forms of a withdrawn correction with afina_refund only, and decides from the page', function () {
     $refund = afinaDecisionRefund($this->payment, 5000);
     $old = afinaDecisionWithdrawn($this, $refund);
