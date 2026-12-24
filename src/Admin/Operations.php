@@ -83,14 +83,19 @@ use Elcreator\aFina\Obligations\ObligationException;
 use Elcreator\aFina\Obligations\ObligationScope;
 use Elcreator\aFina\Obligations\ObligationState;
 use Elcreator\aFina\Obligations\Obligations;
+use Elcreator\aFina\Review\PreviewsReviewAction;
+use Elcreator\aFina\Review\ReviewCase;
+use Elcreator\aFina\Review\ReviewDecision;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aFina\Review\ReviewPreview;
 use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFina\Review\ShowsReviewCase;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
+use Elcreator\aFina\Review\ResolvesWithNotice;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -337,24 +342,55 @@ final class Operations
         $result = $this->reviews($a);
 
         foreach ($result['sources'] as &$source) {
-            foreach ($source['items'] as &$item) {
-                foreach ($item['links'] ?? [] as $i => $link) {
-                    $item['links'][$i]['label'] = $this->translated($link['label'], [], $link['label']);
-                }
-
-                foreach ($item['actions'] as &$action) {
-                    $action['label'] = $this->translated($action['label'], [], $action['label']);
-                    $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
-
-                    foreach ($action['inputs'] ?? [] as $i => $input) {
-                        $action['inputs'][$i]['label'] = $this->translated($input['label'], [], $input['label']);
-                        $action['inputs'][$i]['help'] = $this->translated($input['help'], [], $input['help']);
-                    }
-                }
-            }
+            $source['items'] = array_map(fn (array $item) => $this->itemForAgent($item), $source['items']);
         }
 
         return $result;
+    }
+
+    /**
+     * One open review for an agent (`source`, `case`, `details_page`): what reviewCase() shows, without personal values and
+     * without what people wrote in its history.
+     *
+     * @throws AdminFailure not_found when it is closed or its source shows no single review
+     */
+    public function reviewCaseForAgent(array $a): array
+    {
+        $case = $this->reviewCase($a) ?? throw AdminFailure::notFound('That review is not open any more, or its source shows no single review; list the reviews again.');
+        $case['item'] = $this->itemForAgent($case['item']);
+        $case['history'] = array_map(static fn (array $one) => array_diff_key($one, array_flip(['reason', 'evidence', 'inputs'])), $case['history']);
+
+        if (isset($case['table'])) {
+            $case['table'] = $this->tableForAgent($case['table']);
+        }
+
+        return ['case' => array_diff_key($case, array_flip(['written', 'personal', 'can_reveal', 'confirm_all_actions']))];
+    }
+
+    private function itemForAgent(array $item): array
+    {
+        foreach ($item['links'] ?? [] as $i => $link) {
+            $item['links'][$i]['label'] = $this->translated($link['label'], [], $link['label']);
+        }
+
+        foreach ($item['actions'] as &$action) {
+            $action['label'] = $this->translated($action['label'], [], $action['label']);
+            $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
+
+            foreach ($action['inputs'] ?? [] as $i => $input) {
+                $action['inputs'][$i]['label'] = $this->translated($input['label'], [], $input['label']);
+                $action['inputs'][$i]['help'] = $this->translated($input['help'], [], $input['help']);
+            }
+        }
+
+        return $item;
+    }
+
+    private function tableForAgent(array $table): array
+    {
+        $table['columns'] = array_map(fn (string $label) => $this->translated($label, [], $label), $table['columns']);
+
+        return isset($table['title']) ? array_replace($table, ['title' => $this->translated($table['title'], [], $table['title'])]) : $table;
     }
 
     /** `reviews.confirm_all_actions`: the manager confirms every review action, not only the flagged ones. */
@@ -371,9 +407,10 @@ final class Operations
         if (!$source instanceof ResolvesWithAction) {
             $row['actions'] = [];
             $row['closable_by'] = ReviewItem::CLOSABLE_ANY;
-        } elseif (!$source instanceof ResolvesWithActionInputs) {
-            // an action that asks for input cannot run without the source taking it
-            $row['actions'] = array_values(array_filter($row['actions'], static fn (array $x) => !isset($x['inputs'])));
+        } else {
+            // an action that asks for input or has a preview cannot run without the source taking it
+            $row['actions'] = array_values(array_filter($row['actions'], static fn (array $x) => (!isset($x['inputs']) || self::takesInputs($source))
+                && (!isset($x['preview']) || $source instanceof PreviewsReviewAction)));
         }
 
         foreach ($row['actions'] as $i => $action) {
@@ -386,14 +423,19 @@ final class Operations
             $row['overdue'] = $row['deadline'] < Carbon::now('UTC')->format('Y-m-d');
         }
 
-        return $row + ($source instanceof ShowsReviewCase ? ['has_case' => true] : []);
+        return $row + ($source instanceof ShowsReviewCase || (isset($row['details_total']) && $source instanceof ResolvesWithAction) ? ['has_case' => true] : []);
+    }
+
+    private static function takesInputs(ReviewSource $source): bool
+    {
+        return $source instanceof ResolvesWithActionInputs || $source instanceof ResolvesWithNotice;
     }
 
     /**
-     * One open review with both sides field by field and its history (Review\ShowsReviewCase), null when it is closed
-     * or its source shows none. What people wrote (reasons, evidence, inputs) needs afina_manage.
+     * One open review with both sides field by field, its rows, all its details and its history (Review\ShowsReviewCase),
+     * null when it is closed or its source shows none. What people wrote (reasons, evidence, inputs) needs afina_manage.
      *
-     * @param array<string, mixed> $a source, case (the id of the review)
+     * @param array<string, mixed> $a source, case (the id of the review), details_page (for one with paged details)
      * @param bool $personal shows personal values too, read now from both sides; needs afina_documents_view. For the
      *        manager's screen only, never for an agent
      * @return array<string, mixed>|null
@@ -407,11 +449,18 @@ final class Operations
         }
 
         $key = $this->required($a, 'source', 64);
-        $id = $this->required($a, 'case', 191);
+        $this->required($a, 'case', ReviewItem::MAX_ID_BYTES);
+        $id = (string) $a['case'];
+        $page = $this->int($a, 'details_page', 1, 1, 1000);
         $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
 
         try {
             $case = $source instanceof ShowsReviewCase ? $source->reviewCase($id, $personal) : null;
+
+            // a source without a page of its own still has to show the details a list leaves out
+            if (!$source instanceof ShowsReviewCase && $source instanceof ResolvesWithAction && ($item = $source->find($id))?->pagedDetails) {
+                $case = new ReviewCase($item);
+            }
         } catch (\Throwable $e) {
             $this->logger()->warning('aFina review source failed.', ['source' => $key, 'error' => $e::class]);
 
@@ -439,7 +488,8 @@ final class Operations
             'personal' => $case->personal,
             'can_reveal' => $case->hasPersonal && $this->access->can(Permissions::DOCUMENTS),
             'confirm_all_actions' => $this->confirmAllReviewActions(),
-        ];
+        ] + ($case->table === null ? [] : ['table' => $case->table->toArray()])
+            + ($case->item->pagedDetails ? ['details' => $case->item->detailsPage($page)] : []);
     }
 
     /**
@@ -664,6 +714,12 @@ final class Operations
     public function issuerAdmin(): IssuerAdmin
     {
         return new IssuerAdmin($this->app, $this->access, $this->gate);
+    }
+
+    /** Where the corrections of documents stand and a person's decisions about them, with this manager, channel and gate. */
+    public function correctionAdmin(): CorrectionAdmin
+    {
+        return new CorrectionAdmin($this->app, $this->access, $this->logger(), $this->gate);
     }
 
     /** Previewing, dating, applying and taking back changes of settings, and their history, with this manager, channel and gate. */
@@ -1302,6 +1358,8 @@ final class Operations
         $followers = $this->documentFollowers(array_values($uuids));
         $stored = $this->access->channel === Access::MANAGER ? $this->storedFiles($documents) : [];
         $personal = $this->access->channel === Access::MANAGER && $this->access->can(Permissions::DOCUMENTS);
+        // On the manager pages only: agents see no corrections yet.
+        $corrections = $this->access->channel === Access::MANAGER ? $this->correctionAdmin()->of($documents, $ids, $personal) : null;
         $queries = $this->app->make(DocumentQueries::class);
         $connections = [];
 
@@ -1326,6 +1384,7 @@ final class Operations
             ] + $d->toArray($personal) + $this->links($connections[$d->connectionId] ?? null, $d) + [
                 'observations' => array_map(static fn (RecordedObservation $o) => $o->toArray($personal), $observed[$ids[$d->id]] ?? []),
                 'followed_by' => $followers[$d->id] ?? [],
+            ] + ($corrections === null ? [] : ['corrections' => $corrections[$d->id] ?? null]) + [
                 'history' => array_map(static fn (StatusReport $r) => [
                     'dimension' => $r->dimension,
                     'status' => $r->status,
@@ -1683,9 +1742,12 @@ final class Operations
      * "both refunds are real". The action must be one the source lists for this review now.
      *
      * The manager asks for a reason and, per `reviews.confirm_all_actions`, a confirmation of every action or only of the
-     * ones the source flagged. An agent ($agent) may omit the reason and always passes confirm=true.
+     * ones the source flagged. An agent ($agent) may omit the reason and always passes confirm=true, and never runs an
+     * action that is for people only. An action with a preview runs only with the token reviewPreview() gave for the same
+     * inputs, while the preview still reads the same.
      *
-     * @param array<string, mixed> $a source, id, action, inputs (by key, for an action that declares fields), reason, confirm
+     * @param array<string, mixed> $a source, id, action, inputs (by key, for an action that declares fields), preview_token, reason, confirm
+     * @return array{source: string, id: string, status: string, action: string, notice?: array{level: string, text: string}}
      */
     public function reviewAct(array $a, bool $agent = false): array
     {
@@ -1701,24 +1763,14 @@ final class Operations
             $this->confirmed($a); // an agent always confirms explicitly
         }
 
-        $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
-
-        if (!$source instanceof ResolvesWithAction) {
-            throw AdminFailure::invalid('action', 'The review source "' . $key . '" has no review actions; resolve or dismiss the review.');
-        }
+        $source = $this->actingSource($key);
 
         try {
-            $item = $this->openReview($source, $id);
+            [, $chosen] = $this->offeredAction($source, $id, $action);
 
-            $chosen = $item->action($action);
-
-            if ($chosen === null) {
-                throw AdminFailure::invalid('action', 'Unknown action "' . SecretMask::redact($action, 64) . '" for this review; it offers: '
-                    . (implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) ?: 'none') . '.');
-            }
-
-            if ($chosen->permission !== null) {
-                $this->access->require($chosen->permission);
+            if ($chosen->peopleOnly && ($agent || $this->access->channel === Access::MCP)) {
+                throw AdminFailure::refused('Only a person may take the decision "' . $action . '": the owner takes it in the Reviews tab of the manager.'
+                    . ($chosen->preview ? ' You may preview it with preview=true.' : ''), 403);
             }
 
             if (!$agent && ($this->confirmAllReviewActions() || $chosen->needsConfirm)) {
@@ -1727,7 +1779,24 @@ final class Operations
 
             $inputs = self::actionInputs($chosen, $a['inputs'] ?? []);
 
-            if ($chosen->inputs === []) {
+            $preview = $chosen->preview ? $this->previewOf($source, $id, $chosen, $inputs) : null;
+            $notice = null;
+
+            if ($preview !== null) {
+                $token = $this->text($a, 'preview_token', 64);
+
+                if ($token === '') {
+                    throw AdminFailure::invalid('preview_token', 'The action "' . $action . '" runs only after its preview: preview it with the same inputs and pass the token.');
+                }
+
+                if (!hash_equals($preview->token($key, $id, $chosen, $inputs), $token)) {
+                    throw AdminFailure::conflict('The preview was made for other values, or what it shows has changed: preview the action again.');
+                }
+            }
+
+            if ($source instanceof ResolvesWithNotice) {
+                $notice = $source->resolveWithNotice(new ReviewDecision($id, $action, $this->access->actorId(), $reason, $inputs, $preview))?->toArray();
+            } elseif ($chosen->inputs === []) {
                 $source->resolveWith($id, $action, $this->access->actorId(), $reason);
             } elseif ($source instanceof ResolvesWithActionInputs) {
                 $source->resolveWithInputs($id, $action, $this->access->actorId(), $reason, $inputs);
@@ -1741,7 +1810,102 @@ final class Operations
         // only the field keys are logged, never their values
         $this->logger()->info('aFina review closed.', ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action, 'inputs' => array_keys($inputs), 'actor' => $this->access->actorId()]);
 
-        return ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action];
+        if ($notice !== null && $agent) {
+            $notice['text'] = $this->translated($notice['text'], [], $notice['text']);
+        }
+
+        return ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action] + ($notice === null ? [] : ['notice' => $notice]);
+    }
+
+    /**
+     * What an action of an open review would do with these inputs (Review\PreviewsReviewAction), and the token that lets
+     * reviewAct() run exactly this. Changes nothing, so it asks for no reason and no confirmation.
+     *
+     * @param array<string, mixed> $a source, id, action, inputs
+     * @return array{source: string, id: string, status: string, action: string, preview: array<string, mixed>, preview_token: string, item: array<string, mixed>, inputs: array<string, string|bool>}
+     */
+    public function reviewPreview(array $a): array
+    {
+        $this->access->require(Permissions::MANAGE);
+        $key = $this->required($a, 'source', 64);
+        $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
+        $id = (string) $a['id'];
+        $action = $this->required($a, 'action', ReviewAction::MAX_KEY_BYTES);
+        $source = $this->actingSource($key);
+
+        try {
+            [$item, $chosen] = $this->offeredAction($source, $id, $action);
+
+            if (!$chosen->preview) {
+                throw AdminFailure::invalid('action', 'The action "' . $action . '" has no preview.');
+            }
+
+            $inputs = self::actionInputs($chosen, $a['inputs'] ?? []);
+            $preview = $this->previewOf($source, $id, $chosen, $inputs);
+        } catch (ReviewException $e) {
+            throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+        }
+
+        return ['source' => $key, 'id' => $id, 'status' => 'preview', 'action' => $action, 'preview' => $preview->toArray(),
+            'preview_token' => $preview->token($key, $id, $chosen, $inputs), 'item' => $this->reviewRow($source, $item), 'inputs' => $inputs];
+    }
+
+    /** The preview for an agent: its labels as text, without the review, which it has already. */
+    public function reviewPreviewForAgent(array $a): array
+    {
+        $shown = $this->reviewPreview($a);
+        $action = array_column($shown['item']['actions'], null, 'key')[$shown['action']];
+        $shown['preview']['text'] = $this->translated($shown['preview']['text'], [], $shown['preview']['text']);
+
+        if (isset($shown['preview']['table'])) {
+            $shown['preview']['table'] = $this->tableForAgent($shown['preview']['table']);
+        }
+
+        return array_diff_key($shown, ['item' => true, 'inputs' => true]) + (isset($action['people_only']) ? ['people_only' => true] : []);
+    }
+
+    private function actingSource(string $key): ResolvesWithAction
+    {
+        $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
+
+        return $source instanceof ResolvesWithAction ? $source
+            : throw AdminFailure::invalid('action', 'The review source "' . $key . '" has no review actions; resolve or dismiss the review.');
+    }
+
+    /**
+     * The action as the open review offers it now, once the manager has its permission.
+     *
+     * @return array{0: ReviewItem, 1: ReviewAction}
+     */
+    private function offeredAction(ResolvesWithAction $source, string $id, string $action): array
+    {
+        $item = $this->openReview($source, $id);
+        $chosen = $item->action($action) ?? throw AdminFailure::invalid('action', 'Unknown action "' . SecretMask::redact($action, 64) . '" for this review; it offers: '
+            . (implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) ?: 'none') . '.');
+
+        if ($chosen->permission !== null) {
+            $this->access->require($chosen->permission);
+        }
+
+        return [$item, $chosen];
+    }
+
+    /** @param array<string, string|bool> $inputs */
+    private function previewOf(ResolvesWithAction $source, string $id, ReviewAction $action, array $inputs): ReviewPreview
+    {
+        if (!$source instanceof PreviewsReviewAction || ($action->inputs !== [] && !self::takesInputs($source))) {
+            throw AdminFailure::invalid('action', 'The review source "' . $source->key() . '" cannot preview this action.');
+        }
+
+        try {
+            return $source->previewAction($id, $action->key, $this->access->actorId(), $inputs);
+        } catch (ReviewException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            $this->logger()->warning('aFina review source failed.', ['source' => $source->key(), 'error' => $e::class]);
+
+            throw AdminFailure::refused('The preview could not be made; the package reports the cause in the log.');
+        }
     }
 
     /**

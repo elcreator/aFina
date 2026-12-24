@@ -484,7 +484,9 @@ When the service takes the link away (an invoice unlinked from its order in the 
 binding ends, but its row is kept with the time and the code (`ExternalReference::$detachedAt`, `$detachReason`), so
 `history(ReferenceQuery)` and subject exports still show it; `find()`, `reverse()`, `reverseMany()`, `page()` and
 the [money ledger](../external-money.md#bindings) no longer use it. A repeat answers the stored row unchanged, an
-unknown binding answers null. Attaching the binding to the same remote id again revives that row; attaching it to
+unknown binding answers null. Money adopted through an unlinked invoice stays on the order: call
+[`ExternalMoneyLedger::unbound()`](../external-money.md#an-unlinked-invoice) just before `detach()`, in one transaction.
+Attaching the binding to the same remote id again revives that row; attaching it to
 another remote id is a new row, while a live binding still never changes its remote id. Call `detach()` on its own or
 in a short transaction that takes no order's money lock afterwards: the money ledger holds that lock while it reads the
 binding, so the other order could deadlock. `existsForConnection()` counts
@@ -509,6 +511,19 @@ do {
 } while ($page !== []);
 ```
 
+
+A refusal is a `References\ReferenceException`, so catching it still catches all of them. Its subclasses say what to
+do without reading the message:
+
+| Thrown | When | What a connector does |
+|---|---|---|
+| `ReferenceContentionException` | other workers kept changing the binding, or it disappeared while it was attached | try again later |
+| `ReferenceErasedException` | the local identity or the external id belongs to an erased data subject | stop for good |
+| `ReferenceConflictException` | the local identity is bound to another external id (`$taken` is `ReferenceConflictException::LOCAL_IDENTITY`; `find()` reads the binding) | ask a person |
+| `ReferenceException` itself | invalid input, such as a missing value or a detach without a reason code | fix the calling code |
+
+Check the subclasses before the base class. A connector that also supports an older aFina keeps a catch of
+`ReferenceException`: a `catch` of a class that does not exist simply never matches.
 
 ## Recording legal documents
 
@@ -747,6 +762,11 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   leaves the reservation pending. The abandoned reservation names the correction it was reissued as (`reissuedAs`), and
   the same call again returns both as stored. A reservation no longer pending is `not_pending`, a key already recorded
   for another correction is `conflict`, and the reservation's own key is refused (`InvalidArgumentException`).
+- **A person may decide first.** On the Documents tab a manager can settle an issued credit, issue your reservation by the
+  external route, or release one you blocked ([decisions by hand](../legal-documents.md#decisions-by-hand)); no event says so.
+  Your later call then meets it as any other worker's: `record()` with another document is `conflict`, a released key is
+  `not_pending`, and `settle()` of a refund the person named with another amount is `conflict`. Read the correction again
+  with `CorrectionQueries` and follow what it says; do not issue or settle past it.
 - **A cancellation in place.** When the issuer cancelled the invoice itself, without a correcting document, record the
   cancellation in aFina's documents (`DocumentRegistry::transition()`), then
   `record(new Correction($invoiceId, 'example', $key, 'EUR', relation: Correction::CANCELS, documentId: $invoiceId, route: Correction::EXTERNAL, evidence: $number, actor: 'example'))`.

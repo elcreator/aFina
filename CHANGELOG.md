@@ -12,6 +12,65 @@
   10.6 and later) instead of waiting for them. A run, `claimNext()` and a paused consumer's probe go on to the next due
   delivery, and those that could not be claimed do not count for `--limit`; a probe that could claim none stays due.
   Migration `2027_01_13_000013_add_afina_delivery_wake_held` (column `wake_held_at` of `afina_deliveries`): run the migrations before the worker starts on this version.
+- Added: agent tools for [questions to an accountant](docs/setup-checks.md#asking-an-accountant): `afina.advice.ask` drafts,
+  previews and shares a request, `afina.advice.answers` lists requests and answers (names and texts only for one request),
+  `afina.advice.review` accepts or turns down an answer and applies a proposed value only with the token of its preview.
+  They need `afina_manage`. `Questionnaires::accept()` and `reject()` take a null reason, stored as none, when the owner told
+  an agent to skip it; the manager page still requires one. `draft()` and `share()` take an optional reason.
+- Added: [Questions to an accountant](docs/setup-checks.md#asking-an-accountant) on the *Setup* tab. A manager ticks open
+  decisions of a connection, names the accountant, previews and shares the questions, opens a page to print, records advice
+  given outside aFina and accepts or turns down each answer; a proposed value shows its settings preview and is applied only
+  with its token. Viewers get no form: they see states, days, numbers, the questions with their help, choices and examples,
+  each answer's source, date and whether it proposes a value, and the logged event names, but no names, explanations,
+  current or proposed values, references, reasons or actors. `QuestionnaireAdmin::list()` and `show()`
+  read for the page; `Questionnaires::list()` also counts the answers.
+- Fixed: an answer to a question about a checkbox setting can propose its value; it was refused, or could not be applied. A draft
+  with such a question saved by an earlier version can still be shared, and its preview shows the choices as they will be shared.
+  A request already shared by one keeps its old choices: revoke it and ask again to apply a proposed value.
+- Changed: a request shared without a last day ends 30 days ahead; the maximum stays 90 days.
+- Changed: whoever gave an answer can no longer review it (`QuestionnaireException::OWN_ANSWER`), also when their account
+  manages aFina. Advice entered from outside aFina counts as the answer of the request's accountant.
+- Added: [decisions about corrections by hand](docs/legal-documents.md#decisions-by-hand). The Documents tab shows the
+  corrections of a document, what settled them and the open duties. A manager with `afina_refund` records what settled a
+  credit (an aFina refund, money returned elsewhere, or the document's own open amount), records a reserved correction as
+  issued by hand, or releases a blocked reservation (`CorrectionDecisions`, new table
+  `afina_document_correction_decisions`). Each needs a confirmation, keeps who decided, is refused when the
+  correction changed since the page was shown, and moves no money. Agents have no tool for them.
+- Changed: a reservation issued by the external route takes the evidence and actor of that route also when the package had
+  put its own on the reservation.
+- Added: [previews, tables and notices of reviews](docs/integration/operator.md#previews-tables-and-notices), all optional for a package. An action
+  can have a preview (`PreviewsReviewAction`) and then runs only with its token, which is refused once an input or what the
+  preview shows has changed. An action can be for people only: `afina.review.act` refuses to run it, and previews it if it has a preview. An
+  input can be a `number`, checked as a decimal string with a scale and limits. A source can return a notice after an action
+  (`ResolvesWithNotice`), a review can carry a plain table (`ReviewTable`) and more than 20 details (`pagedDetails`).
+  `afina.review.list` reads one review with `source` and `case`. `ReviewSources::FEATURES` tells a package what this version
+  can do. Sources built for earlier versions run unchanged.
+- Added: [money of an unlinked invoice](docs/external-money.md#an-unlinked-invoice). The money ledger keeps the invoice
+  each movement was adopted through, and `ExternalMoneyLedger::unbound($invoice, $order, $reason)` acts on the
+  movements of an invoice that is no longer the order's: a payment opens the review `EXTERNAL_MONEY_UNBOUND` and
+  Finance stays as it is, a credit or write-off is taken off the order. Movements adopted before have no known invoice,
+  so each that may be of it is asked about, one review at a time. A person keeps the money on the order or takes it out
+  (`afina_capture`, confirmed; the refund's reason is `external_money_unbound`). A repeat changes nothing; once the
+  invoice is bound again, the next `observe()` closes the review or counts the credit again. A package calls it just
+  before `ExternalReferenceRepository::detach()`, which does not call it by itself. `tracksBindings()` tells whether
+  the migration `2027_01_14_000001` ran. An `external_money` review open during the upgrade gets a new revision on its
+  next recheck, because its candidates now name their invoice.
+- Added: [typed reference refusals](docs/integration/accounting-erp.md#external-references).
+  `ExternalReferenceRepository` throws `ReferenceContentionException` (try again), `ReferenceErasedException` (stop for
+  good) or `ReferenceConflictException` (ask a person). All extend `ReferenceException`, which is no longer final and
+  stays the type for invalid input. Messages are unchanged.
+- Added: [another day of an adopted payment opens a review](docs/external-money.md#another-day). When an accounting
+  service shows an adopted payment with another day, `ExternalMoneyLedger::observe()` opens
+  `EXTERNAL_MONEY_CASH_REDATED`, which names both days; Finance keeps its amount and day and sends no event. A person can
+  only settle it, and the day back at the adopted one closes it. When the amount changed too,
+  `EXTERNAL_MONEY_CASH_CHANGED` opens and names both days. A new day of a credit or write-off is recorded without a
+  review, and money that still waits is adopted with the latest day, after a new look at its review. Packages can check
+  for the constant `ExternalMoneyLedger::CASH_REDATED`. Migration `2027_01_13_000001`.
+- Added: [the package learns of a person's decision on external money](docs/external-money.md#telling-the-package). After
+  a decision of an `external_money` review is committed, aFina fires `afina.ExternalMoneyDecided.<source>` once, with the
+  movement's identity, the decision, the new state, the order and the payment, never the person or the reason. Only
+  listeners of that source are called; one that throws changes nothing. It is a hint: read the state with
+  `ExternalMoneyLedger::find()` and keep the regular sync.
 - Added: [refunds of shop payments](docs/scommerce-adapter.md#refunds-of-shop-payments). A refund a person records in
   the shop against a payment aFina counted from the shop (cash, transfer, *How was it paid?*), by "Record return" or
   sCommerce's external refund API, becomes one internal refund `ledger:<row id>` of its `scommerce` capture (a return:

@@ -59,7 +59,7 @@ When the owner looks up, exports or erases the data of one person with `afina:su
 covers its own tables: events, deliveries, facts, webhook receipts, source copies and external references. It
 expands the subject through external references, so bind your remote ids to local ones with
 `ExternalReferenceRepository::attach()`: then a local customer leads to its id in your service and back. After an
-erasure aFina refuses to bind an erased identifier again (`ReferenceException`), so a replayed import cannot bring
+erasure aFina refuses to bind an erased identifier again (`ReferenceErasedException`), so a replayed import cannot bring
 it back.
 
 Data in your own tables is yours to answer for. The commands fire the string event `evo.SubjectData`; listen to it

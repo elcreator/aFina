@@ -174,3 +174,55 @@ it('erases only the document status rows the review version covered: a status re
         ->and(DB::table('afina_document_statuses')->where('id', $late)->value('actor'))->toBe('Late Actor')
         ->and(DB::table('afina_documents')->value('recipient'))->toBeNull();
 });
+
+it('blanks the note of a decision about a correction, keeps none later, and leaves the evidence', function () {
+    $ledger = new Elcreator\aFina\Documents\Corrections\CorrectionLedger();
+    $decisions = new Elcreator\aFina\Documents\Corrections\CorrectionDecisions();
+    $credit = $ledger->record(new Elcreator\aFina\Documents\Corrections\Correction($this->id, 'efaktura', 'cn-1', 'EUR',
+        [new Elcreator\aFina\Documents\Corrections\CorrectionLine('23', -4000, -920, 'S')]));
+    $settle = fn (string $evidence) => $decisions->settleOutside($credit->id, 100, '2027-01-14', $evidence, $decisions->options($this->id)[$credit->id]['seen'], 'manager:7', 'Asked by Jana Nováková');
+    $settle('Statement 1');
+    $before = $decisions->history([$credit->id])[$credit->id][0]['note'];
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+    $settle('Statement 2');
+    $after = $decisions->history([$credit->id])[$credit->id];
+
+    expect($before)->toBe('Asked by Jana Nováková')
+        ->and(array_column($after, 'note'))->toBe([null, null])
+        ->and(array_column($after, 'evidence'))->toBe(['Statement 1', 'Statement 2'])
+        ->and(array_column($after, 'actor'))->toBe(['manager:7', 'manager:7']);
+});
+
+it('erases only the decision notes a review covered: one left after the check survives', function () {
+    $ledger = new Elcreator\aFina\Documents\Corrections\CorrectionLedger();
+    $decisions = new Elcreator\aFina\Documents\Corrections\CorrectionDecisions();
+    $credit = $ledger->record(new Elcreator\aFina\Documents\Corrections\Correction($this->id, 'efaktura', 'cn-1', 'EUR',
+        [new Elcreator\aFina\Documents\Corrections\CorrectionLine('23', -4000, -920, 'S')]));
+    $data = new SubjectData();
+    $erasure = $data->erase(new SubjectSelector([['type' => 'customer', 'id' => 'SK2021234567']]), 'dpo', 'subject request')['erasure_id'];
+    $document = (string) DB::table('afina_documents')->where('uuid', $this->id)->value('id');
+    $without = $data->reviewRow($erasure, 'documents', $document)['version'];
+    $decisions->settleOutside($credit->id, 100, '2027-01-14', 'Statement 1', $decisions->options($this->id)[$credit->id]['seen'], 'manager:7', 'Asked by Jana Nováková');
+    $version = $data->reviewRow($erasure, 'documents', $document)['version'];
+    $reviewed = DB::table('afina_document_correction_decisions')->value('id');
+    $late = null;
+    $inserted = false;
+    // Stands in for a decision stored after the version check, before the erase; not at the check that the table exists.
+    DB::listen(function ($query) use (&$late, &$inserted, $reviewed) {
+        if (!$inserted && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select * from afina_document_correction_decisions')) {
+            $inserted = true;
+            $row = (array) DB::table('afina_document_correction_decisions')->where('id', $reviewed)->first();
+            unset($row['id']);
+            $late = DB::table('afina_document_correction_decisions')->insertGetId(['uuid' => (string) Illuminate\Support\Str::uuid(), 'note' => 'Late Note'] + $row);
+        }
+    });
+
+    $data->decide($erasure, 'documents', $document, 'erase', 'dpo', 'the subject', $version);
+    $note = static fn (?int $id): ?string => DB::table('afina_document_correction_decisions')->where('id', $id)->value('note');
+
+    // A decision changes what an erase would remove, so a review from before it is out of date.
+    expect($version)->not->toBe($without)
+        ->and($late)->not->toBeNull()
+        ->and($note($reviewed))->toBeNull()
+        ->and($note($late))->toBe('Late Note');
+});

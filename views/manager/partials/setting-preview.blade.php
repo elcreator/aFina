@@ -15,25 +15,7 @@
     <h2>{{ $ui->t('ui_set_review') }}</h2>
     <p class="af-note">{{ $ui->t('ui_set_review_intro') }}</p>
     <p><strong>{{ $later ? $ui->t('ui_set_when_on', ['date' => $shown['effective']['date'], 'zone' => $shown['effective']['time_zone']]) : $ui->t('ui_set_when_now') }}</strong></p>
-    @foreach($shown['items'] as $item)
-        <h3>{{ $item['label'] }} <span class="af-small af-muted">{{ $item['setting']['environment'] }}</span></h3>
-        <p class="af-small af-muted">{{ $ui->t('ui_set_scope') }}: <code>{{ $item['setting']['kind'] }}</code>@if($item['setting']['connection_id'] !== '') · <code>{{ $item['setting']['connection_id'] }}</code>@endif · {{ $ui->t('ui_managed_by') }}: {{ $item['managed_by'] }}@if($item['where'] !== '') ({{ $item['where'] }})@endif</p>
-        @if($item['problem'] !== null)
-            <div class="af-alert af-error" role="alert">{{ $item['problem']['message'] }}</div>
-        @endif
-        @if($item['changed_outside'])
-            <div class="af-alert af-error" role="alert">{{ $ui->t('ui_set_outside_warn') }}</div>
-        @endif
-        @foreach($item['open_changes'] as $open)
-            <p class="af-small af-muted">{{ $ui->t('ui_set_planned_same', ['id' => $open['id'], 'date' => (string) $open['effective_on']]) }}</p>
-        @endforeach
-        @if($item['hides_change'])
-            <div class="af-alert af-warn" role="status">{{ $ui->t('ui_set_hidden_changed') }}</div>
-        @endif
-        @include('aFina::manager.partials.setting-diff', ['diff' => $item['diff']])
-        <h4>{{ $ui->t('ui_set_impact') }}</h4>
-        @include('aFina::manager.partials.setting-impact', ['impact' => $item['impact']])
-    @endforeach
+    @include('aFina::manager.partials.setting-preview-items', ['items' => $shown['items']])
 
     {{-- With a value to enter again, the date is chosen on the form itself. --}}
     @if(!$again)

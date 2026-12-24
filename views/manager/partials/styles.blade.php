@@ -33,6 +33,7 @@
     .af-alert { padding: .65rem .9rem; border-left: 3px solid; border-radius: 4px; margin: 0 0 1rem; }
     .af-alert p { margin: .3rem 0; }
     .af-ok { background: var(--af-ok-soft); border-color: var(--af-ok); }
+    .af-info { background: var(--af-chip); border-color: var(--af-accent); }
     .af-warn { background: var(--af-warn-soft); border-color: var(--af-warn); }
     .af-error { background: var(--af-danger-soft); border-color: var(--af-danger); }
     .af-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: .75rem; }

@@ -626,6 +626,39 @@ final class CorrectionQueries
     }
 
     /**
+     * Confirmed refunds of the original's payments that corrections still standing do not use up, oldest first: what
+     * settle() still takes of each (a withdrawn correction holds nothing back).
+     *
+     * @internal for CorrectionDecisions
+     * @return list<array{id: string, amount_minor: int, left_minor: int, currency: string, created_at: ?string}>
+     */
+    public function refundsLeft(DbConnection $db, object $original): array
+    {
+        if (!$db->getSchemaBuilder()->hasTable('afina_refunds')) {
+            return [];
+        }
+
+        $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))->where('status', 'confirmed')->orderBy('id')
+            ->get(['uuid', 'amount_minor', 'currency', 'created_at'])->all();
+        $used = [];
+
+        foreach ($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')) as $s) {
+            $used[$s['refund']] = ($used[$s['refund']] ?? 0) + ($s['withdrawn'] ? 0 : $s['amount']);
+        }
+
+        $left = [];
+
+        foreach ($refunds as $r) {
+            if (($open = (int) $r->amount_minor - ($used[$r->uuid] ?? 0)) > 0) {
+                $left[] = ['id' => (string) $r->uuid, 'amount_minor' => (int) $r->amount_minor, 'left_minor' => $open, 'currency' => (string) $r->currency,
+                    'created_at' => self::time($r->created_at)];
+            }
+        }
+
+        return $left;
+    }
+
+    /**
      * REFUND settlements of the refunds, untagged or tagged, of any correction.
      *
      * @param list<string> $uuids

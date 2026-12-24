@@ -23,6 +23,8 @@ as `overflow`, with a `next` cursor to page on. The row content is never include
 and without `--force`) print or return the list, the admin and MCP subject tools return it, and each erasure keeps it
 in `afina_erasures.needs_review`.
 
+The note a manager left on a [decision about a correction](legal-documents.md#decisions-by-hand) is blanked with the document; the
+evidence they named stays, as proof of the settlement, so it should hold a reference and no name.
 What a person wrote when they recorded an [obligation](obligations.md) as done by hand (`afina_obligation_marks`: reason,
 evidence, reason to reopen) is blanked for the deadlines of a document that an erasure restricts. The statements about
 other sources have no subject to follow and need none of it.
@@ -33,8 +35,14 @@ never changed, so a correction is a new row.
 
 [Questions for an accountant](setup-checks.md#asking-an-accountant) (`afina_questionnaires`, `afina_questionnaire_answers`)
 hold the accountant's name, the name of whoever gave advice offline, and their explanations. They are about the owner's
-adviser, follow no data subject and are shown only to those who manage aFina, and to the accountant for their own answers; anything that looks like a secret in an explanation
-or a reference is masked. The questions carry the help of the setting and its current value with secrets masked, never credentials,
+adviser and follow no data subject. Names and explanations are shown to those who manage aFina, and to the accountant
+for their own answers. An agent of a manager gets them too, and with that they go to its AI provider: `afina.advice.answers`
+with `request` returns one request with the names, explanations, references and reasons, and the preview of
+`afina.advice.ask` names the accountant ([through an agent](setup-checks.md#asking-an-accountant)). A viewer of the
+*Setup* tab sees states, days, numbers, the questions with their help, choices and examples, each answer's source, date
+and whether it proposes a value, and the names of the logged events, but no names or accounts, explanations, current or
+proposed values, references, reasons or actors ([what the section shows](setup-checks.md#asking-an-accountant)). Anything
+that looks like a secret in an explanation or a reference is masked. The questions carry the help of the setting and its current value with secrets masked, never credentials,
 customers or orders.
 
 [Approved settings profiles](setting-profiles.md) (`afina_setting_profile_versions`) hold the name of the approver and the
@@ -55,7 +63,7 @@ Reviewing the rows:
   therefore stores every row it left (not just the first page) in `afina_erasure_review`, and
   `afina:subject:review --erasure=<erasure id> --location=...` lists its outstanding rows, and `--show=<id>` prints
   one listed row's stored content (personal data) with its `version`, a hash of the whole
-  row and of the dependent rows its erase changes (an event's deliveries; a document's statuses, deadlines and files).
+  row and of the dependent rows its erase changes (an event's deliveries; a document's statuses, deadlines, files and decisions about its corrections).
   An erasure made before `afina_erasure_review` existed stored only the first page per location; the migration copies
   those entries in, but rows past that first page are not known: run a new subject find for them.
 - Each row of an erasure gets one decision: `--keep=<id> --reason=...` (the reason is mandatory) or

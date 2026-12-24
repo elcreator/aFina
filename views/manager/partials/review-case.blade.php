@@ -1,4 +1,4 @@
-{{-- One review: both sides beside the agreed pair, the rows that differ, the decisions and the history. Needs $case. --}}
+{{-- One review: its rows and details, both sides beside the agreed pair, the rows that differ, the decisions and the history. Needs $case. --}}
 @php
     $item = $case['item'];
     $sides = ['local', 'agreed_local', 'agreed_external', 'external'];
@@ -7,7 +7,7 @@
     $tones = ['changed' => 'is-warn', 'unknown' => 'is-warn', 'same' => 'is-ok'];
 @endphp
 @include('aFina::manager.partials.advice-notice')
-<p><a href="{{ $ui->url(['case' => null]) }}">{{ $ui->t('ui_review_back') }}</a></p>
+<p><a href="{{ $ui->url(['case' => null, 'details_page' => null]) }}">{{ $ui->t('ui_review_back') }}</a></p>
 <section class="af-card" style="margin-bottom:.75rem">
     <h3>{{ $item['title'] }} <span class="af-small af-muted">{{ $item['subject'] }}</span></h3>
     <p class="af-small">{{ $item['remedy'] }}</p>
@@ -15,6 +15,24 @@
     @include('aFina::manager.partials.review-extras')
     @include('aFina::manager.partials.review-actions', ['source' => $case['source'], 'confirmAll' => $case['confirm_all_actions']])
 </section>
+@isset($case['table'])
+<section class="af-card" style="margin-bottom:.75rem">
+    @include('aFina::manager.partials.review-table', ['table' => $case['table']])
+</section>
+@endisset
+@isset($case['details'])
+<section class="af-card" style="margin-bottom:.75rem">
+    <h3>{{ $ui->t('ui_review_details') }}</h3>
+    <table class="af-table">
+        <tbody>
+        @foreach($case['details']['rows'] as $row)<tr><th scope="row">{{ $row['name'] }}</th><td>{{ $row['value'] }}</td></tr>@endforeach
+        </tbody>
+    </table>
+    @include('aFina::manager.partials.pager', ['param' => 'details_page', 'page' => $case['details']['page'], 'more' => $case['details']['has_more']])
+</section>
+@endisset
+{{-- a review of rows or details only has nothing to compare --}}
+@if($case['fields'] !== [] || $case['can_reveal'] || $case['personal'] !== null || !(isset($case['table']) || isset($case['details'])))
 <section class="af-card" style="margin-bottom:.75rem">
     <h3>{{ $ui->t('ui_review_compare') }}</h3>
     @if($case['personal'] !== null)
@@ -62,6 +80,7 @@
         @endisset
     @endforeach
 </section>
+@endif
 <section class="af-card">
     <h3>{{ $ui->t('ui_review_history') }}</h3>
     @if(!$case['written'])<p class="af-small af-muted">{{ $ui->t('ui_review_history_hidden') }}</p>@endif

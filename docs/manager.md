@@ -11,7 +11,9 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   The components list names the optional [hosted transport](transport.md) only while one is enabled.
 - **Setup**: what is missing for the accounting work, per connection and environment, with the person who can settle it,
   the next step and what goes on meanwhile. Overview shows the numbers. *Check again* needs the permission to
-  manage ([Setup checks](setup-checks.md)).
+  manage ([Setup checks](setup-checks.md)). The section *Questions to an accountant* lists the requests; with a connection
+  chosen in the filter, a manager drafts, shares and reviews them there, and a viewer sees them without names,
+  explanations, current or proposed values ([Asking an accountant](setup-checks.md#asking-an-accountant)).
 - **Connections**: provider, environment, status (with the last check's reason, the reason and time of its last
   change by the connector and the end of a rate-limit window still in the future), sync mode and whether
   credentials are present, never the credentials or settings. *Add connection* and *Edit* (see **Creating
@@ -52,6 +54,11 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   deletions packages saw after the issue (filter "Changed after issue"); the issued document stays as it was. "Waive" sets a deadline aside with a reason. With
   `afina_documents_view`, the recipient, the reasons and the download of each file (an attachment, checked against
   its hash).
+  A document with corrections also shows them: status, route, amount, correcting document, what settled them and
+  what is still to do (evidence, notes and who decided need `afina_documents_view`). With `afina_refund`, a manager
+  records what settled a credit note (a refund made through aFina or elsewhere, or the amount the document still had
+  open), records a reserved correction as issued by hand, or releases a blocked reservation that will get no
+  correction. Each is confirmed and none moves money ([Decisions by hand](legal-documents.md#decisions-by-hand)).
 - **Invoicing**: which service issues the invoice of an order when several can: the services, the rules of live and
   test orders (add, change, move, delete, copy from the config file), with their mistakes, the buyers without a rule
   and the last changes; "Check an order" says who issues for it and why, and gives it to another service. The tab and
@@ -72,7 +79,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   by source and code, with the remedy and a few safe facts; the tab shows how many are open. Resolve and Dismiss
   need `afina_manage`, a reason and a confirmation; so do a review's own decision buttons, and a review marked
   `actions_only` closes only through one of them; `reviews.confirm_all_actions: false` limits the confirmation of decision
-  buttons to the ones the source flagged ([Review actions](integration/operator.md#review-actions)). A daily digest (`afina:reviews:digest`, to `operator_email`)
+  buttons to the ones the source flagged ([Review actions](integration/operator.md#review-actions)). A decision with a preview
+  first shows what it does with the values entered, and runs only as shown. A daily digest (`afina:reviews:digest`, to `operator_email`)
   counts them. A difference to the accounting system has a page that compares both sides ([Decisions](reconciliation.md#decisions)); see [Operator reviews](integration/operator.md#operator-reviews).
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
