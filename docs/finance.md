@@ -483,6 +483,8 @@ DB::transaction(function () use ($redemption, $order) {
   had one throws. The values are checked against fixed lists, and an unknown voucher treatment has the role `review`:
   `unknown` means "ask the accountant", never a default. The sCommerce ledger consumer copies it into the row's metadata
   (`treatment_role`, `voucher_treatment`, `treatment_movement`); a `discount` is still a ledger row of the order.
+  An unknown treatment opens one review per payment, and `InternalPayments::decideTreatment()` answers it when the source
+  learns it first ([A treatment decided later](payment-events.md#a-treatment-decided-later)).
 - A source whose money is already in the order source's own ledger passes `shopRecorded: true`: the capture then does
   not wait for the lock of the next section. Only for a row the shop wrote itself before the capture.
 
