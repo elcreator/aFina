@@ -288,7 +288,7 @@ final class CorrectionAdmin
             'replaced_by' => $r->replacedBy,
             'settlements' => array_map(static fn (SettlementRecord $s) => [
                 'id' => $s->id, 'kind' => $s->kind, 'amount_minor' => $s->amountMinor, 'currency' => $s->currency, 'status' => $s->status, 'settled_on' => $s->settledOn,
-                'freed_minor' => $s->freedMinor, 'identified_as' => $s->identifiedAs,
+                'freed_minor' => $s->freedMinor, 'identified_as' => $s->identifiedAs, 'identified_minor' => $s->identifiedMinor,
                 // The ref of money outside aFina is text of a person or package, as its evidence is.
                 'ref' => $personal || in_array($s->kind, [Settlement::REFUND, Settlement::OFFSET, Settlement::APPLIED], true) ? $s->ref : null,
             ] + ($personal ? ['evidence' => $s->evidence, 'actor' => $s->actor] : []), $r->settlements),

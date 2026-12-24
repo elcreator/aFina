@@ -170,7 +170,7 @@ final class CorrectionQueries
 
     /**
      * What withdrawn corrections hold of their settlements that nothing tells about yet, by settlement id: not the parts
-     * another correction took over or a person released, nor those of a refund the corrections that stand use up.
+     * another correction took over or a person released, nor what is of a refund the corrections that stand use up.
      *
      * @internal for CorrectionDecisions
      * @param list<CorrectionRecord> $records
@@ -180,12 +180,14 @@ final class CorrectionQueries
     {
         $held = [];
         $named = [];
+        $parts = [];
 
         foreach ($records as $r) {
             foreach ($r->status === CorrectionRecord::WITHDRAWN ? $r->settlements : [] as $s) {
                 if ($s->heldMinor() > 0) {
                     $held[$s->id] = $s->heldMinor();
                     $named += $s->refundId() === null ? [] : [$s->id => $s->refundId()];
+                    $parts[$s->id] = $s->heldRefundMinor();
                 }
             }
         }
@@ -195,7 +197,11 @@ final class CorrectionQueries
             : $db->table('afina_refunds')->whereIn('uuid', $refunds)->pluck('amount_minor', 'uuid')->all();
         $used = $this->standing($amounts === [] ? [] : $this->refundSettlements($db, $refunds));
 
-        return array_filter($held, static fn (string $id) => !isset($named[$id], $amounts[$named[$id]]) || ($used[$named[$id]] ?? 0) < (int) $amounts[$named[$id]], ARRAY_FILTER_USE_KEY);
+        foreach ($named as $id => $refund) {
+            $held[$id] -= isset($amounts[$refund]) && ($used[$refund] ?? 0) >= (int) $amounts[$refund] ? $parts[$id] : 0;
+        }
+
+        return array_filter($held);
     }
 
     /**
@@ -328,23 +334,23 @@ final class CorrectionQueries
         $confirmed = static fn (SettlementRecord $s): bool => $s->kind === Settlement::REFUND ? $s->status === SettlementRecord::SETTLED
             : ($identified[(string) $s->identifiedAs] ?? null) === 'confirmed';
         // The money went back outside aFina: were the refund it was taken for to fail, it is an external refund again.
-        $unidentified = static fn (SettlementRecord $s): bool => $s->kind === Settlement::EXTERNAL_REFUND && ($identified[(string) $s->identifiedAs] ?? 'failed') === 'failed';
+        $unidentified = static fn (SettlementRecord $s): int => $s->kind !== Settlement::EXTERNAL_REFUND ? 0
+            : $s->amountMinor - (($identified[(string) $s->identifiedAs] ?? 'failed') === 'failed' ? 0 : $s->identifiedMinor);
 
         foreach ($records as $r) {
             foreach ($r->settlements as $s) {
                 // Money refunded for a withdrawn correction is in the payment totals too, also a part moved or released since.
                 if ($confirmed($s)) {
-                    self::hold($viaAfina[(string) $s->refundId()], $r->status === CorrectionRecord::WITHDRAWN, $r->id, $s->amountMinor);
+                    self::hold($viaAfina[(string) $s->refundId()], $r->status === CorrectionRecord::WITHDRAWN, $r->id, $s->refundMinor());
                 }
 
-                $external += $r->status !== CorrectionRecord::WITHDRAWN && $unidentified($s) ? $s->amountMinor : 0;
+                $external += $r->status !== CorrectionRecord::WITHDRAWN ? $unidentified($s) : 0;
             }
 
             foreach ($r->status === CorrectionRecord::WITHDRAWN ? [] : $r->settlements as $s) {
-                $refunded = $confirmed($s);
                 // A credit kept or offset elsewhere lowered the total with no money returned; a debit's offset lowers nothing here.
                 $noMoney = $r->direction === CorrectionRecord::CREDIT && in_array($s->kind, [Settlement::OFFSET, Settlement::RETAINED], true);
-                $open -= $refunded || $noMoney || $s->kind === Settlement::APPLIED ? $s->amountMinor : 0;
+                $open -= $noMoney || $s->kind === Settlement::APPLIED ? $s->amountMinor : ($confirmed($s) ? $s->refundMinor() : 0);
             }
         }
 
@@ -730,7 +736,8 @@ final class CorrectionQueries
 
     /**
      * Settlements of the refunds, of any correction: untagged or tagged, or made outside aFina and identified as one since.
-     * `freed` is what a withdrawn correction no longer holds, `moved` the part of that a correction that stands took over.
+     * `amount` is how much of the settlement is the refund, `freed` what a withdrawn correction no longer holds of that,
+     * `moved` the part of `freed` a correction that stands took over.
      *
      * @param list<string> $uuids
      * @return list<array{refund: string, correction: int, amount: int, withdrawn: bool, freed: int, moved: int}>
@@ -751,7 +758,7 @@ final class CorrectionQueries
                     }
                 })->get(['s.id', 's.kind', 's.ref', 's.amount_minor', 's.correction_id', 'c.status'])->all(), !$traces ? []
                 : $of()->where('s.kind', Settlement::EXTERNAL_REFUND)->whereIn('s.refund_uuid', $chunk)
-                    ->get(['s.id', 's.kind', 's.ref', 's.refund_uuid', 's.amount_minor', 's.correction_id', 'c.status'])->all());
+                    ->get(['s.id', 's.kind', 's.ref', 's.refund_uuid', 's.refund_minor', 's.amount_minor', 's.correction_id', 'c.status'])->all());
         }
 
         $moves = $this->moves($db, array_map(static fn (object $r) => (int) $r->id, array_filter($rows, static fn (object $r) => $r->status === CorrectionRecord::WITHDRAWN)));
@@ -761,8 +768,8 @@ final class CorrectionQueries
             $refund = self::refundOf($r);
 
             if ($refund !== null && in_array($refund, $uuids, true)) {
-                $out[] = ['refund' => $refund, 'correction' => (int) $r->correction_id, 'amount' => (int) $r->amount_minor, 'withdrawn' => $r->status === CorrectionRecord::WITHDRAWN]
-                    + ($moves[(int) $r->id] ?? ['freed' => 0, 'moved' => 0]);
+                $out[] = ['refund' => $refund, 'correction' => (int) $r->correction_id, 'amount' => self::refundMinorOf($r), 'withdrawn' => $r->status === CorrectionRecord::WITHDRAWN,
+                    'freed' => $moves[(int) $r->id]['refund'] ?? 0, 'moved' => $moves[(int) $r->id]['moved'] ?? 0];
             }
         }
 
@@ -771,10 +778,11 @@ final class CorrectionQueries
 
     /**
      * What withdrawn corrections no longer hold of these settlements, by settlement row id; one with nothing freed is left out.
+     * `refund` is how much of `freed` was the aFina refund, `moved` the part of `refund` a correction that stands took over.
      *
      * @internal for the ledger
      * @param list<int> $ids
-     * @return array<int, array{freed: int, moved: int}>
+     * @return array<int, array{freed: int, refund: int, moved: int}>
      */
     public function moves(DbConnection $db, array $ids): array
     {
@@ -783,12 +791,12 @@ final class CorrectionQueries
         foreach ($ids === [] || !$this->tracesMoves($db) ? [] : array_chunk(array_values($ids), 500) as $chunk) {
             $rows = $db->table(self::MOVES . ' as m')->leftJoin('afina_document_correction_settlements as t', 't.id', '=', 'm.to_settlement_id')
                 ->leftJoin('afina_document_corrections as c', 'c.id', '=', 't.correction_id')->whereIn('m.from_settlement_id', $chunk)
-                ->get(['m.from_settlement_id', 'm.amount_minor', 'c.status']);
+                ->get(['m.from_settlement_id', 'm.amount_minor', 'm.refund_minor', 'c.status']);
 
             foreach ($rows as $m) {
-                $sum = $out[(int) $m->from_settlement_id] ?? ['freed' => 0, 'moved' => 0];
-                $out[(int) $m->from_settlement_id] = ['freed' => $sum['freed'] + (int) $m->amount_minor,
-                    'moved' => $sum['moved'] + ($m->status === CorrectionRecord::ISSUED ? (int) $m->amount_minor : 0)];
+                $sum = $out[(int) $m->from_settlement_id] ?? ['freed' => 0, 'refund' => 0, 'moved' => 0];
+                $out[(int) $m->from_settlement_id] = ['freed' => $sum['freed'] + (int) $m->amount_minor, 'refund' => $sum['refund'] + (int) $m->refund_minor,
+                    'moved' => $sum['moved'] + ($m->status === CorrectionRecord::ISSUED ? (int) $m->refund_minor : 0)];
             }
         }
 
@@ -803,6 +811,16 @@ final class CorrectionQueries
     public static function refundOf(object $row): ?string
     {
         return $row->kind === Settlement::REFUND ? Settlement::refundId((string) $row->ref) : ($row->refund_uuid ?? null);
+    }
+
+    /**
+     * How much of a settlement row is that refund.
+     *
+     * @internal for the ledger
+     */
+    public static function refundMinorOf(object $row): int
+    {
+        return (int) ($row->kind === Settlement::REFUND ? $row->amount_minor : $row->refund_minor ?? 0);
     }
 
     /**
@@ -878,7 +896,8 @@ final class CorrectionQueries
             }
 
             $settlements[(int) $s->correction_id][] = new SettlementRecord((string) $s->uuid, (string) $s->kind, (string) $s->ref, (int) $s->amount_minor,
-                (string) $s->currency, $status, self::day($s->settled_on), $s->evidence, $s->actor, (string) self::time($s->created_at), $s->refund_uuid ?? null, $moves[(int) $s->id]['freed'] ?? 0);
+                (string) $s->currency, $status, self::day($s->settled_on), $s->evidence, $s->actor, (string) self::time($s->created_at), $s->refund_uuid ?? null, $moves[(int) $s->id]['freed'] ?? 0,
+                (int) ($s->refund_minor ?? 0), $moves[(int) $s->id]['refund'] ?? 0);
         }
 
         return array_map(static fn (object $r) => new CorrectionRecord(

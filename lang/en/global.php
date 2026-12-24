@@ -445,6 +445,7 @@ return [
     'ui_correction_replaced_by' => 'replaced by',
     'ui_correction_freed' => ':amount moved or released',
     'ui_correction_identified_as' => 'is the aFina refund',
+    'ui_correction_identified_part' => ':amount of it is the aFina refund',
     'ui_correction_reason_no_correction_due' => 'No correction is due',
     'ui_correction_reason_corrected_otherwise' => 'Corrected another way',
     'ui_correction_reason_reserved_by_mistake' => 'Reserved by mistake',

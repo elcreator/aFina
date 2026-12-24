@@ -190,7 +190,7 @@ a note that may stay empty:
   not blocked stays the package's, which may be asking the issuer at that moment (`not_blocked`).
 - **Money of a withdrawn correction** (`withdrawn_settled`), each settlement on its own. *It settled another correction*
   moves it to an issued correction of the same document and direction, as much as that one still owes and, for an aFina
-  refund or money identified as one, no more than the refund has left; that correction is settled by the same refund,
+  refund or the part of other money identified as one, no more than the refund has left; that correction is settled by the same refund,
   evidence, balance or document, with the person as actor. *It belongs to no correction*
   releases what is left: an aFina refund then shows as `correction_due` again, while aFina follows no other money
   further (a refund outside aFina, a balance, a payment), and the page says so. The withdrawn correction keeps the

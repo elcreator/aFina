@@ -229,7 +229,7 @@ final class CorrectionLedger
             // More than the identified refund has left would arrive as money of no refund; a refund of its own kind is checked when settled.
             if ($from->kind === Settlement::EXTERNAL_REFUND && $from->identifiedAs !== null
                 && $db->table('afina_refunds')->where('uuid', $from->identifiedAs)->lockForUpdate()->value('status') !== 'failed'
-                && $amountMinor > ($left = $this->refundLeft($db, $from->identifiedAs))) {
+                && $amountMinor > $from->heldMinor() - $from->heldRefundMinor() + ($left = max(0, $this->refundLeft($db, $from->identifiedAs)))) {
                 throw new CorrectionException('refund_exhausted', "Refund {$from->identifiedAs} has {$left} left to allocate.");
             }
 
@@ -251,13 +251,15 @@ final class CorrectionLedger
      * What a withdrawn correction still holds of a settlement belongs to no correction: an aFina refund is then money
      * returned without a correction again (`correction_due`). A person's decision, as moveSettlement().
      *
+     * @param int|null $amountMinor less than it holds when corrections that stand use up the refund part of it: that part stays
      * @internal for CorrectionDecisions
      * @throws CorrectionException not_withdrawn, exceeds_held
      */
-    public function releaseSettlement(string $settlementId): SettlementRecord
+    public function releaseSettlement(string $settlementId, ?int $amountMinor = null): SettlementRecord
     {
-        return $this->held($settlementId, function (DbConnection $db, object $original, SettlementRecord $from, CorrectionRecord $withdrawn, object $row) {
-            $this->free($db, (int) $row->id, null, $from->heldMinor());
+        return $this->held($settlementId, function (DbConnection $db, object $original, SettlementRecord $from, CorrectionRecord $withdrawn, object $row) use ($amountMinor) {
+            $amountMinor = min($from->heldMinor(), $amountMinor ?? $from->heldMinor());
+            $this->free($db, (int) $row->id, null, $amountMinor, max(0, $amountMinor - ($from->heldMinor() - $from->heldRefundMinor())));
 
             return self::settlementOf($this->queries->records($db, [$db->table('afina_document_corrections')->where('uuid', $withdrawn->id)->first()])[0], $from->id);
         });
@@ -297,7 +299,7 @@ final class CorrectionLedger
                 }
 
                 $this->checkRefund($db, $original, $refundId, (int) $settled->amount_minor, (string) $settled->currency);
-                $db->table('afina_document_correction_settlements')->where('id', $settled->id)->update(['refund_uuid' => $refundId, 'refund_linked_by' => $actor]);
+                $db->table('afina_document_correction_settlements')->where('id', $settled->id)->update(['refund_uuid' => $refundId, 'refund_minor' => $settled->amount_minor, 'refund_linked_by' => $actor]);
             }
 
             return self::settlementOf($this->queries->records($db, [$row])[0], $settlementId);
@@ -365,7 +367,8 @@ final class CorrectionLedger
 
     /**
      * The settlement just stored takes its amount from the withdrawn one a person named, or from the corrections this one
-     * replaced, as far as they still hold the same refund, balance or document.
+     * replaced, as far as they still hold the same refund, balance or document. Money outside aFina that was identified as
+     * a refund stays that refund, as far as it covers the new settlement; what cannot keep it stays where it was.
      */
     private function takeOver(DbConnection $db, object $original, object $row, int $settlementId, ?object $from): void
     {
@@ -380,22 +383,28 @@ final class CorrectionLedger
             static fn (object $s) => $same($s) === $same($stored) || (CorrectionQueries::refundOf($s) !== null && CorrectionQueries::refundOf($s) === CorrectionQueries::refundOf($stored)));
         $moves = $this->queries->moves($db, array_map(static fn (object $s) => (int) $s->id, $held));
         $left = (int) $stored->amount_minor;
+        $room = $stored->kind === Settlement::REFUND ? $left : 0; // how much of it can still be taken as its refund
 
         foreach ($held as $s) {
-            $part = min($left, (int) $s->amount_minor - ($moves[(int) $s->id]['freed'] ?? 0));
+            $free = (int) $s->amount_minor - ($moves[(int) $s->id]['freed'] ?? 0);
+            $refund = CorrectionQueries::refundOf($s);
+            // A failed refund was not that money: nothing of it is to be kept.
+            $ofRefund = $refund === null || $db->table('afina_refunds')->where('uuid', $refund)->lockForUpdate()->value('status') === 'failed' ? 0
+                : CorrectionQueries::refundMinorOf($s) - ($moves[(int) $s->id]['refund'] ?? 0);
 
-            if ($part <= 0) {
-                continue;
+            if ($left > 0 && $ofRefund > 0 && $stored->kind === Settlement::EXTERNAL_REFUND && $stored->refund_uuid === null
+                && ($covers = min((int) $stored->amount_minor, $this->refundLeft($db, $refund))) > 0) {
+                $settlements()->where('id', $settlementId)->update(['refund_uuid' => $refund, 'refund_minor' => $covers, 'refund_linked_by' => $s->refund_linked_by]);
+                [$stored->refund_uuid, $room] = [$refund, $covers];
             }
 
-            $this->free($db, (int) $s->id, $settlementId, $part);
-            $left -= $part;
+            $kept = CorrectionQueries::refundOf($stored) === $refund ? min($left, $ofRefund, $room) : 0;
+            $part = $kept + ($stored->kind === Settlement::REFUND ? 0 : min($left - $kept, $free - $ofRefund));
 
-            // The money outside aFina is still the refund it was identified as, as far as that one covers the amount.
-            if ($stored->kind === Settlement::EXTERNAL_REFUND && $stored->refund_uuid === null && $s->refund_uuid !== null
-                && $this->refundLeft($db, (string) $s->refund_uuid) >= (int) $stored->amount_minor) {
-                $settlements()->where('id', $settlementId)->update(['refund_uuid' => $s->refund_uuid, 'refund_linked_by' => $s->refund_linked_by]);
-                $stored->refund_uuid = $s->refund_uuid;
+            if ($part > 0) {
+                $this->free($db, (int) $s->id, $settlementId, $part, $kept);
+                $left -= $part;
+                $room -= $kept;
             }
         }
     }
@@ -423,10 +432,15 @@ final class CorrectionLedger
         return array_keys(array_filter($ids));
     }
 
-    /** A withdrawn correction no longer holds that much of a settlement: another one took it over, or none did (null). */
-    private function free(DbConnection $db, int $fromId, ?int $toId, int $amountMinor): void
+    /**
+     * A withdrawn correction no longer holds that much of a settlement: another one took it over, or none did (null).
+     *
+     * @param int $refundMinor how much of it is the aFina refund the settlement names or was identified as
+     */
+    private function free(DbConnection $db, int $fromId, ?int $toId, int $amountMinor, int $refundMinor): void
     {
-        $db->table('afina_document_correction_moves')->insert(['from_settlement_id' => $fromId, 'to_settlement_id' => $toId, 'amount_minor' => $amountMinor, 'created_at' => self::now()]);
+        $db->table('afina_document_correction_moves')->insert(['from_settlement_id' => $fromId, 'to_settlement_id' => $toId, 'amount_minor' => $amountMinor,
+            'refund_minor' => $refundMinor, 'created_at' => self::now()]);
     }
 
     /**
@@ -820,10 +834,10 @@ final class CorrectionLedger
         // Two queries, so each locks by its own index.
         $parts = [...$standing()->where('kind', Settlement::REFUND)->where(static fn ($q) => $q->where('ref', $refund->uuid)->orWhere('ref', 'like', $refund->uuid . '#%'))
             ->get(['kind', 'ref', 'amount_minor'])->all(), ...!$this->queries->tracesMoves($db) ? [] : $standing()->where('refund_uuid', $refund->uuid)
-            ->get(['kind', 'ref', 'amount_minor', 'refund_uuid'])->all()];
+            ->get(['kind', 'ref', 'amount_minor', 'refund_uuid', 'refund_minor'])->all()];
 
         foreach ($parts as $s) {
-            $allocated += CorrectionQueries::refundOf($s) === $refund->uuid ? (int) $s->amount_minor : 0;
+            $allocated += CorrectionQueries::refundOf($s) === $refund->uuid ? CorrectionQueries::refundMinorOf($s) : 0;
         }
 
         return (int) $refund->amount_minor - $allocated;

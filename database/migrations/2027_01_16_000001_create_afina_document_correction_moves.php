@@ -25,6 +25,7 @@ return new class extends Migration {
         if (Schema::hasTable('afina_document_correction_settlements') && !Schema::hasColumn('afina_document_correction_settlements', 'refund_uuid')) {
             Schema::table('afina_document_correction_settlements', static function (Blueprint $t) {
                 $t->char('refund_uuid', 36)->nullable(); // external_refund: the aFina refund recorded later for the same money
+                $t->bigInteger('refund_minor')->nullable(); // how much of the amount is that refund
                 $t->string('refund_linked_by', 64)->nullable();
                 $t->index(['refund_uuid'], 'afina_document_correction_settlements_refund');
             });
@@ -36,6 +37,7 @@ return new class extends Migration {
                 $table->unsignedBigInteger('from_settlement_id');
                 $table->unsignedBigInteger('to_settlement_id')->nullable(); // NULL: released, no correction holds it
                 $table->bigInteger('amount_minor');
+                $table->bigInteger('refund_minor')->default(0); // how much of it is the aFina refund the settlement names or was identified as
                 $table->dateTime('created_at', 3);
 
                 $table->index(['from_settlement_id'], 'afina_document_correction_moves_from');

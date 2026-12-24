@@ -219,9 +219,7 @@ final class CorrectionDecisions
     public function release(string $correctionId, string $settlementId, string $seen, string $actor, ?string $note = null): SettlementRecord
     {
         return $this->decide($correctionId, $seen, self::RELEASE, $actor, $note, function (CorrectionRecord $record, array $options) use ($settlementId) {
-            self::heldOf($record, $options, $settlementId);
-
-            return $this->ledger->releaseSettlement($settlementId);
+            return $this->ledger->releaseSettlement($settlementId, self::heldOf($record, $options, $settlementId)['held_minor']);
         }, settlementId: $settlementId);
     }
 
@@ -264,9 +262,8 @@ final class CorrectionDecisions
             $result = $act($record, $options, $db, $original);
             $settled = $result instanceof SettlementRecord;
             $rowId = static fn (string $uuid) => $db->table('afina_document_correction_settlements')->where('uuid', $uuid)->value('id');
-            // Released: all that the correction still held, as the record read before tells.
-            $amount = !$settled ? abs($record->netMinor) : ($action === self::RELEASE ? array_sum(array_map(static fn (SettlementRecord $s) => $s->id === $settlementId ? $s->heldMinor() : 0, $record->settlements))
-                : $result->amountMinor);
+            // Released: what the person was shown as held.
+            $amount = !$settled ? abs($record->netMinor) : ($action === self::RELEASE ? self::heldOf($record, $options, (string) $settlementId)['held_minor'] : $result->amountMinor);
             $note = $note === null || $original->restricted_at !== null ? null : SecretMask::redact($note, self::NOTE_MAX);
 
             $db->table(self::TABLE)->insert([
@@ -381,7 +378,7 @@ final class CorrectionDecisions
                 $targets = [];
                 // An external refund identified as an aFina one is that refund's money too; a failed one says nothing about it.
                 $refundId = $s->refundId();
-                $ofRefund = $refundId === null || isset($failed[$refundId]) ? PHP_INT_MAX : $refunds[$refundId] ?? 0;
+                $ofRefund = $refundId === null || isset($failed[$refundId]) ? PHP_INT_MAX : $s->heldMinor() - $s->heldRefundMinor() + ($refunds[$refundId] ?? 0);
 
                 foreach ($records as $t) {
                     $takes = $t->direction !== $r->direction ? 0 : min($undecided[$s->id], $t->outstandingMinor(), $ofRefund, match ($s->kind) {

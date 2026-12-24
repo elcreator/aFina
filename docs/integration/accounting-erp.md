@@ -783,7 +783,10 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   and a `withdrawn_settled` review duty asks a person where that money belongs; an aFina refund it named no longer
   counts as held by it, so the replacement can be settled by the same refund. `withdrawAndReserve()` names the
   replacement (`replacedBy`): settle it with the same refund, or the same kind and ref, and it takes that amount over
-  from the withdrawn one, whose review closes as far (`heldMinor()` of its settlement tells what it still holds). Use it
+  from the withdrawn one, whose review closes as far (`heldMinor()` of its settlement tells what it still holds). An
+  external refund identified as an aFina refund stays that refund with the replacement, also when that one is settled by
+  more money than the refund: `identifiedMinor` tells which part is the refund. What the refund no longer covers, because
+  another correction used it, stays with the withdrawn one. Use it
   rather than `withdraw()` and `reserve()` apart, which leave the review to a person. When several corrections name one
   refund, aFina cannot tell a replaced part from separate parts: a refund they may fully hold is a `review` duty
   `refund_overlap_unknown` with no amount, and a refund with some part open either way is a `correction_due` with no
@@ -805,7 +808,7 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   are one, call `identifySettlement($settlementId, $refundId, $actor)`: the refund is held by that settlement up to its
   amount, and the duty closes or keeps the rest. The settlement keeps its kind, ref and evidence, so your retry of
   `settle()` still finds it; `identifiedAs` names the refund. The same pair again returns it as stored; another refund is
-  `conflict`, unless the first one failed. Refused: a settlement of another kind (`wrong_settlement`), one of which a person
+  `conflict`, also for a part the first one does not cover, unless the first one failed. Refused: a settlement of another kind (`wrong_settlement`), one of which a person
   moved or released any part (`exceeds_held`: identify the settlement that took a part over), a refund that failed, is of another currency or order, or has less left than the
   settlement's amount (`refund_exhausted`), and `not_installed` before the migrations have run. Never guess the pair from equal amounts.
 - **A credit applied to the invoice it corrects.** When a credit note only lowers what the customer still owes on the
