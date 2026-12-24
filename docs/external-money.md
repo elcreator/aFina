@@ -139,7 +139,7 @@ bind (`EXTERNAL_MONEY_UNMATCHED`). The form never forces an adoption.
 The form first checks the values and asks to confirm the amount and the order; the tool needs `confirm=true` and names
 both in its refusal without it. The reason may be skipped and is then stored as none. The person and the reason are kept
 with every event the report writes, starting with a `reported` event of a new movement. The same id reported again
-changes nothing; another amount follows the rules of [Later changes](#later-changes). A package passes the person to
+changes nothing; another amount or day follows the rules of [Later changes](#later-changes). A package passes the person to
 `observe($movement, $actor, $reason)` the same way.
 
 ## Chosen by a person
@@ -168,6 +168,40 @@ the review was shown (the order was paid meanwhile), *Count it* is refused once 
 also when the kind of review stays the same or the money now fits exactly. A recheck that finds the binding
 adopts the movement by itself and closes the review.
 
+## Telling the package
+
+When a person's decision is committed, aFina fires one event for listeners in the same site, so the package that
+reported the movement need not wait for its next sync. The name ends with the movement's source, and only listeners of
+that source are called:
+
+```php
+app('events')->listen('afina.ExternalMoneyDecided.zoho', function (array $decided) { /* queue a look at the movement */ });
+```
+
+| Field | What it holds |
+|---|---|
+| `source`, `connection_id`, `environment`, `organization`, `kind`, `remote_id`, `allocation_id` | the identity the package reported; `organization` and `allocation_id` are `''` when it has none |
+| `movement_id` | the uuid of aFina's row of the movement |
+| `decision` | `adopt`, `same`, `decline`, `settled` (also *Keep it on the order*) or `take_out` |
+| `state` | the state after the decision: `adopted`, `declined`, `reversed` or `deallocated` |
+| `commerce_source`, `order_local_type`, `order_local_id` | the order it counts for; `null` when it counts for none, also after `take_out` |
+| `payment_id`, `ledger_kind` | the Finance payment and its ledger kind; `null` without one, also after `take_out` |
+| `at` | when the event was fired, UTC |
+
+The person and their reason stay in the ledger. Amounts are not in the event either.
+
+The event is a hint, not the truth. It is not stored or repeated, and it is lost when the process stops right after the
+commit. A listener reads the state with `ExternalMoneyLedger::find()`, and the package keeps its regular sync, so a lost
+event delays the package but never breaks it. A listener does no slow work and sends no request to the service: it runs
+in the manager's request, so it queues that. One that throws is skipped, and the decision stays.
+
+- A refused decision and one that is rolled back fire nothing. A decision made inside a caller's transaction fires when
+  that transaction commits.
+- What the ledger decides by itself (an adoption, a match, a review closed by a recheck) fires nothing: the package
+  has it in the result of its own call. When *Count it* is refused because aFina exported the payment itself, the
+  movement closes as `own_export` without an event; the package sees that at its next read.
+- Money [reported by a person](#reported-by-a-person) has the source `manual_evidence`, whatever service it names.
+
 ## Bindings
 
 The binding of condition 3 is an [external reference](integration/accounting-erp.md#external-references) of the
@@ -177,7 +211,8 @@ order's source (`scommerce.order`); its source is the order's or empty. A type p
 (`shopify.order`) never binds an order of `scommerce`. When the service unlinks the invoice from the order, the package calls
 `ExternalReferenceRepository::detach()`:
 
-- a movement adopted before stays adopted; reported again it is unchanged;
+- a movement adopted before stays adopted; reported again it is unchanged. `detach()` does not look at it: the package
+  calls `unbound()` for that, see [An unlinked invoice](#an-unlinked-invoice);
 - a movement still in review is classified again on its next report, so one that lost its only binding becomes
   *unmatched*, with a new revision of the review;
 - new money on that invoice goes to review as *unmatched*.
@@ -186,14 +221,75 @@ Attaching the invoice to the order again binds it again, in the same row. The le
 lock inside the transaction that adopts, so a detach running at the same time waits: it lands either before the
 read, and the money goes to review, or after the adoption, which stays.
 
+## An unlinked invoice
+
+Money adopted through an invoice keeps counting for the order after the invoice is unlinked from it. When the service
+unlinks an invoice, the package tells the ledger in the same transaction, just before `detach()`:
+
+```php
+DB::transaction(function () use ($ledger, $references, $invoice, $order, $binding) {
+    $results = $ledger->unbound($invoice, $order, 'unlinked_in_service'); // ExternalIdentity, OrderIdentity
+    $references->detach($binding, 'unlinked_in_service');
+});
+```
+
+Keep this order: a report of money locks the order's money and then reads the reference, so `detach()` first could
+deadlock with it. `$invoice` is the binding the package names in its `AdoptionTarget`; its role does not matter. The
+reason has at most 64 characters and is kept with the events. When `detach()` answers that the binding is still live, the
+next report of the movement sets it right.
+
+`unbound()` looks at every movement of the invoice's connection that was adopted for that order through that invoice,
+and answers one `AdoptionResult` for each:
+
+| Movement | What happens | Result |
+|---|---|---|
+| payment | stays `adopted`, Finance is unchanged, the review `EXTERNAL_MONEY_UNBOUND` opens | `REVIEW` |
+| credit or write-off | taken off the order (event `unbound`, state `deallocated`) | `CHANGED` |
+| any kind, adopted through an invoice aFina does not know | may be of this invoice: it keeps counting and `EXTERNAL_MONEY_UNBOUND` opens | `REVIEW` |
+| withdrawn by the service before | only remembered, for its return | `CHANGED` |
+| done before | nothing, also after a person decided | `UNCHANGED` |
+
+aFina keeps the invoice with each movement it adopts since migration `2027_01_14_000001`; for older ones it is unknown.
+With an unknown invoice, a person is asked once about each invoice unlinked from the order. Invoices unlinked before the
+review is decided wait their turn: the review names the oldest one first, and keeping the money opens the next as a new
+revision. Money a person counted for an
+order that was not bound to its invoice is not looked at: they chose the order without it.
+
+A person closes the review with one of these decisions:
+
+| Decision | When it is offered | What it does |
+|---|---|---|
+| *Take it out of Finance* (`take_out`) | a payment that is a capture of the movement's source, while Finance still holds some of it | refunds it as under [Later changes](#later-changes), with the reason `external_money_unbound` |
+| *Take it off the order* (`take_out`) | a credit or write-off | it stops counting for the order; Finance has nothing of it |
+| *Keep it on the order* (`settled`) | always | decides the invoice shown, then closes the review or asks about the next one; the money keeps counting |
+
+`take_out` needs the `afina_capture` permission and a confirmation, and ends the questions about every invoice. When the
+amount or day changed too, that question waits behind these and opens after the last *Keep it on the order*.
+
+What the next reports do:
+
+- While the invoice stays unlinked, a report changes nothing about it: what was taken off stays off, and a kept payment
+  is not asked about again. Another amount or day is recorded as usual.
+- Once the invoice is bound to the order again, the next `observe()` of the movement closes the review, or counts the
+  credit or write-off again, once.
+- Once it is bound to another order, a credit or write-off, and anything a person took off, is classified as new money
+  for that order. A payment still on the first order waits for the person: take it out there first.
+- A payment the service withdraws opens the review of the withdrawal instead. When it returns while the invoice is
+  still unlinked, `EXTERNAL_MONEY_UNBOUND` opens again.
+
+For package authors: check `method_exists(ExternalMoneyLedger::class, 'unbound')` and `tracksBindings()`, which is false
+until the migration ran; `unbound()` throws a `FinanceException` then, so that no money is left behind unseen. It also
+throws when the environment of the invoice is not the order's.
+
 ## Later changes
 
 The service can change money after it was adopted. A package reports a removed or voided record, or an allocation taken
-off the invoice, with `ExternalMoneyLedger::withdraw()` as `reversed` or `deallocated`, and a changed amount by reporting
-the movement again. Call it only on what the service said about this movement, never on a timeout or a page that came
+off the invoice, with `ExternalMoneyLedger::withdraw()` as `reversed` or `deallocated`, and a changed amount or day by
+reporting the movement again. Call it only on what the service said about this movement, never on a timeout or a page that came
 back short.
 
-Each change is an event linked to the one before it, with the amount after it and what it changes for the order:
+Each change is an event linked to the one before it, with the amount and day after it and what it changes for the
+order:
 
 - A **credit or write-off** stops counting when it is withdrawn, counts again when it is applied again, and follows a
   new amount.
@@ -201,6 +297,8 @@ Each change is an event linked to the one before it, with the amount after it an
   another amount opens `EXTERNAL_MONEY_CASH_REVERSED`, `EXTERNAL_MONEY_CASH_DEALLOCATED` or
   `EXTERNAL_MONEY_CASH_CHANGED`. A payment that comes back on its invoice counts again; back at another amount than
   Finance captured, it opens `EXTERNAL_MONEY_CASH_CHANGED`.
+- **Another day** of an adopted payment opens `EXTERNAL_MONEY_CASH_REDATED`, see [Another day](#another-day). A new day
+  of a credit or write-off is only recorded (event `redated`).
 
 A person closes such a review with one of these decisions:
 
@@ -222,6 +320,28 @@ is not offered for take-out: record the return in the shop, see
 
 Two people deciding the same review at once wait for each other on the order's money; the second decision is refused
 because the review has closed or changed.
+
+### Another day
+
+The day matters for tax periods, so aFina watches it as it watches the amount. The movement keeps the day it was adopted
+with and the day the service showed last (`occurredAt`, compared as a UTC calendar day; another hour of the day is no
+change). When they differ, the payment stays adopted, `EXTERNAL_MONEY_CASH_REDATED` opens and names both days. Nothing
+moves the day in Finance and no event of Finance is sent; the only decision is *Settled by the accountant*.
+
+- Amount and day changed: `EXTERNAL_MONEY_CASH_CHANGED` opens, and its details name both days. Settling it settles both.
+  When only the amount goes back, the day is asked about on its own.
+- The day back at the adopted one closes the review by itself. The same changed day again changes nothing.
+- A settled day stays quiet while the service shows it; yet another day asks again. Settling a reversal or a
+  deallocation does not settle the day.
+- A movement without a day opens nothing: the first day reported for it is taken as the adopted one, without an
+  event, and a report without a day says nothing about it.
+- Money that still waits for its order follows the day the service shows, so it is adopted with the latest one. Another
+  day, the first one too, makes the open review a new one: a decision made on the page shown before is refused.
+
+For package authors: aFina does this when the constant `ExternalMoneyLedger::CASH_REDATED` is defined
+(`defined(ExternalMoneyLedger::class . '::CASH_REDATED')`); a package then needs no check of the day of its own. Report
+the same `occurredAt` day for as long as the service shows the same day: a day derived from the current time looks like a
+change on every new day.
 
 ## What an order has received
 
@@ -260,7 +380,8 @@ Money received, credit applied and written off are never added into one paid fig
   packages for Zoho Books and Fakturoid report them; Dolibarr and efaktura.sk do not yet.
 - The correcting document of a credit note is recorded with the [corrections](legal-documents.md#corrections); here only
   its effect on what the order owes is counted.
-- A payment whose amount changed (`EXTERNAL_MONEY_CASH_CHANGED`) is not corrected in Finance: a person settles it.
+- A payment whose amount or day changed (`EXTERNAL_MONEY_CASH_CHANGED`, `EXTERNAL_MONEY_CASH_REDATED`) is not corrected
+  in Finance: a person settles it.
 - A payment linked to a receipt of the shop that the service reversed is only settled here; a return is recorded in the
   shop ([Refunds of shop payments](scommerce-adapter.md#refunds-of-shop-payments)).
 - Money a person reports from a service without an aFina connection always waits for a person once more: nothing

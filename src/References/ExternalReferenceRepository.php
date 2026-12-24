@@ -47,9 +47,12 @@ final class ExternalReferenceRepository
      * conflict that needs explicit resolution. A detached binding attached to the same
      * remote id again is revived (one row); to another remote id it is a new row.
      * Writes name the row version they read: when another worker changed the binding meanwhile, the attach starts again from a
-     * fresh read, and throws ReferenceException after ATTACH_ATTEMPTS lost races. Inside a caller's transaction the retry reads
+     * fresh read, and throws ReferenceContentionException after ATTACH_ATTEMPTS lost races. Inside a caller's transaction the retry reads
      * with a lock (a MySQL repeatable-read snapshot would show the old version again), but only rows known to exist: the row it
      * lost on, or the live row a unique violation reported (its id first, then the row by id), so no empty range is ever locked.
+     *
+     * @throws ReferenceConflictException|ReferenceErasedException|ReferenceContentionException
+     * @throws ReferenceException for a missing value
      */
     public function attach(ReferenceBinding $binding): ExternalReference
     {
@@ -65,7 +68,7 @@ final class ExternalReferenceRepository
         $erasures = new Erasures();
 
         if ($erasures->isErased($local->localId) || $erasures->isErased($binding->externalId)) {
-            throw new ReferenceException('The subject was erased; the binding is refused.');
+            throw new ReferenceErasedException('The subject was erased; the binding is refused.');
         }
 
         // Another worker may detach, revive or attach between the reads and writes below: every
@@ -140,7 +143,7 @@ final class ExternalReferenceRepository
             }
 
             if ($existing->externalId !== $binding->externalId) {
-                throw new ReferenceException(
+                throw new ReferenceConflictException(
                     "Binding {$local->localType}:{$local->localId} already references another {$local->entityType}; resolve explicitly."
                 );
             }
@@ -163,7 +166,7 @@ final class ExternalReferenceRepository
             $retry = $existing->id;
         }
 
-        throw new ReferenceException("Binding {$local->localType}:{$local->localId} keeps changing; try again.");
+        throw new ReferenceContentionException("Binding {$local->localType}:{$local->localId} keeps changing; try again.");
     }
 
     /**
@@ -408,7 +411,7 @@ final class ExternalReferenceRepository
     {
         $row = $this->db()->table(self::TABLE)->where('id', $id)->first();
 
-        return $row ? $this->hydrate($row) : throw new ReferenceException('The binding disappeared while it was attached.');
+        return $row ? $this->hydrate($row) : throw new ReferenceContentionException('The binding disappeared while it was attached.');
     }
 
     private function localScope(ReferenceQuery $q): \Illuminate\Database\Query\Builder
