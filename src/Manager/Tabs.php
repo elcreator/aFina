@@ -27,7 +27,15 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function setup(array $filters): array
     {
-        return ['report' => $this->operations->setupAdmin()->report($filters)];
+        $setup = $this->operations->setupAdmin();
+        $questions = $this->operations->questionnaireAdmin();
+        $report = $setup->report($filters);
+        [$request, $failure] = isset($filters['request']) ? self::attempt(static fn () => $questions->show(['id' => $filters['request']])) : [null, null];
+        // An open request is of its own connection, whatever the filter says.
+        $connection = $request['connection_id'] ?? $filters['connection'] ?? '';
+
+        return ['report' => $report, 'questions' => $questions->list($filters) + ['request' => $request, 'request_failure' => $failure,
+            'connection' => $connection, 'decisions' => $setup->openDecisions($connection)]];
     }
 
     /** @param array<string, string> $filters */

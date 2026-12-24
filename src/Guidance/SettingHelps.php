@@ -59,7 +59,7 @@ final class SettingHelps
      * Texts and computed examples for a screen, in the reader's language: the data of the view
      * `aFina::manager.partials.setting-help`. Null without help, or while its question has no text.
      *
-     * @return ?array{id: string, anchor: string, question: string, why: string, choices: list<array{value: string, text: string}>, advice: string,
+     * @return ?array{id: string, anchor: string, question: string, why: string, choices: list<array{value: string, text: string, stores?: string}>, advice: string,
      *     consequences: string, later: string, related: list<string>, examples: list<array{title: string, lines: list<string>}>, guidance: ?array<string, mixed>}
      */
     public function view(SettingId|string $id): ?array
@@ -95,7 +95,8 @@ final class SettingHelps
                 '0' => $this->text('aFina::guidance.choice_no'),
                 default => (string) $value,
             };
-            $choices[] = ['value' => $name, 'text' => $this->text($text)];
+            // What a checkbox stores, where its name is shown.
+            $choices[] = ['value' => $name, 'text' => $this->text($text)] + ($checkbox ? ['stores' => (string) $value] : []);
         }
 
         return [
