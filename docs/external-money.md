@@ -139,7 +139,7 @@ bind (`EXTERNAL_MONEY_UNMATCHED`). The form never forces an adoption.
 The form first checks the values and asks to confirm the amount and the order; the tool needs `confirm=true` and names
 both in its refusal without it. The reason may be skipped and is then stored as none. The person and the reason are kept
 with every event the report writes, starting with a `reported` event of a new movement. The same id reported again
-changes nothing; another amount follows the rules of [Later changes](#later-changes). A package passes the person to
+changes nothing; another amount or day follows the rules of [Later changes](#later-changes). A package passes the person to
 `observe($movement, $actor, $reason)` the same way.
 
 ## Chosen by a person
@@ -223,11 +223,12 @@ read, and the money goes to review, or after the adoption, which stays.
 ## Later changes
 
 The service can change money after it was adopted. A package reports a removed or voided record, or an allocation taken
-off the invoice, with `ExternalMoneyLedger::withdraw()` as `reversed` or `deallocated`, and a changed amount by reporting
-the movement again. Call it only on what the service said about this movement, never on a timeout or a page that came
+off the invoice, with `ExternalMoneyLedger::withdraw()` as `reversed` or `deallocated`, and a changed amount or day by
+reporting the movement again. Call it only on what the service said about this movement, never on a timeout or a page that came
 back short.
 
-Each change is an event linked to the one before it, with the amount after it and what it changes for the order:
+Each change is an event linked to the one before it, with the amount and day after it and what it changes for the
+order:
 
 - A **credit or write-off** stops counting when it is withdrawn, counts again when it is applied again, and follows a
   new amount.
@@ -235,6 +236,8 @@ Each change is an event linked to the one before it, with the amount after it an
   another amount opens `EXTERNAL_MONEY_CASH_REVERSED`, `EXTERNAL_MONEY_CASH_DEALLOCATED` or
   `EXTERNAL_MONEY_CASH_CHANGED`. A payment that comes back on its invoice counts again; back at another amount than
   Finance captured, it opens `EXTERNAL_MONEY_CASH_CHANGED`.
+- **Another day** of an adopted payment opens `EXTERNAL_MONEY_CASH_REDATED`, see [Another day](#another-day). A new day
+  of a credit or write-off is only recorded (event `redated`).
 
 A person closes such a review with one of these decisions:
 
@@ -256,6 +259,28 @@ is not offered for take-out: record the return in the shop, see
 
 Two people deciding the same review at once wait for each other on the order's money; the second decision is refused
 because the review has closed or changed.
+
+### Another day
+
+The day matters for tax periods, so aFina watches it as it watches the amount. The movement keeps the day it was adopted
+with and the day the service showed last (`occurredAt`, compared as a UTC calendar day; another hour of the day is no
+change). When they differ, the payment stays adopted, `EXTERNAL_MONEY_CASH_REDATED` opens and names both days. Nothing
+moves the day in Finance and no event of Finance is sent; the only decision is *Settled by the accountant*.
+
+- Amount and day changed: `EXTERNAL_MONEY_CASH_CHANGED` opens, and its details name both days. Settling it settles both.
+  When only the amount goes back, the day is asked about on its own.
+- The day back at the adopted one closes the review by itself. The same changed day again changes nothing.
+- A settled day stays quiet while the service shows it; yet another day asks again. Settling a reversal or a
+  deallocation does not settle the day.
+- A movement without a day opens nothing: the first day reported for it is taken as the adopted one, without an
+  event, and a report without a day says nothing about it.
+- Money that still waits for its order follows the day the service shows, so it is adopted with the latest one. Another
+  day, the first one too, makes the open review a new one: a decision made on the page shown before is refused.
+
+For package authors: aFina does this when the constant `ExternalMoneyLedger::CASH_REDATED` is defined
+(`defined(ExternalMoneyLedger::class . '::CASH_REDATED')`); a package then needs no check of the day of its own. Report
+the same `occurredAt` day for as long as the service shows the same day: a day derived from the current time looks like a
+change on every new day.
 
 ## What an order has received
 
@@ -294,7 +319,8 @@ Money received, credit applied and written off are never added into one paid fig
   packages for Zoho Books and Fakturoid report them; Dolibarr and efaktura.sk do not yet.
 - The correcting document of a credit note is recorded with the [corrections](legal-documents.md#corrections); here only
   its effect on what the order owes is counted.
-- A payment whose amount changed (`EXTERNAL_MONEY_CASH_CHANGED`) is not corrected in Finance: a person settles it.
+- A payment whose amount or day changed (`EXTERNAL_MONEY_CASH_CHANGED`, `EXTERNAL_MONEY_CASH_REDATED`) is not corrected
+  in Finance: a person settles it.
 - A payment linked to a receipt of the shop that the service reversed is only settled here; a return is recorded in the
   shop ([Refunds of shop payments](scommerce-adapter.md#refunds-of-shop-payments)).
 - Money a person reports from a service without an aFina connection always waits for a person once more: nothing

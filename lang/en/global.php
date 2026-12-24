@@ -993,6 +993,8 @@ return [
     'review_external_money_export_unclear_remedy' => 'An export of this order has no known outcome. Wait for it, or check the payment in the accounting service: decline it if aFina made it there, adopt it if the customer paid.',
     'review_external_money_cash_changed' => ':source: an adopted payment now shows :amount',
     'review_external_money_cash_changed_remedy' => 'aFina keeps the payment as it was adopted. Ask the accountant why it changed and record any refund or correction where it belongs.',
+    'review_external_money_cash_redated' => ':source: an adopted payment of :amount now shows the day :day instead of :adopted',
+    'review_external_money_cash_redated_remedy' => 'aFina keeps the payment with the day it was adopted. Ask the accountant why the day changed and whether it moves to another tax period, then say it is settled.',
     'review_external_money_cash_reversed' => ':source: an adopted payment of :amount was reversed there',
     'review_external_money_cash_reversed_remedy' => 'aFina still holds the payment and counts it as withdrawn. If the money is no longer the shop\'s, take it out of Finance. If the accountant recorded the refund or the correction elsewhere, say it is settled.',
     'review_external_money_cash_deallocated' => ':source: an adopted payment of :amount was taken off its invoice',
