@@ -260,6 +260,7 @@ final class CorrectionLedger
      * An external refund (EXTERNAL_REFUND) turned out to be this aFina refund, recorded later for the same money: the refund
      * is then held by that settlement, up to its amount, and no correction is due for it. The settlement keeps its kind,
      * ref, evidence and actor, and no money moves. The same pair again returns it as stored; another refund is `conflict`.
+     * A settlement of which any part was moved or released is `exceeds_held`: identify the one that took a part over.
      *
      * @param string|null $actor who or what told that they are one, such as `manager:7` or the package
      * @throws CorrectionException settlement_unknown, wrong_settlement, conflict, exceeds_held, refund_unknown, refund_failed,
@@ -283,8 +284,9 @@ final class CorrectionLedger
                     throw new CorrectionException('conflict', "Settlement {$settlementId} is identified as refund {$settled->refund_uuid}.");
                 }
 
-                if (self::settlementOf($this->queries->records($db, [$row])[0], $settlementId)->heldMinor() === 0) {
-                    throw new CorrectionException('exceeds_held', "Settlement {$settlementId} was moved or released: identify the one that took it over.");
+                // The refund would otherwise cover the parts gone elsewhere, and whoever took one would not be identified.
+                if (self::settlementOf($this->queries->records($db, [$row])[0], $settlementId)->freedMinor > 0) {
+                    throw new CorrectionException('exceeds_held', "Settlement {$settlementId} is no longer held in full: identify the settlements that took a part of it over.");
                 }
 
                 $this->checkRefund($db, $original, $refundId, (int) $settled->amount_minor, (string) $settled->currency);

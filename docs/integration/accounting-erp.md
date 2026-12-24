@@ -805,8 +805,8 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   are one, call `identifySettlement($settlementId, $refundId, $actor)`: the refund is held by that settlement up to its
   amount, and the duty closes or keeps the rest. The settlement keeps its kind, ref and evidence, so your retry of
   `settle()` still finds it; `identifiedAs` names the refund. The same pair again returns it as stored; another refund is
-  `conflict`, unless the first one failed. Refused: a settlement of another kind (`wrong_settlement`), one a person moved
-  or released (`exceeds_held`), a refund that failed, is of another currency or order, or has less left than the
+  `conflict`, unless the first one failed. Refused: a settlement of another kind (`wrong_settlement`), one of which a person
+  moved or released any part (`exceeds_held`: identify the settlement that took a part over), a refund that failed, is of another currency or order, or has less left than the
   settlement's amount (`refund_exhausted`), and `not_installed` before the migrations have run. Never guess the pair from equal amounts.
 - **A credit applied to the invoice it corrects.** When a credit note only lowers what the customer still owes on the
   invoice it corrects, settle it as `APPLIED` with the invoice's aFina id as ref: no money moves and no other document
