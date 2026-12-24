@@ -390,7 +390,7 @@ final class CorrectionLedger
             $refund = CorrectionQueries::refundOf($s);
             // A failed refund was not that money: nothing of it is to be kept.
             $ofRefund = $refund === null || $db->table('afina_refunds')->where('uuid', $refund)->lockForUpdate()->value('status') === 'failed' ? 0
-                : CorrectionQueries::refundMinorOf($s) - ($moves[(int) $s->id]['refund'] ?? 0);
+                : min($free, CorrectionQueries::refundMinorOf($s) - ($moves[(int) $s->id]['refund'] ?? 0));
 
             if ($left > 0 && $ofRefund > 0 && $stored->kind === Settlement::EXTERNAL_REFUND && $stored->refund_uuid === null
                 && ($covers = min((int) $stored->amount_minor, $this->refundLeft($db, $refund))) > 0) {

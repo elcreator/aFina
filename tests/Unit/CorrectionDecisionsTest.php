@@ -412,6 +412,23 @@ it('moves all of an external refund whose identified aFina refund failed, as mon
     expect([$moved->amountMinor, $moved->identifiedAs])->toBe([2460, null]);
 });
 
+it('moves no more than is held when the identified refund was failed for a while', function () {
+    [$old, $external, $refund] = afinaDecisionIdentified($this);
+    $this->ledger->identifySettlement($external->id, $refund);
+    $status = static fn (string $status) => DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => $status]);
+    $status('failed');
+    $first = $this->ledger->record(afinaDecisionCredit($this, 'cn-new', 813, 187));
+    $this->ledger->moveSettlement($external->id, $first->id, 1000, 'manager:7');
+    $status('confirmed');
+    $second = $this->ledger->record(afinaDecisionCredit($this, 'cn-next', 1187, 273));
+    $moved = $this->ledger->moveSettlement($external->id, $second->id, 1460, 'manager:7');
+    $rows = DB::table('afina_document_correction_moves')->orderBy('id')->get(['amount_minor', 'refund_minor'])->map(static fn (object $m) => [(int) $m->amount_minor, (int) $m->refund_minor])->all();
+
+    expect([$moved->identifiedAs, $moved->identifiedMinor])->toBe([$refund, 1460])
+        ->and($rows)->toBe([[1000, 0], [1460, 1460]])
+        ->and(($this->find)($old->id)->settlements[0]->heldMinor())->toBe(0);
+});
+
 /** 7.00 returned outside aFina, 5.00 of it an aFina refund, for a replacement whose credit note was voided too. */
 function afinaDecisionPartlyIdentified(object $test): array
 {
