@@ -70,7 +70,8 @@ final readonly class SettlementEntry
      * @param string|null $availableOn the calendar date the money can be paid out
      * @param Money|null $original the signed amount the customer paid or got, when its currency is another one
      * @param ExchangeRate|null $rate what the provider converted $original with, as quoted; without $original one side of
-     *        its pair is the currency of the balance
+     *        its pair is the currency of the balance. A number whose other currency the provider did not name is no rate:
+     *        leave it null, the movement is kept without it
      * @param string|Unavailable|null $payout id of the payout that carried it to the bank, null when the provider says none
      *        did yet; for a PAYOUT its own id; for a PAYOUT_REVERSAL the later payout, not the failed one
      * @param bool|null $itemized for a PAYOUT: true when every movement it carried is reported with its id

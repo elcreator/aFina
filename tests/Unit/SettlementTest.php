@@ -601,3 +601,14 @@ it('is wired: the review source, its texts for every finding, and a migration th
     $item = $source->open(1)[0];
     expect($item->title)->toBe('fakepay: 0.01 EUR not explained in the period from 2027-01-01')->and($item->actions[0]->label)->not->toBe('');
 });
+
+it('keeps a rate only as a pair of currencies, and a movement without one as well', function () {
+    expect(fn () => new ExchangeRate('', 'EUR', '0.92', 'fakepay', '2027-01-05'))->toThrow(\InvalidArgumentException::class);
+
+    $without = afinaMovement('txn_1', 'charge', '92', '2027-01-05');
+    $pair = afinaMovement('txn_2', 'charge', '92', '2027-01-05', ['rate' => new ExchangeRate('USD', 'EUR', '0.92', 'fakepay', '2027-01-05')]);
+
+    expect($without->rate)->toBeNull()
+        ->and($without->content())->not->toHaveKey('rate')
+        ->and(SettlementEntry::fromContent('txn_2', $pair->content())->rate?->toArray())->toBe($pair->rate->toArray());
+});
