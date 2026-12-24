@@ -935,7 +935,10 @@ it('gives a mock refund an id that never looks like card data, also when its has
     $result = $this->mock->refund($request);
 
     expect($result->providerRefundId)->toStartWith('re_mock_')
-        ->and(PanScanner::hasPan($result->providerRefundId))->toBeFalse();
+        ->and(PanScanner::hasPan($result->providerRefundId))->toBeFalse()
+        // Any other id is the plain hash, as package tests recompute it.
+        ->and($this->mock->refund(new RefundRequest(...['idempotencyKey' => 'refund-1'] + get_object_vars($request)))->providerRefundId)
+        ->toBe('re_mock_' . substr(hash('sha256', 'refund-1'), 0, 16));
 });
 
 // ---------------------------------------------------------------- K51b: refund lines and the caller's key

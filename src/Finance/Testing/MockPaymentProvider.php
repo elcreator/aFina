@@ -517,9 +517,14 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         return 't=' . $timestamp . ',v1=' . hash_hmac('sha256', $timestamp . '.' . $body, $secret);
     }
 
-    /** The letter keeps a hash of digits only from reading as card data (PanScanner), which refuses the event. */
+    /**
+     * A hash of digits only can read as card data (PanScanner), which refuses the event; a letter then breaks it.
+     * Other ids keep the shape that package tests recompute.
+     */
     private static function id(string $prefix, string $key): string
     {
-        return $prefix . 'x' . substr(hash('sha256', $key), 0, 16);
+        $hash = substr(hash('sha256', $key), 0, 16);
+
+        return $prefix . (ctype_digit($hash) ? 'x' : '') . $hash;
     }
 }
