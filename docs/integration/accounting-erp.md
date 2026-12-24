@@ -484,7 +484,9 @@ When the service takes the link away (an invoice unlinked from its order in the 
 binding ends, but its row is kept with the time and the code (`ExternalReference::$detachedAt`, `$detachReason`), so
 `history(ReferenceQuery)` and subject exports still show it; `find()`, `reverse()`, `reverseMany()`, `page()` and
 the [money ledger](../external-money.md#bindings) no longer use it. A repeat answers the stored row unchanged, an
-unknown binding answers null. Attaching the binding to the same remote id again revives that row; attaching it to
+unknown binding answers null. Money adopted through an unlinked invoice stays on the order: call
+[`ExternalMoneyLedger::unbound()`](../external-money.md#an-unlinked-invoice) just before `detach()`, in one transaction.
+Attaching the binding to the same remote id again revives that row; attaching it to
 another remote id is a new row, while a live binding still never changes its remote id. Call `detach()` on its own or
 in a short transaction that takes no order's money lock afterwards: the money ledger holds that lock while it reads the
 binding, so the other order could deadlock. `existsForConnection()` counts
@@ -509,6 +511,19 @@ do {
 } while ($page !== []);
 ```
 
+
+A refusal is a `References\ReferenceException`, so catching it still catches all of them. Its subclasses say what to
+do without reading the message:
+
+| Thrown | When | What a connector does |
+|---|---|---|
+| `ReferenceContentionException` | other workers kept changing the binding, or it disappeared while it was attached | try again later |
+| `ReferenceErasedException` | the local identity or the external id belongs to an erased data subject | stop for good |
+| `ReferenceConflictException` | the local identity is bound to another external id (`$taken` is `ReferenceConflictException::LOCAL_IDENTITY`; `find()` reads the binding) | ask a person |
+| `ReferenceException` itself | invalid input, such as a missing value or a detach without a reason code | fix the calling code |
+
+Check the subclasses before the base class. A connector that also supports an older aFina keeps a catch of
+`ReferenceException`: a `catch` of a class that does not exist simply never matches.
 
 ## Recording legal documents
 

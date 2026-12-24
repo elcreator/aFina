@@ -52,6 +52,11 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   deletions packages saw after the issue (filter "Changed after issue"); the issued document stays as it was. "Waive" sets a deadline aside with a reason. With
   `afina_documents_view`, the recipient, the reasons and the download of each file (an attachment, checked against
   its hash).
+  A document with corrections also shows them: status, route, amount, correcting document, what settled them and
+  what is still to do (evidence, notes and who decided need `afina_documents_view`). With `afina_refund`, a manager
+  records what settled a credit note (a refund made through aFina or elsewhere, or the amount the document still had
+  open), records a reserved correction as issued by hand, or releases a blocked reservation that will get no
+  correction. Each is confirmed and none moves money ([Decisions by hand](legal-documents.md#decisions-by-hand)).
 - **Invoicing**: which service issues the invoice of an order when several can: the services, the rules of live and
   test orders (add, change, move, delete, copy from the config file), with their mistakes, the buyers without a rule
   and the last changes; "Check an order" says who issues for it and why, and gives it to another service. The tab and
