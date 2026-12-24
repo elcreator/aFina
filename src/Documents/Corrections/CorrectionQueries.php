@@ -783,7 +783,8 @@ final class CorrectionQueries
 
     /**
      * What withdrawn corrections no longer hold of these settlements, by settlement row id; one with nothing freed is left out.
-     * `refund` is how much of `freed` was the aFina refund, `moved` the part of `refund` a correction that stands took over.
+     * `refund` is how much of `freed` was the aFina refund, `moved` the part of `refund` a correction that stands took over
+     * and still holds as that refund: it may have failed, and the settlement be identified as another one since.
      *
      * @internal for the ledger
      * @param list<int> $ids
@@ -795,13 +796,16 @@ final class CorrectionQueries
 
         foreach ($ids === [] || !$this->tracesMoves($db) ? [] : array_chunk(array_values($ids), 500) as $chunk) {
             $rows = $db->table(self::MOVES . ' as m')->leftJoin('afina_document_correction_settlements as t', 't.id', '=', 'm.to_settlement_id')
-                ->leftJoin('afina_document_corrections as c', 'c.id', '=', 't.correction_id')->whereIn('m.from_settlement_id', $chunk)
-                ->get(['m.from_settlement_id', 'm.amount_minor', 'm.refund_minor', 'c.status']);
+                ->leftJoin('afina_document_corrections as c', 'c.id', '=', 't.correction_id')->join('afina_document_correction_settlements as f', 'f.id', '=', 'm.from_settlement_id')
+                ->whereIn('m.from_settlement_id', $chunk)
+                ->get(['m.from_settlement_id', 'm.amount_minor', 'm.refund_minor', 'c.status', 'f.kind', 'f.ref', 'f.refund_uuid', 't.kind as to_kind', 't.ref as to_ref', 't.refund_uuid as to_refund']);
 
             foreach ($rows as $m) {
                 $sum = $out[(int) $m->from_settlement_id] ?? ['freed' => 0, 'refund' => 0, 'moved' => 0];
+                $standing = $m->status === CorrectionRecord::ISSUED
+                    && self::refundOf($m) === self::refundOf((object) ['kind' => $m->to_kind, 'ref' => $m->to_ref, 'refund_uuid' => $m->to_refund]);
                 $out[(int) $m->from_settlement_id] = ['freed' => $sum['freed'] + (int) $m->amount_minor, 'refund' => $sum['refund'] + (int) $m->refund_minor,
-                    'moved' => $sum['moved'] + ($m->status === CorrectionRecord::ISSUED ? (int) $m->refund_minor : 0)];
+                    'moved' => $sum['moved'] + ($standing ? (int) $m->refund_minor : 0)];
             }
         }
 

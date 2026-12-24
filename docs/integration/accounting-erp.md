@@ -785,7 +785,7 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   replacement (`replacedBy`): settle it with the same refund, or the same kind and ref, and it takes that amount over
   from the withdrawn one, whose review closes as far (`heldMinor()` of its settlement tells what it still holds). An
   external refund identified as an aFina refund stays that refund with the replacement, also when that one is settled by
-  more money than the refund: `identifiedMinor` tells which part is the refund. What the refund no longer covers, because
+  more money: `identifiedMinor` tells which part is the refund, never more than was identified before. What the refund no longer covers, because
   another correction used it, stays with the withdrawn one. Use it
   rather than `withdraw()` and `reserve()` apart, which leave the review to a person. When several corrections name one
   refund, aFina cannot tell a replaced part from separate parts: a refund they may fully hold is a `review` duty
@@ -811,6 +811,10 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   `conflict`, also for a part the first one does not cover, unless the first one failed. Refused: a settlement of another kind (`wrong_settlement`), one of which a person
   moved or released any part (`exceeds_held`: identify the settlement that took a part over), a refund that failed, is of another currency or order, or has less left than the
   settlement's amount (`refund_exhausted`), and `not_installed` before the migrations have run. Never guess the pair from equal amounts.
+  These rules always hold: only `identifySettlement()` tells that money is a refund, and a replacement or a move takes over
+  no more of that than the settlement still held; the corrections that stand hold a refund for at most its amount; when
+  the refund fails, the money outside aFina stays with its settlement and in the `withdrawn_settled` review; and
+  `settle()` is never refused for money outside aFina because of what it was identified as.
 - **A credit applied to the invoice it corrects.** When a credit note only lowers what the customer still owes on the
   invoice it corrects, settle it as `APPLIED` with the invoice's aFina id as ref: no money moves and no other document
   takes the credit. Examples: a Zoho credit note of a cancelled order whose invoice was never paid, applied to that

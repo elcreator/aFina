@@ -1742,6 +1742,16 @@ it('keeps the identity of a refund within what was identified and is held', func
     'part identified, less, used but for a part' => [700, 500, 300, 0, 400, [100, 400, 400]],
 ])->with(['confirmed', 'failed before', 'failed after', 'failed for a while']);
 
+it('does not count a refund as held by a settlement identified as another refund since', function () {
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 407, 93);
+    $taken = $this->ledger->settle($replacement->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'failed']);
+    $this->ledger->identifySettlement($taken->id, afinaCorrectionRefund($this->payment, 500));
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'confirmed']);
+
+    expect(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 500, null, $refund]]);
+});
+
 it('counts a refund named by a withdrawn correction and its replacement once against the payments', function () {
     // 3075 refunded through aFina and named twice; 1000 more refunded and told as an external refund too.
     $refund = afinaCorrectionRefund($this->payment, 3075);
