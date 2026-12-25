@@ -10,7 +10,7 @@
   Migration `2027_01_17_000001_add_afina_payment_treatment_proposals` adds the columns; until it has run, deciding works as before.
 - Added: a connector can declare mapping domains that are
   [accounting decisions](docs/integration/accounting-erp.md#mappings-only-people-decide) (`Connectors\DeclaresDecisionDomains`).
-  The mapping and settings tools refuse an agent such a mapping (`SettingException::PEOPLE_ONLY`); the manager works as before.
+  The mapping and settings tools refuse an agent such a mapping (`SettingException::PEOPLE_ONLY`), however its domain is spelled; the manager works as before.
 - Added: `TreatmentDecisions::handOver()` takes over a treatment a person
   [decided earlier in a connector](docs/payment-events.md#handing-over-an-earlier-decision), with who decided and where.
 - Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)

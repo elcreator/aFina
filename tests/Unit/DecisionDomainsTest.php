@@ -86,6 +86,55 @@ it('refuses an agent to save or delete such a mapping, and lets the manager', fu
     expect(($this->stored)())->toBeNull();
 });
 
+it('refuses an agent every spelling the database may take for the same domain', function (string $domain) {
+    $this->manager->mappingSave(($this->mapping)('promotional') + ['reason' => 'owner']);
+    $save = ($this->mapping)('multi_purpose', $domain) + ['expected_revision' => 1, 'reason' => 'owner'];
+    $saved = afinaMcpCall(MappingSaveTool::class, $save);
+    $deleted = afinaMcpCall(MappingDeleteTool::class, ['confirm' => true] + array_diff_key($save, ['value' => true]));
+
+    // By the fields of a mapping, and by the id of its setting, which is taken as it is.
+    $key = MappingSettingKind::key($domain, 'GC-1', $this->connection->id(), 'live');
+    $settings = [
+        ($this->mapping)('multi_purpose', $domain),
+        ['kind' => $key->kind, 'id' => $key->id, 'environment' => 'live', 'connection_id' => $key->connectionId, 'value' => 'multi_purpose'],
+    ];
+    $statuses = [];
+
+    foreach ($settings as $setting) {
+        $args = ['settings' => [$setting]];
+        $later = $args + ['effective_on' => Carbon::now()->addDays(3)->format('Y-m-d'), 'time_zone' => 'UTC'];
+        $statuses[] = afinaMcpCall(SettingApplyTool::class, $args + ['token' => afinaMcpCall(SettingPreviewTool::class, $args)['data']['token'], 'confirm' => true])['data']['status'] ?? null;
+        $statuses[] = afinaMcpCall(SettingPlanTool::class, $later + ['token' => afinaMcpCall(SettingPreviewTool::class, $later)['data']['token'], 'confirm' => true])['data']['status'] ?? null;
+    }
+
+    // A plan stored before the check is refused when its day comes.
+    $kind = $this->app->make(SettingKinds::class)->get(MappingSettingKind::KIND);
+
+    expect([$saved['data']['status'] ?? null, $deleted['data']['status'] ?? null, ...$statuses])->toBe(array_fill(0, 6, 403))
+        ->and(fn () => $kind->write($key, 'multi_purpose', $kind->read($key), new SettingDecision('mcp:7')))->toThrow(SettingException::class, 'only a person')
+        ->and(($this->stored)())->toBe('promotional')
+        ->and(DB::table('afina_mappings')->count())->toBe(1);
+})->with(['Voucher_Treatment', ' voucher_treatment ', 'voucher_tréatment']);
+
+it('counts a name the database would cut or read without its invisible characters as a decision', function () {
+    $domains = new DecisionDomains($this->app);
+    $id = $this->connection->id();
+
+    expect($domains->has($id, 'voucher_treatment' . str_repeat(' ', 47) . 'x'))->toBeTrue()
+        ->and($domains->has($id, "voucher\u{200B}_treatment"))->toBeTrue()
+        ->and($domains->has($id, "voucher_treatment\0"))->toBeTrue()
+        ->and($domains->has($id, "voucher_treatment\xE9"))->toBeTrue()
+        ->and($domains->has($id, 'Product_SKU'))->toBeFalse()
+        // A connector that declares no decisions keeps its own names.
+        ->and($domains->has(afinaFakeConnection()->id(), 'tréatment'))->toBeFalse();
+});
+
+it('does not limit a person in the manager by the spelling', function () {
+    $this->manager->mappingSave(($this->mapping)('promotional', 'voucher_tréatment') + ['reason' => 'owner']);
+
+    expect(DB::table('afina_mappings')->count())->toBe(1);
+});
+
 it('leaves an agent the other domains, and the same name at a connector that declares none', function () {
     $other = afinaMcpConnection('dolibarr');
     $sku = afinaMcpCall(MappingSaveTool::class, ($this->mapping)('8', 'product_sku') + ['reason' => 'owner']);
