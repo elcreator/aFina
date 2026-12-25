@@ -529,3 +529,28 @@ it('needs only manage to undo a held adjustment, and to confirm one that is not 
 
     expect($operations->reviewCounts()[AgentDecisions::KEY])->toBe(0);
 })->with([[AgentDecisions::UNDO, '2027-01-20 11:00:00'], [AgentDecisions::CONFIRM, '2027-01-21 10:00:00']]);
+
+it('lets a person who may only manage undo a held adjustment and decide it, and no agent', function () {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    $_SESSION['mgrRole'] = 1; // the role has manage by default, not the release
+    $operations = fn () => new Operations($this->app, Access::current(Access::MANAGER));
+    $operations()->reviewAct(['source' => AgentDecisions::KEY, 'id' => afinaListed(AgentDecisions::KEY)['id'], 'action' => AgentDecisions::UNDO, 'reason' => 'wrong', 'confirm' => '1']);
+
+    // The permission to release does not give an agent the posting back.
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::RELEASE]);
+    $item = afinaListed(PeriodReviews::KEY);
+    $offered = afinaPeopleOnly($item);
+    expect($offered)->not->toBe([])->not->toContain(false);
+
+    foreach (array_intersect_key(afinaActArguments($item['id']), $offered) as $arguments) {
+        $answer = afinaMcpCall(ReviewActTool::class, $arguments);
+        expect($answer['ok'])->toBeFalse()->and($answer['data']['message'])->toContain('Only a person');
+    }
+
+    $operations()->reviewAct(['source' => PeriodReviews::KEY, 'id' => $item['id'], 'action' => PeriodReviews::POST_ADJUSTMENT, 'inputs' => ['date' => '2027-01-20', 'evidence' => 'mail'], 'reason' => 'checked', 'confirm' => '1']);
+    $posting = $this->app->make(PeriodQueries::class)->findByEvent($this->ledger, 'credit_note:refund:17');
+    unset($_SESSION['mgrRole']);
+
+    expect($posting->ready())->toBeTrue()->and($posting->heldUntil)->toBeNull()->and($posting->undone)->toBeTrue();
+});
