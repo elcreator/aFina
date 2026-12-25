@@ -548,6 +548,8 @@ it('lets a person who may only manage undo a held adjustment and decide it, and 
         expect($answer['ok'])->toBeFalse()->and($answer['data']['message'])->toContain('Only a person');
     }
 
+    afinaMcpAs(7, [], 1); // the person again, without what the agent's session had
+    expect(Access::current(Access::MANAGER)->can(Permissions::RELEASE))->toBeFalse();
     $operations()->reviewAct(['source' => PeriodReviews::KEY, 'id' => $item['id'], 'action' => PeriodReviews::POST_ADJUSTMENT, 'inputs' => ['date' => '2027-01-20', 'evidence' => 'mail'], 'reason' => 'checked', 'confirm' => '1']);
     $posting = $this->app->make(PeriodQueries::class)->findByEvent($this->ledger, 'credit_note:refund:17');
     unset($_SESSION['mgrRole']);
