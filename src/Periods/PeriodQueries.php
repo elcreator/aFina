@@ -157,6 +157,7 @@ final class PeriodQueries
             array_map(DocumentDeadline::fromArray(...), self::decode($row->deadlines)),
             (bool) $row->adjustable, $row->document_id, Subject::list(self::decode($row->orders)),
             self::held($row) ? (string) $row->held_until : null, isset($row->decision_id) ? (int) $row->decision_id : null,
+            (bool) ($row->undecided ?? false),
         );
     }
 

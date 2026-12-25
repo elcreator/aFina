@@ -69,9 +69,10 @@ periods* (`periods`). They close with a named decision only, never with Resolve 
 | `PERIOD_LOCKED` | the period is reported as locked | adjust on a later day, link the accountant's entry |
 | `PERIOD_REFUSED` | the accounting system refused the posting after the check | post on the original day, adjust on a later day, link the accountant's entry |
 | `PERIOD_UNKNOWN` | nobody knows, and the system would not refuse by itself | the same |
-| `DECISION_UNDONE` | a person undid an agent's decision, and nothing else stands against the posting | the same |
+| `DECISION_UNDONE` | a person undid an agent's decision, and nothing else stands against the posting | the same, by a person only |
 
 - **Post on the original day** is for a period the accountant has opened. It is refused while the newest report says locked.
+  Only a person decides it, never an agent.
 - **Adjust on a later day** is offered only when the connector can do it and the rules of the ledger permit it. The
   person chooses the day. aFina takes a later day than the original one only, and none in a locked period; the
   accountant enters and links anything else. The source's dates stay.
@@ -79,25 +80,41 @@ periods* (`periods`). They close with a named decision only, never with Resolve 
 
 Each decision keeps who took it, the reason when one was given, and its evidence. Write no customer names in them.
 
+### Who may decide
+
+Every decision needs `afina_manage`.
+
+| Decision | A person in the manager | An agent |
+| --- | --- | --- |
+| Post on the original day | yes | never |
+| Adjust on a later day | yes | yes, on the owner's word; [held and listed](#decided-by-agents) |
+| Link the accountant's entry | yes | yes, on the owner's word; [listed](#decided-by-agents) |
+| Any of them, after a person undid an agent's decision | yes | no, until a person has decided, whatever code the review has |
+| Confirm or undo what an agent decided | yes | never |
+
+An agent still reads these reviews: `afina.review.list` marks what it may not decide with `people_only: true`, and
+`afina.review.act` refuses it.
+
 ### Decided by agents
 
 An agent may adjust on a later day or link an entry, on the owner's word. A person sees it afterwards and can undo it.
 
 - **The list.** Each such decision appears in the **Reviews** tab and the daily digest as the source *Decided by agents*
   (`agent_decisions`), with a count on **Overview**: what was decided, when, by which agent, the reason and the evidence.
-  It stays until a person confirms or undoes it, also when the entry was sent meanwhile.
+  It stays until a person confirms or undoes it, also when the entry was sent meanwhile. The text of the reason and the
+  evidence needs `afina_manage`; an account with `afina_view` alone, or its agent, sees only that they were given.
 - **An adjustment is held** for `periods.agent_adjustment_hold_hours` (24 by default) before it is sent. The posting is
   `waiting` with the code `DECISION_HELD`. *Confirm and release now* lets it go at once.
 - **Undo** takes the link or the adjustment off. The posting waits, its review opens again and the history keeps both
-  decisions. It is not sent until somebody decides again, even if the period has opened meanwhile.
+  decisions. It is not sent until a person decides again, even if the period has opened meanwhile. An agent cannot decide it.
 - **What is on its way or posted cannot be undone here.** The entry exists or may exist, and only a counter-entry in the
   accounting system corrects it. The page says so. An attempt proven not to have made an entry can be undone again.
 - **After a link is undone, the delivery does not start by itself** when it had ended with the link. Run it again in the
   **Deliveries** tab once you have decided to post.
 - Confirm and undo need `afina_manage` as the decision did, and agents cannot run them.
 
-What a person decides is not listed and not held, and neither is an agent's *post on the original day*. Decisions from
-before migration `2027_01_15_000002` are in the history of their postings only.
+What a person decides is not listed and not held. Decisions from before migration `2027_01_15_000002` are in the history
+of their postings only.
 
 **aFina never opens a period** and never moves a posting to another day by itself. When the accountant opens the
 period in the accounting system, the next report lets the postings that waited for it go. A refused one still needs a

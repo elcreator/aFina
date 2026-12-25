@@ -31,7 +31,8 @@ use Illuminate\Support\Str;
  * report that says open. aFina never opens a period, and never moves a posting to another day by itself.
  *
  * An adjustment or a linked entry that an agent decided stays listed (AgentDecisions) until a person confirms or undoes it,
- * and such an adjustment is held for a while before begin() hands it out.
+ * and such an adjustment is held for a while before begin() hands it out. An agent never posts on the original day, and
+ * decides nothing about a posting while a person's undo waits for a new decision.
  *
  * Locks go from the ledger to the posting to its review or the agent's decision; the ledger's keeps the last two apart.
  */
@@ -297,7 +298,7 @@ final class PeriodRegistry
      *
      * @param string $action one of PeriodReviews' actions for the review
      * @param array<string, string|bool> $inputs `date`, `reference` and `evidence`, as the action asks for
-     * @throws ReviewException the review is not open any more, or the decision does not fit it
+     * @throws ReviewException the review is not open any more, the decision does not fit it, or an agent takes one for people only
      * @internal for PeriodReviews, behind the admin layer's permission check
      */
     public function decide(int $reviewId, string $action, string $actor, string $reason, array $inputs): PostingRecord
@@ -311,6 +312,13 @@ final class PeriodRegistry
 
             if (!in_array($action, PeriodReviews::actionsOf((string) $review->code, (bool) $row->adjustable), true)) {
                 throw new ReviewException('This decision does not fit the review.');
+            }
+
+            $agent = self::agent($actor);
+
+            if ($agent && PeriodReviews::peopleOnly($action, (bool) ($row->undecided ?? false))) {
+                throw new ReviewException($action === PeriodReviews::POST_ORIGINAL ? 'Only a person decides to post on the original day.'
+                    : 'A person undid what an agent decided about this posting, so only a person decides about it now.');
             }
 
             $reason = trim(SecretMask::redact($reason, 500));
@@ -336,7 +344,7 @@ final class PeriodRegistry
             $this->log($db, $row, 'decided', ['action' => $action, 'code' => $review->code, 'date' => $date?->toArray(), 'evidence' => $evidence]
                 + ($action === PeriodReviews::LINK_EXTERNAL ? ['reference' => $reference] : []), $who['actor'], $who['reason']);
             $db->table(PeriodQueries::REVIEWS)->where('id', $review->id)->update(['closed_at' => Carbon::now(), 'action' => $action] + $who);
-            $byAgent = $action !== PeriodReviews::POST_ORIGINAL && self::agent($actor) && self::tracks($row);
+            $byAgent = $agent && self::tracks($row);
             $decision = !$byAgent ? null : $db->table(PeriodQueries::DECISIONS)->insertGetId(['posting_id' => $row->id, 'action' => $action, 'code' => $review->code,
                 'rejection_open' => (bool) $row->rejection_open, 'route_date' => $date === null ? null : self::json($date->toArray()),
                 'reference' => $action === PeriodReviews::LINK_EXTERNAL ? $reference : null, 'evidence' => $evidence, 'decided_at' => Carbon::now()] + $who);
