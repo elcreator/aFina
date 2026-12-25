@@ -1415,18 +1415,20 @@ final class ExternalMoneyLedger
 
     /**
      * The day a movement is counted with. A new row takes it at the website and keeps that time zone, also while it has no
-     * day yet; a row that exists takes it in the zone it has.
+     * day yet; a row that exists takes it in the zone it has. One that never had a day nor a zone, as 0.1.87 left it, takes
+     * both at the website, like a new one.
      *
      * @return array<string, string|null>
      */
     private function occurred(ExternalMovement $movement, ?object $row = null): array
     {
         $time = $this->timeOf($movement);
-        $zone = $row === null ? SiteDay::zone() : self::zoneOf($row);
+        $fresh = $row === null || ($row->occurred_at === null && ($row->day_zone ?? null) === null);
+        $zone = $fresh ? SiteDay::zone() : self::zoneOf($row);
 
         return ['occurred_at' => $time === null ? null : self::stored($time)]
             + $this->kept('occurred_on', $time === null ? null : $movement->occurredOn ?? self::day($time, $zone))
-            + ($row === null ? $this->kept('day_zone', $zone) : [])
+            + ($fresh ? $this->kept('day_zone', $zone) : [])
             + $this->origin('occurred_from', self::fromOf($movement));
     }
 

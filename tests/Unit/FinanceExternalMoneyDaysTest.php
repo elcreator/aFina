@@ -601,7 +601,7 @@ it('looks at a reported time in UTC for a row from before the days were kept', f
 })->with([
     // Each changed time is on the day of the adopted one at the website.
     'west' => ['America/Los_Angeles', '2026-12-06T02:00:00.000Z', '2026-12-06'],
-    'east' => ['Pacific/Auckland', '2026-12-04T23:00:00.000Z', '2026-12-04'],
+    'east' => ['Pacific/Auckland', '2026-12-06T05:00:00.000Z', '2026-12-06'],
 ]);
 
 it('never takes the very time the service told before for a change', function () {
@@ -643,6 +643,17 @@ it('takes the first day of a movement recorded without one in the zone it was re
     afinaDayAt('2026-12-06T02:00:00.000Z');
 
     expect([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe(['2026-12-06', 'Europe/Prague']);
+});
+
+it('takes the first day at the website for a movement that 0.1.87 recorded without a day or a zone', function () {
+    afinaDayObserve(null);
+    DB::table(ExternalMoneyLedger::TABLE)->update(['day_zone' => null]);
+    afinaDayZone('Europe/Prague');
+    afinaDayAt('2026-12-05T23:30:00.000Z');
+    afinaDayZone('America/Los_Angeles');
+
+    expect([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe(['2026-12-06', 'Europe/Prague'])
+        ->and(afinaDayAt('2026-12-06T02:00:00.000Z')->status)->toBe(AdoptionResult::UNCHANGED);
 });
 
 /** @return array{0: ?string, 1: ?string} */

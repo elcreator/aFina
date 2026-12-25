@@ -353,9 +353,9 @@ The accounting date of outside money is fixed once:
 2. The day is set once, when the money is counted. No setting, upgrade or time zone change moves it. A person who settles a
    review adds another day beside it and does not replace it.
 3. A reported day is compared with it as it is, in no time zone.
-4. A reported time becomes a day in the time zone kept with the movement, never in the website's of today. Movements without
-   one use UTC: those recorded before migration `2027_01_15_000001`, and those recorded without a day by
-   aFina 0.1.87 or older.
+4. A reported time becomes a day in the time zone kept with the movement, never in the website's of today. Movements
+   recorded before migration `2027_01_15_000001` have none and use UTC. One recorded without a day by aFina 0.1.87 or older
+   takes the website's time zone with its first day.
 5. The very time the service told before is never a change.
 6. Any other difference opens the review; nothing is close enough.
 7. A new time zone of the website applies only to movements recorded after it.
