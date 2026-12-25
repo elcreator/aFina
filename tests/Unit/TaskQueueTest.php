@@ -201,6 +201,77 @@ it('runs a hint received during a retry wait after the retried generation', func
         ->and($this->queue->status($id)->state)->toBe(JobStatus::SUCCEEDED);
 });
 
+function afinaNews(array $payload = ['v' => 2]): JobRequest
+{
+    return new JobRequest('test.sync', 1, $payload, new ExecutionContext('shop', '', 'live'), 'sync', '', new RetryPolicy(3, 10, 100), bringForward: true);
+}
+
+it('brings a waiting retry forward for a hint that asks, past our backoff only', function (Closure $first, int $wait) {
+    $this->handler = new AfinaTestJobHandler(fn ($r, $rt, int $call) => $call === 1 ? $first() : JobOutcome::succeeded());
+    $this->registry = new JobHandlerRegistry();
+    $this->registry->register('test.sync', $this->handler);
+    $queue = new DatabaseTaskQueue($this->registry);
+    $id = $queue->enqueue(afinaJob(['v' => 1]));
+    ($this->worker)()->run();
+    $due = $queue->status($id)->availableAt->getTimestamp();
+    Carbon::setTestNow(Carbon::now()->addSecond());
+
+    // A routine hint leaves the retry where it was.
+    $queue->enqueue(afinaJob(['v' => 2]));
+    expect($queue->status($id)->availableAt->getTimestamp())->toBe($due);
+
+    $queue->enqueue(afinaNews());
+    ($this->worker)()->run();
+
+    // Brought forward, the old request is retried in this pass and the hints run in the next one.
+    expect($this->handler->runs)->toHaveCount($wait === 0 ? 2 : 1);
+
+    if ($wait !== 0) {
+        expect($queue->status($id)->availableAt->getTimestamp())->toBe($due);
+    }
+})->with([
+    'backoff' => [fn () => JobOutcome::retry('down'), 0],
+    'retry after' => [fn () => JobOutcome::retry('slow down', 60), 60],
+    'deferral' => [fn () => JobOutcome::deferred('not yet', 60), 60],
+]);
+
+it('applies a wish that arrived during the run to the retry it ends in, not before a Retry-After', function (Closure $outcome, int $expected) {
+    $queue = null;
+    $this->handler = new AfinaTestJobHandler(function ($r, $rt, int $call) use (&$queue, $outcome) {
+        $queue->enqueue(afinaNews());
+
+        return $outcome();
+    });
+    $this->registry = new JobHandlerRegistry();
+    $this->registry->register('test.sync', $this->handler);
+    $queue = new DatabaseTaskQueue($this->registry);
+    $id = $queue->enqueue(afinaJob(['v' => 1]));
+    $now = Carbon::now()->getTimestamp();
+    ($this->worker)()->run();
+
+    expect($queue->status($id)->availableAt->getTimestamp() - $now)->toBe($expected)
+        ->and(afinaJobRow($id)->status)->toBe(JobStatus::RETRY);
+})->with([
+    'backoff' => [fn () => JobOutcome::retry('down'), 0],
+    'retry after' => [fn () => JobOutcome::retry('slow down', 60), 60],
+]);
+
+it('leaves a retry of unknown floor where it was', function () {
+    $this->handler = new AfinaTestJobHandler(fn () => JobOutcome::retry('down'));
+    $this->registry = new JobHandlerRegistry();
+    $this->registry->register('test.sync', $this->handler);
+    $queue = new DatabaseTaskQueue($this->registry);
+    $id = $queue->enqueue(afinaJob(['v' => 1]));
+    ($this->worker)()->run();
+    // As on a row that began to wait before the column existed.
+    DB::table('afina_jobs')->update(['retry_floor_at' => null]);
+    $due = $queue->status($id)->availableAt->getTimestamp();
+
+    $queue->enqueue(afinaNews());
+
+    expect($queue->status($id)->availableAt->getTimestamp())->toBe($due);
+});
+
 it('re-runs a job once after its worker was killed, never alongside a live lease', function () {
     $other = null;
     $this->handler = new AfinaTestJobHandler(function () use (&$other) {

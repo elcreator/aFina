@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Minimisation\PanScanner;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Console\RecoverCommand;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
@@ -921,6 +922,23 @@ it('keeps a request without recorded refunds compatible with providers built bef
 
     expect($request->recordedRefundRefs)->toBe([])
         ->and($request->toArray()['recorded_refund_refs'])->toBe([]);
+});
+
+it('gives a mock refund an id that never looks like card data, also when its hash is digits only', function () {
+    // The first 16 hex digits of sha256('refund-57936') are all decimal and pass the Luhn check.
+    $key = 'refund-57936';
+    expect(PanScanner::hasPan('re_mock_' . substr(hash('sha256', $key), 0, 16)))->toBeTrue();
+    $connection = afinaFinanceConnectionFor('test');
+    $request = new RefundRequest('r', 'p', $connection, new \Elcreator\aFina\Finance\Data\ExecutionContext('test', $connection->id(), 'acct_demo', AFINA_FINANCE_CORRELATION),
+        'o', $key, 'pi', 'cap', new Money(100, 'EUR'), '', new \Elcreator\aFina\Finance\Data\ScopedCredentials(static fn () => []));
+
+    $result = $this->mock->refund($request);
+
+    expect($result->providerRefundId)->toStartWith('re_mock_')
+        ->and(PanScanner::hasPan($result->providerRefundId))->toBeFalse()
+        // Any other id is the plain hash, as package tests recompute it.
+        ->and($this->mock->refund(new RefundRequest(...['idempotencyKey' => 'refund-1'] + get_object_vars($request)))->providerRefundId)
+        ->toBe('re_mock_' . substr(hash('sha256', 'refund-1'), 0, 16));
 });
 
 // ---------------------------------------------------------------- K51b: refund lines and the caller's key

@@ -11,6 +11,12 @@ final class SecretMask
     private const SECRET_NAME = '(?:pass(?:word|wd)?|pwd|secret|token|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|authorization|auth|signature|credentials?|cookie|session)';
 
     /**
+     * Published permission names of providers that are as long as a token. Exact names only: a password
+     * can have the shape of one. Shorter names are not masked and need no entry.
+     */
+    private const PERMISSION_NAMES = ['report_runs_and_report_types_read', 'report_runs_and_report_types_write'];
+
+    /**
      * Replaces the listed secret fields: a set value becomes the mask, an empty one stays empty
      * so the UI can tell "set" from "not set" without learning anything about the value.
      *
@@ -100,7 +106,7 @@ final class SecretMask
     /**
      * Best-effort scrub of free text whose secrets are not known up front, such as
      * an exception message: URL credentials, authorization values, secret-named
-     * key/value pairs and long opaque tokens are masked, whitespace is collapsed
+     * key/value pairs and long opaque tokens (not PERMISSION_NAMES) are masked, whitespace is collapsed
      * and the result is cut to $limit bytes.
      */
     public static function redact(string $text, int $limit = 1000): string
@@ -111,14 +117,14 @@ final class SecretMask
             '~\b([a-z][a-z0-9+.\-]*://)[^\s/@:]+:[^\s/@]*@~i',
             '~\b(Bearer|Basic|Digest|Token)\s+[^\s,;"\']+~i',
             '~(["\']?[\w.\-]*' . self::SECRET_NAME . '[\w.\-]*["\']?\s*[:=]\s*)(["\']?)[^\s"\'&,;}]+~i',
-            // Hyphens excluded so UUIDs (event ids) stay readable.
-            '~[A-Za-z0-9_+/]{32,}={0,2}~',
         ], [
             '$1' . self::MASK . '@',
             '$1 ' . self::MASK,
             '$1$2' . self::MASK,
-            self::MASK,
         ], $text) ?? '';
+        // Hyphens excluded so UUIDs (event ids) stay readable.
+        $text = preg_replace_callback('~[A-Za-z0-9_+/]{32,}={0,2}~',
+            static fn (array $m) => in_array($m[0], self::PERMISSION_NAMES, true) ? $m[0] : self::MASK, $text) ?? '';
 
         $text = trim((string) preg_replace('~\s+~u', ' ', $text));
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: `JobRequest::$bringForward` lets a hint with news [bring a waiting retry forward](docs/operations.md#background-jobs)
+  past the job's backoff, never past a Retry-After or a deferral. Migration `2027_01_15_000001_add_afina_job_retry_floor`
+  (columns `retry_floor_at` and `bring_forward_at` of `afina_jobs`): run the migrations before the job worker starts on
+  this version.
+- Fixed: masked texts keep Stripe's permission names `report_runs_and_report_types_read` and `_write`, which were taken for
+  tokens in the note of a settlement page. Only these exact names are kept.
+- Fixed: the ids of `MockPaymentProvider` can no longer read as card data, which made a test fail now and then.
 - Added: one question per payment for a [voucher treatment nobody knows](docs/payment-events.md#a-treatment-decided-later).
   A capture recorded with the treatment `unknown` opens one review (source `voucher_treatment`) for all connectors together,
   closed only by choosing a treatment. A payment source that learns it first calls `InternalPayments::decideTreatment()`. The

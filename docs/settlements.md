@@ -42,7 +42,8 @@ provider's id.
 For the value of a conversion in the books, record it with `Fx\FxRegistry` too, with the movement's id as its event key;
 see [Foreign exchange](foreign-exchange.md). Here `original` and `rate` are kept as the provider quoted them and not
 compared. A `rate` may come without `original` when the provider tells the rate only; one side of its pair is then the
-currency of the balance.
+currency of the balance. A rate is always a pair: when the provider gives a number and does not say which currency it
+converted from, leave `rate` out. The movement is recorded without it, and the other currency is never guessed.
 
 ```php
 use Elcreator\aFina\Events\Money;
