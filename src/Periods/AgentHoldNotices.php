@@ -51,13 +51,13 @@ final class AgentHoldNotices
     {
         $report = ['sent' => 0, 'failed' => 0];
 
-        if (!$this->installed()) {
+        if (!self::installed()) {
             return $report;
         }
 
         DB::table(PeriodQueries::DECISIONS)->where('notice_state', self::SENDING)->where('notice_at', '<=', Carbon::now()->subMinutes(self::LOST_AFTER_MINUTES))
             ->update(['notice_state' => self::UNKNOWN]);
-        $to = $this->address();
+        $to = $this->setting->value(AgentNoticeSetting::key());
 
         if (!AgentNoticeSetting::valid($to)) {
             return $report;
@@ -94,7 +94,7 @@ final class AgentHoldNotices
      *
      * @return array{held: int, until: ?string, failed: int, unknown: int, bad_address: bool} until: the end of the first hold to end
      */
-    public function summary(): array
+    public static function summary(AgentNoticeSetting $setting): array
     {
         $out = ['held' => 0, 'until' => null, 'failed' => 0, 'unknown' => 0, 'bad_address' => false];
 
@@ -102,14 +102,14 @@ final class AgentHoldNotices
             return $out;
         }
 
-        $until = $this->held()->min('p.held_until');
-        $out = ['held' => $this->held()->count(), 'until' => $until === null ? null : AgentDecisions::shown((string) $until)] + $out;
+        $until = self::held()->min('p.held_until');
+        $out = ['held' => self::held()->count(), 'until' => $until === null ? null : AgentDecisions::shown((string) $until)] + $out;
 
-        if (!$this->installed()) {
+        if (!self::installed()) {
             return $out;
         }
 
-        $address = $this->address();
+        $address = $setting->value(AgentNoticeSetting::key());
         $mails = DB::table(PeriodQueries::DECISIONS)->whereNull('closed_at')->whereIn('notice_state', [self::FAILED, self::UNKNOWN])
             ->selectRaw('notice_state, count(*) as n')->groupBy('notice_state')->pluck('n', 'notice_state');
 
@@ -117,19 +117,14 @@ final class AgentHoldNotices
             'bad_address' => $address !== null && !AgentNoticeSetting::valid($address)] + $out;
     }
 
-    private function address(): mixed
-    {
-        return $this->setting->value(AgentNoticeSetting::key());
-    }
-
     /** Whether the columns of the notice are there. */
-    private function installed(): bool
+    private static function installed(): bool
     {
         return DB::connection()->getSchemaBuilder()->hasColumn(PeriodQueries::DECISIONS, 'notice_state');
     }
 
     /** The decisions in effect whose adjustment is held now, as AgentDecisions::stateOf() tells it. */
-    private function held(): Builder
+    private static function held(): Builder
     {
         return DB::table(PeriodQueries::DECISIONS . ' as d')->join(PeriodQueries::POSTINGS . ' as p', 'p.decision_id', '=', 'd.id')
             ->whereNull('d.closed_at')->where('p.status', PostingRecord::WAITING)->where('p.held_until', '>', Timestamp::format(Carbon::now()));
@@ -138,7 +133,7 @@ final class AgentHoldNotices
     /** @return list<object> held adjustments without a mail, and those whose last try failed long enough ago */
     private function due(): array
     {
-        return $this->held()->where(static function (Builder $q): void {
+        return self::held()->where(static function (Builder $q): void {
             $q->whereNull('d.notice_state');
 
             foreach (self::WAITS as $tries => $minutes) {

@@ -84,6 +84,7 @@ use Elcreator\aFina\Obligations\ObligationScope;
 use Elcreator\aFina\Obligations\ObligationState;
 use Elcreator\aFina\Obligations\Obligations;
 use Elcreator\aFina\Periods\AgentHoldNotices;
+use Elcreator\aFina\Periods\AgentNoticeSetting;
 use Elcreator\aFina\Review\PreviewsReviewAction;
 use Elcreator\aFina\Review\ReviewCase;
 use Elcreator\aFina\Review\ReviewDecision;
@@ -297,7 +298,7 @@ final class Operations
     {
         $this->access->require(Permissions::VIEW);
 
-        return $this->app->make(AgentHoldNotices::class)->summary();
+        return AgentHoldNotices::summary($this->app->make(AgentNoticeSetting::class));
     }
 
     /**

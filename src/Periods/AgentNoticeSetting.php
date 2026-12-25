@@ -6,9 +6,9 @@ use Elcreator\aFina\Advice\DecisionEvidence;
 use Elcreator\aFina\Settings\SettingDecision;
 use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Settings\SettingKey;
-use Elcreator\aFina\Settings\SettingRecorder;
 use Elcreator\aFina\Settings\SettingState;
 use Elcreator\aFina\Settings\StoredSettingKind;
+use Illuminate\Container\Container;
 
 /**
  * The address that is told by e-mail when an adjustment by an agent is held. Empty by default: nobody is. Only a person
@@ -20,12 +20,6 @@ final class AgentNoticeSetting extends StoredSettingKind
     public const ID = 'email';
     /** Of the configuration file; while it is set, the manager cannot change the address. */
     public const FILE = 'periods.agent_adjustment_notice_email';
-
-    /** @param \Closure(): mixed $file what the configuration file sets */
-    public function __construct(SettingRecorder $recorder, private \Closure $file)
-    {
-        parent::__construct($recorder);
-    }
 
     public static function key(): SettingKey
     {
@@ -71,7 +65,7 @@ final class AgentNoticeSetting extends StoredSettingKind
 
     protected function fileValue(SettingKey $key): mixed
     {
-        $value = ($this->file)();
+        $value = Container::getInstance()->make('config')->get('cms.settings.aFina.' . self::FILE);
         $value = is_string($value) ? trim($value) : $value;
 
         return $value === '' ? null : $value;
