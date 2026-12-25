@@ -411,14 +411,14 @@ it('refuses a proposal that cannot be shown or is about nothing open', function 
 
     expect(fn () => $decisions->propose($capture->paymentId, 'unknown', 'mcp:7', 'Why'))->toThrow(FinanceException::class)
         ->and(fn () => $decisions->propose($capture->paymentId, 'promotional', 'mcp:7', ' '))->toThrow(FinanceException::class, 'reason')
-        ->and(fn () => $decisions->propose($capture->paymentId, 'promotional', 'mcp:7', str_repeat('ž', 301)))->toThrow(FinanceException::class, 'reason')
+        ->and(fn () => $decisions->propose($capture->paymentId, 'promotional', 'mcp:7', str_repeat('ž', 151)))->toThrow(FinanceException::class, 'reason')
         ->and(fn () => $decisions->propose($known->paymentId, 'multi_purpose', 'mcp:7', 'Why'))->toThrow(TreatmentAlreadyDecided::class)
         ->and(fn () => $decisions->propose('missing', 'multi_purpose', 'mcp:7', 'Why'))->toThrow(FinanceException::class);
 
-    $decisions->propose($capture->paymentId, 'customer_credit', str_repeat('ž', 300), str_repeat('ž ', 149) . "\0žž");
+    $decisions->propose($capture->paymentId, 'customer_credit', str_repeat('ž', 300), str_repeat('ž ', 99) . "\0žn");
     $row = DB::table('afina_payment_treatments')->first();
 
-    expect([mb_strlen($row->proposed_by), mb_strlen($row->proposed_reason)])->toBe([191, 300])
+    expect([mb_strlen($row->proposed_by), mb_strlen($row->proposed_reason)])->toBe([191, 200])
         ->and(afinaTreatmentReviews()->find($capture->paymentId)->toArray()['details']['proposal_reason'])->toBe($row->proposed_reason);
 });
 
@@ -495,7 +495,7 @@ it('lets an agent propose through its tool and never decide', function () {
     }
 
     $silent = afinaMcpCall(ReviewProposeTool::class, ['reason' => ''] + $args);
-    $long = afinaMcpCall(ReviewProposeTool::class, ['reason' => str_repeat('ž', 301)] + $args);
+    $long = afinaMcpCall(ReviewProposeTool::class, ['reason' => str_repeat('ž', 151)] + $args);
     $bad = afinaMcpCall(ReviewProposeTool::class, ['action' => 'unknown'] + $args);
     $kept = afinaMcpCall(ReviewProposeTool::class, $args);
     $listed = array_column(afinaMcpCall(ReviewsTool::class, ['source' => TreatmentReviews::KEY])['data']['sources'], null, 'source')[TreatmentReviews::KEY]['items'][0];

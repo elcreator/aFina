@@ -11,12 +11,12 @@ namespace Elcreator\aFina\Review;
  */
 interface TakesProposals extends ResolvesWithAction
 {
-    /** In characters: as much as a review shows of one detail. */
+    /** In bytes: as much as a review shows of one detail, so the person reads all of it. */
     public const MAX_REASON = 300;
 
     /**
      * @param string $action a key the review offers now
-     * @param string $reason never empty, at most MAX_REASON characters
+     * @param string $reason never empty, at most MAX_REASON bytes
      * @throws ReviewException when the review is not open any more or the proposal could not be kept
      */
     public function propose(string $id, string $action, string $actor, string $reason): void;

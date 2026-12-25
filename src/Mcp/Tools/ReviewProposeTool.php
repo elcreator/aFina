@@ -30,7 +30,7 @@ class ReviewProposeTool extends AfinaTool implements WritesSite
             'source' => $schema->string()->description('Review source from afina.review.list, such as voucher_treatment')->required(),
             'id' => $schema->string()->description('Review id exactly as afina.review.list lists it')->required(),
             'action' => $schema->string()->description('Action key from the review\'s actions')->required(),
-            'reason' => $schema->string()->description('What the proposal rests on, at most 300 characters: the facts you found and where. No customer data')->required(),
+            'reason' => $schema->string()->description('What the proposal rests on, at most 300 bytes (about 150 Cyrillic letters): the facts you found and where. No customer data')->required(),
         ];
     }
 }

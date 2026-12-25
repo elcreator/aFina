@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Changed: only a person decides a [voucher treatment](docs/payment-events.md#a-treatment-decided-later), as it cannot be changed
+  later. `afina.review.act` refuses the four actions, and `TreatmentDecisions::decide()` and `InternalPayments::decideTreatment()`
+  refuse an actor `mcp:<id>` with `TreatmentNeedsPerson`.
+- Added: agent tool `afina.review.propose` proposes a decision of a review that takes proposals (`Review\TakesProposals`, feature
+  `proposals`), for now the voucher treatment. The review shows it to the person; it closes nothing and publishes nothing.
+  Migration `2027_01_17_000001_add_afina_payment_treatment_proposals` adds the columns; until it has run, deciding works as before.
+- Added: a connector can declare mapping domains that are
+  [accounting decisions](docs/integration/accounting-erp.md#mappings-only-people-decide) (`Connectors\DeclaresDecisionDomains`).
+  The mapping and settings tools refuse an agent such a mapping (`SettingException::PEOPLE_ONLY`); the manager works as before.
+- Added: `TreatmentDecisions::handOver()` takes over a treatment a person
+  [decided earlier in a connector](docs/payment-events.md#handing-over-an-earlier-decision), with who decided and where.
 - Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)
   on the Documents tab (permission `afina_refund`): to a correction of the same document that stands, up to what it owes, or
   to none, which makes an aFina refund `correction_due` again. Both are kept as decisions with who took them.

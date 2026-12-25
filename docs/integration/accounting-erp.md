@@ -145,6 +145,24 @@ write to it, and answers `MappingCheck::valid()`, `MappingCheck::normalized($val
 `MappingCheckFailed` with the reason `unavailable`, `permission_denied` or `failed`, and nothing is saved. aDolibarr
 looks values up in Dolibarr this way. See [Manager module](../manager.md#manager-module).
 
+## Mappings only people decide
+
+Some mappings are accounting decisions, such as how a voucher is treated. If your connector class also implements
+`Connectors\DeclaresDecisionDomains`, an agent cannot change the domains it names:
+
+```php
+public static function decisionDomains(): array
+{
+    return ['voucher_treatment'];
+}
+```
+
+`afina.mapping.save`, `afina.mapping.delete` and the `afina.setting.*` tools that apply, plan, take back or withdraw a change
+refuse such a mapping (`refused`, 403), whatever is confirmed. The manager works as before, and an agent still reads the
+mappings. Without the interface nothing changes. The interface came after aFina 0.1.87, and a class that names a missing
+interface does not load, so require a version that has it. A tool of your own must go through `Admin\Operations` to get the same
+check: `MappingRepository` itself does not ask.
+
 
 ## Event subscribers
 

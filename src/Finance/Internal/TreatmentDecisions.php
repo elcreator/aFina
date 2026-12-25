@@ -3,7 +3,6 @@
 namespace Elcreator\aFina\Finance\Internal;
 
 use Carbon\Carbon;
-use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Events\PaymentTreatmentDecided;
@@ -11,6 +10,7 @@ use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Payments\TransactionJournal;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Review\TakesProposals;
+use Elcreator\aFina\Security\Actor;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Support\Facades\DB;
 
@@ -105,7 +105,7 @@ final class TreatmentDecisions
      *
      * @param string $paymentId the public uuid
      * @param string $voucherTreatment one of TREATMENTS
-     * @param string $reason what it rests on, at most TakesProposals::MAX_REASON characters
+     * @param string $reason what it rests on, at most TakesProposals::MAX_REASON bytes
      * @throws TreatmentAlreadyDecided when a treatment is in force, the same one too
      * @throws FinanceException for an unknown payment, one that waits for no treatment, or a proposal without a reason
      */
@@ -114,8 +114,8 @@ final class TreatmentDecisions
         self::known($voucherTreatment);
         $reason = self::clean($reason, null);
 
-        if (trim($actor) === '' || $reason === '' || mb_strlen($reason) > TakesProposals::MAX_REASON) {
-            throw new FinanceException('A proposal names who makes it and gives a reason of at most ' . TakesProposals::MAX_REASON . ' characters.');
+        if (trim($actor) === '' || $reason === '' || strlen($reason) > TakesProposals::MAX_REASON) {
+            throw new FinanceException('A proposal names who makes it and gives a reason of at most ' . TakesProposals::MAX_REASON . ' bytes.');
         }
 
         if (!self::upToDate()) {
@@ -133,7 +133,7 @@ final class TreatmentDecisions
             DB::table(self::TABLE)->where('id', $question->id)->update([
                 'proposed_treatment' => $voucherTreatment,
                 'proposed_by' => self::clean($actor, 191),
-                'proposed_reason' => SecretMask::redact($reason, 500),
+                'proposed_reason' => SecretMask::redact($reason, TakesProposals::MAX_REASON),
                 'proposed_at' => Carbon::now()->utc()->format('Y-m-d H:i:s.v'),
             ]);
         });
@@ -141,7 +141,7 @@ final class TreatmentDecisions
 
     private function record(string $paymentId, string $voucherTreatment, string $by, string $actor, string $reason, ?string $from): TreatmentDecisionResult
     {
-        if (Access::isAgent($actor)) {
+        if (Actor::isAgent($actor)) {
             throw new TreatmentNeedsPerson('Only a person decides a voucher treatment, as it cannot be changed later; an agent may propose one.');
         }
 

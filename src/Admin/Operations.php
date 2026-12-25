@@ -1835,12 +1835,7 @@ final class Operations
         $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
         $id = (string) $a['id'];
         $action = $this->required($a, 'action', ReviewAction::MAX_KEY_BYTES);
-        $reason = $this->required($a, 'reason', 4 * TakesProposals::MAX_REASON);
-
-        if (mb_strlen($reason) > TakesProposals::MAX_REASON) {
-            throw AdminFailure::invalid('reason', 'The reason of a proposal is at most ' . TakesProposals::MAX_REASON . ' characters.');
-        }
-
+        $reason = $this->required($a, 'reason', TakesProposals::MAX_REASON);
         $source = $this->actingSource($key);
 
         if (!$source instanceof TakesProposals) {

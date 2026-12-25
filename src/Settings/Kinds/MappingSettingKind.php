@@ -2,7 +2,6 @@
 
 namespace Elcreator\aFina\Settings\Kinds;
 
-use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
@@ -13,6 +12,7 @@ use Elcreator\aFina\Mappings\MappingException;
 use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingValue;
+use Elcreator\aFina\Security\Actor;
 use Elcreator\aFina\Settings\SettingDecision;
 use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Settings\SettingKey;
@@ -121,7 +121,7 @@ final class MappingSettingKind implements SettingKind
     {
         $query = self::query($key);
 
-        if (Access::isAgent($actor) && (new DecisionDomains($this->app))->has($query->connectionId, $query->domain)) {
+        if (Actor::isAgent($actor) && (new DecisionDomains($this->app))->has($query->connectionId, $query->domain)) {
             throw new SettingException(SettingException::PEOPLE_ONLY, DecisionDomains::refusal($query->domain), $key);
         }
     }
