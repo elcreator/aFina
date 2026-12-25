@@ -28,6 +28,12 @@ final class Access
         return new self((int) evo()->getLoginUserID('mgr'), $channel);
     }
 
+    /** Whether a recorded actor id is an agent's: `mcp:<id>`. */
+    public static function isAgent(string $actor): bool
+    {
+        return stripos(ltrim($actor), self::MCP . ':') === 0;
+    }
+
     /** The actor recorded by DeliveryOperations, mappings, LocalAuthorization and erasures. */
     public function actorId(): string
     {

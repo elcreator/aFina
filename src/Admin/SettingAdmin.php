@@ -17,6 +17,7 @@ use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Settings\SettingHistory;
 use Elcreator\aFina\Settings\SettingKey;
+use Elcreator\aFina\Settings\SettingKinds;
 use Elcreator\aFina\Settings\SettingPreview;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingRevision;
@@ -136,6 +137,8 @@ final class SettingAdmin
         $this->access->require(Permissions::MANAGE);
         $id = $this->changeId($a, 'change');
         $reason = $this->reason($a);
+        $change = $this->access->channel === Access::MCP && $this->historyStore()->installed() ? $this->historyStore()->change($id) : null;
+        $this->peopleDecide(array_map(static fn (array $item) => SettingKey::fromArray($item['key']), $change->proposal ?? []));
         $this->confirmed($a, 'Tell the owner which change is withdrawn, and call again with confirm=true only after they agreed.');
         $outcome = 'refused';
 
@@ -225,6 +228,7 @@ final class SettingAdmin
     {
         $reason = $this->reason($a);
         $token = $this->token($a);
+        $this->peopleDecide(array_map(static fn (SettingProposal $p) => $p->key, $proposals));
         $this->confirmed($a, 'Tell the owner exactly which settings change, and from when, and call again with confirm=true only after they agreed.');
         $this->destructive($proposals);
 
@@ -240,6 +244,23 @@ final class SettingAdmin
         } finally {
             $this->log($reverts !== null ? 'revert' : ($effective === null ? 'apply' : 'plan'), $id, $proposals, $reason, $outcome);
         }
+    }
+
+    /**
+     * Refuses an agent a mapping that is an accounting decision: to change it, plan it, take it back or withdraw its plan.
+     *
+     * @param list<SettingKey> $keys
+     */
+    private function peopleDecide(array $keys): void
+    {
+        $this->guard(function () use ($keys): void {
+            $kinds = $this->app->make(SettingKinds::class);
+
+            foreach ($keys as $key) {
+                $kind = $key->kind === MappingSettingKind::KIND ? $kinds->get($key->kind) : null;
+                $kind instanceof MappingSettingKind && $kind->assertMayDecide($key, $this->access->actorId());
+            }
+        });
     }
 
     /** @return array<string, mixed> */
@@ -271,6 +292,7 @@ final class SettingAdmin
                 SettingException::INVALID, SettingException::NOT_FUTURE => AdminFailure::invalid($e->reason === SettingException::NOT_FUTURE ? 'effective_on' : 'settings', $message),
                 SettingException::NOT_FOUND => AdminFailure::notFound($message, $extra),
                 SettingException::STALE, SettingException::SCHEDULED => AdminFailure::conflict($message, $extra),
+                SettingException::PEOPLE_ONLY => new AdminFailure('refused', $message, 403, $extra),
                 default => new AdminFailure('refused', $message, 409, $extra),
             };
         } catch (CryptException) {

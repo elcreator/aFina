@@ -15,6 +15,7 @@ use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Connectors\DecisionDomains;
 use Elcreator\aFina\Connectors\MappingCheck;
 use Elcreator\aFina\Connectors\MappingCheckFailed;
 use Elcreator\aFina\Connectors\MappingValueValidator;
@@ -93,6 +94,7 @@ use Elcreator\aFina\Review\ReviewPreview;
 use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFina\Review\ShowsReviewCase;
+use Elcreator\aFina\Review\TakesProposals;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ResolvesWithNotice;
@@ -423,7 +425,8 @@ final class Operations
             $row['overdue'] = $row['deadline'] < Carbon::now('UTC')->format('Y-m-d');
         }
 
-        return $row + ($source instanceof ShowsReviewCase || (isset($row['details_total']) && $source instanceof ResolvesWithAction) ? ['has_case' => true] : []);
+        return $row + ($source instanceof ShowsReviewCase || (isset($row['details_total']) && $source instanceof ResolvesWithAction) ? ['has_case' => true] : [])
+            + ($source instanceof TakesProposals ? ['takes_proposals' => true] : []);
     }
 
     private static function takesInputs(ReviewSource $source): bool
@@ -1770,7 +1773,7 @@ final class Operations
 
             if ($chosen->peopleOnly && ($agent || $this->access->channel === Access::MCP)) {
                 throw AdminFailure::refused('Only a person may take the decision "' . $action . '": the owner takes it in the Reviews tab of the manager.'
-                    . ($chosen->preview ? ' You may preview it with preview=true.' : ''), 403);
+                    . ($chosen->preview ? ' You may preview it with preview=true.' : '') . ($source instanceof TakesProposals ? ' You may propose it with afina.review.propose.' : ''), 403);
             }
 
             if (!$agent && ($this->confirmAllReviewActions() || $chosen->needsConfirm)) {
@@ -1815,6 +1818,45 @@ final class Operations
         }
 
         return ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action] + ($notice === null ? [] : ['notice' => $notice]);
+    }
+
+    /**
+     * Keeps a proposal of an action with its open review, for the person who decides ({@see TakesProposals}). Nothing is
+     * decided, so it needs no confirmation; the reason is the proposer's own and required.
+     *
+     * @param array<string, mixed> $a source, id, action, reason
+     * @return array{source: string, id: string, status: string, action: string}
+     */
+    public function reviewPropose(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $key = $this->required($a, 'source', 64);
+        $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
+        $id = (string) $a['id'];
+        $action = $this->required($a, 'action', ReviewAction::MAX_KEY_BYTES);
+        $reason = $this->required($a, 'reason', 4 * TakesProposals::MAX_REASON);
+
+        if (mb_strlen($reason) > TakesProposals::MAX_REASON) {
+            throw AdminFailure::invalid('reason', 'The reason of a proposal is at most ' . TakesProposals::MAX_REASON . ' characters.');
+        }
+
+        $source = $this->actingSource($key);
+
+        if (!$source instanceof TakesProposals) {
+            throw AdminFailure::invalid('source', 'The review source "' . $key . '" takes no proposals.');
+        }
+
+        try {
+            $this->offeredAction($source, $id, $action);
+            $source->propose($id, $action, $this->access->actorId(), $reason);
+        } catch (ReviewException $e) {
+            throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+        }
+
+        $this->logger()->info('aFina review proposal kept.', ['source' => $key, 'id' => $id, 'action' => $action, 'actor' => $this->access->actorId()]);
+
+        return ['source' => $key, 'id' => $id, 'status' => 'proposed', 'action' => $action];
     }
 
     /**
@@ -2103,6 +2145,7 @@ final class Operations
         $key = $this->required($a, 'key', 191);
         $source = $this->text($a, 'source', 64);
         $reason = $this->reason($a);
+        $this->peopleDecide($connection, $domain);
         $this->requireKnownSource($source);
 
         if (!array_key_exists('value', $a) || $a['value'] === null || $a['value'] === '' || $a['value'] === []) {
@@ -2172,6 +2215,14 @@ final class Operations
             'requeued' => max(0, $before - $after),
             'still_dead' => $after,
         ];
+    }
+
+    /** Refuses an agent a mapping that is an accounting decision ({@see DecisionDomains}). */
+    private function peopleDecide(Connection $connection, string $domain): void
+    {
+        if ($this->access->channel === Access::MCP && (new DecisionDomains($this->app))->has($connection->id(), $domain)) {
+            throw AdminFailure::refused(DecisionDomains::refusal($domain), 403);
+        }
     }
 
     /**
@@ -2250,6 +2301,7 @@ final class Operations
         $key = $this->required($a, 'key', 191);
         $source = $this->text($a, 'source', 64);
         $reason = $this->reason($a);
+        $this->peopleDecide($connection, $domain);
 
         $expected = Input::revision($a, 'expected_revision');
 

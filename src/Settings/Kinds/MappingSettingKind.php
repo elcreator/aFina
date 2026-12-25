@@ -2,9 +2,11 @@
 
 namespace Elcreator\aFina\Settings\Kinds;
 
+use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Connectors\DecisionDomains;
 use Elcreator\aFina\Connectors\MappingValueValidator;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingException;
@@ -102,6 +104,7 @@ final class MappingSettingKind implements SettingKind
     public function write(SettingKey $key, mixed $value, SettingState $current, SettingDecision $decision): void
     {
         $query = self::query($key);
+        $this->assertMayDecide($key, (string) $decision->actor);
         $stored = $this->mappings->getExact($query, true);
 
         try {
@@ -110,6 +113,16 @@ final class MappingSettingKind implements SettingKind
                 decision: $decision));
         } catch (MappingException $e) {
             throw new SettingException($e->reason === MappingException::MANAGED ? SettingException::MANAGED : SettingException::STALE, 'The mapping was changed meanwhile.', $key, $e);
+        }
+    }
+
+    /** @throws SettingException PEOPLE_ONLY when the mapping is an accounting decision and the actor an agent */
+    public function assertMayDecide(SettingKey $key, string $actor): void
+    {
+        $query = self::query($key);
+
+        if (Access::isAgent($actor) && (new DecisionDomains($this->app))->has($query->connectionId, $query->domain)) {
+            throw new SettingException(SettingException::PEOPLE_ONLY, DecisionDomains::refusal($query->domain), $key);
         }
     }
 

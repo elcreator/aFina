@@ -1331,6 +1331,7 @@ return [
     'review_voucher_treatment_single_purpose' => 'Single-purpose: taxed when it was sold',
     'review_voucher_treatment_promotional' => 'Promotional: a discount, nobody paid for it',
     'review_voucher_treatment_customer_credit' => 'Customer credit: money owed to the customer',
+    'review_voucher_treatment_proposed' => 'Proposed: ":treatment". This decides nothing, a person still has to choose. Who proposes it and why is in the details.',
     'review_voucher_treatment_confirm' => 'The choice cannot be changed later: packages book the payment by it.',
     'review_capture_error' => 'Capture errors',
     'review_capture_error_title' => 'A capture of :amount was not recorded: :reason',
