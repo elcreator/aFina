@@ -31,6 +31,12 @@ final class CorrectionDecisions
     public const MOVE = 'move';
     public const RELEASE = 'release';
 
+    /** What history() tells of the reason of a hand-over. */
+    public const REASON_RECORDED = 'recorded';
+    public const REASON_NOT_RECORDED = 'not_recorded';
+    /** The personal data of the document was erased, and any reason with it. */
+    public const REASON_NOT_KEPT = 'not_kept';
+
     /** Why a person takes back a blocked reservation. */
     public const ABANDON_REASONS = ['no_correction_due', 'corrected_otherwise', 'reserved_by_mistake'];
 
@@ -59,7 +65,8 @@ final class CorrectionDecisions
      * `settle`: the amount still owed, the confirmed refunds that can settle it and how much of each it takes, and how
      * much can be applied to the document's own open amount (null: not known). `record`: the correcting documents aFina
      * holds for it. `abandon`: whether it may be taken back. `held`: what a withdrawn correction still holds of each
-     * settlement, and the corrections that can take it over with how much each takes.
+     * settlement, the corrections that can take it over with how much each takes, and how much of it a release would hand
+     * over to external settlement (`hands_over_minor`), which needs a reason.
      *
      * @return array<string, array<string, mixed>> by correction id
      */
@@ -74,21 +81,35 @@ final class CorrectionDecisions
     /**
      * Decisions taken about these corrections, oldest first, by correction id.
      *
+     * `target`: move, the correction that took the part over. `settlement`: settle, move and release, the settlement
+     * decided about; its `ref` may be text of a person. `handed_over_minor`: release, how much of the amount went to
+     * external settlement, which never tells that it was returned; null when not known. `reason`: for such a hand-over,
+     * one of the REASON_ constants; the reason itself is the note.
+     *
      * @param list<string> $correctionIds
-     * @return array<string, list<array{action: string, amount_minor: int, currency: string, reason_code: ?string, evidence: ?string, note: ?string, actor: string, at: string, target: ?string}>> `target`: move, the correction that took the part over
+     * @return array<string, list<array{action: string, amount_minor: int, currency: string, reason_code: ?string, evidence: ?string, note: ?string, actor: string, at: string, target: ?string, settlement: ?array{id: string, kind: string, ref: string}, handed_over_minor: ?int, reason: ?string}>>
      */
     public function history(array $correctionIds): array
     {
         $out = [];
         $moves = $this->queries->tracesMoves($this->db());
         $rows = $this->db()->table(self::TABLE . ' as d')->join('afina_document_corrections as c', 'c.id', '=', 'd.correction_id')
+            ->join('afina_documents as o', 'o.id', '=', 'c.original_id')->leftJoin('afina_document_correction_settlements as s', 's.id', '=', 'd.settlement_id')
             ->when($moves, static fn ($q) => $q->leftJoin('afina_document_correction_settlements as ts', 'ts.id', '=', 'd.target_id')->leftJoin('afina_document_corrections as tc', 'tc.id', '=', 'ts.correction_id'))
-            ->whereIn('c.uuid', $correctionIds)->orderBy('d.id')->get(['c.uuid as correction', 'd.*', ...$moves ? ['tc.uuid as target'] : []]);
+            ->whereIn('c.uuid', $correctionIds)->orderBy('d.id')->get(['c.uuid as correction', 'd.*', 'o.restricted_at', 's.uuid as settlement', 's.kind as settlement_kind', 's.ref as settlement_ref', ...$moves ? ['tc.uuid as target'] : []]);
 
         foreach ($rows as $r) {
+            $handedOver = ($r->handed_over_minor ?? null) === null ? null : (int) $r->handed_over_minor;
             $out[(string) $r->correction][] = ['action' => (string) $r->action, 'amount_minor' => (int) $r->amount_minor, 'currency' => (string) $r->currency,
                 'reason_code' => $r->reason_code, 'evidence' => $r->evidence, 'note' => $r->note, 'actor' => (string) $r->actor,
-                'at' => Timestamp::format(Carbon::parse((string) $r->created_at, 'UTC')), 'target' => $r->target ?? null];
+                'at' => Timestamp::format(Carbon::parse((string) $r->created_at, 'UTC')), 'target' => $r->target ?? null,
+                'settlement' => $r->settlement === null ? null : ['id' => (string) $r->settlement, 'kind' => (string) $r->settlement_kind, 'ref' => (string) $r->settlement_ref],
+                'handed_over_minor' => $handedOver,
+                'reason' => match (true) {
+                    ($handedOver ?? 0) === 0 => null,
+                    $r->note !== null => self::REASON_RECORDED,
+                    default => $r->restricted_at === null ? self::REASON_NOT_RECORDED : self::REASON_NOT_KEPT,
+                }];
         }
 
         return $out;
@@ -211,15 +232,23 @@ final class CorrectionDecisions
 
     /**
      * What a withdrawn correction still holds of a settlement belongs to no correction of the document. An aFina refund is
-     * then money returned without a correction again; for any other money nothing is owed here any more.
+     * then money returned without a correction again. Any other money is handed over to external settlement: aFina follows
+     * it no further and does not confirm that it was returned, so the note must tell the reason. A credit applied to the
+     * document itself was never money: it is neither.
      *
      * @return SettlementRecord the settlement released
-     * @throws CorrectionException
+     * @throws CorrectionException reason_required when money is handed over without a note
      */
     public function release(string $correctionId, string $settlementId, string $seen, string $actor, ?string $note = null): SettlementRecord
     {
-        return $this->decide($correctionId, $seen, self::RELEASE, $actor, $note, function (CorrectionRecord $record, array $options) use ($settlementId) {
-            return $this->ledger->releaseSettlement($settlementId, self::heldOf($record, $options, $settlementId)['held_minor']);
+        return $this->decide($correctionId, $seen, self::RELEASE, $actor, $note, function (CorrectionRecord $record, array $options) use ($settlementId, $note) {
+            $held = self::heldOf($record, $options, $settlementId);
+
+            if ($held['hands_over_minor'] > 0 && trim((string) $note) === '') {
+                throw new CorrectionException('reason_required', "Handing settlement {$settlementId} over to external settlement needs a reason.");
+            }
+
+            return $this->ledger->releaseSettlement($settlementId, $held['held_minor']);
         }, settlementId: $settlementId);
     }
 
@@ -263,7 +292,8 @@ final class CorrectionDecisions
             $settled = $result instanceof SettlementRecord;
             $rowId = static fn (string $uuid) => $db->table('afina_document_correction_settlements')->where('uuid', $uuid)->value('id');
             // Released: what the person was shown as held.
-            $amount = !$settled ? abs($record->netMinor) : ($action === self::RELEASE ? self::heldOf($record, $options, (string) $settlementId)['held_minor'] : $result->amountMinor);
+            $released = $action === self::RELEASE ? self::heldOf($record, $options, (string) $settlementId) : null;
+            $amount = !$settled ? abs($record->netMinor) : $released['held_minor'] ?? $result->amountMinor;
             $note = $note === null || $original->restricted_at !== null ? null : SecretMask::redact($note, self::NOTE_MAX);
 
             $db->table(self::TABLE)->insert([
@@ -271,9 +301,12 @@ final class CorrectionDecisions
                 'settlement_id' => $settled ? $rowId($settlementId ?? $result->id) : null, 'amount_minor' => $amount, 'currency' => $record->currency, 'reason_code' => $reasonCode,
                 'evidence' => $settled ? $result->evidence : $evidence, 'note' => $note === '' ? null : $note, 'actor' => $actor,
                 'created_at' => Carbon::now('UTC')->format('Y-m-d H:i:s.v'),
-            ] + ($action === self::MOVE ? ['target_id' => $rowId($result->id)] : []));
+            ] + ($action === self::MOVE ? ['target_id' => $rowId($result->id)] : [])
+                + ($released !== null && $this->queries->tracesHandOvers($db) ? ['handed_over_minor' => $released['hands_over_minor']] : []));
 
-            return $result;
+            // Read again: what was handed over is told by the decision just stored.
+            return $released === null ? $result
+                : array_values(array_filter($this->queries->records($db, [$row])[0]->settlements, static fn (SettlementRecord $s) => $s->id === $result->id))[0];
         });
     }
 
@@ -358,7 +391,7 @@ final class CorrectionDecisions
      *
      * @param list<CorrectionRecord> $records
      * @param int|null $open what the document itself has open, null when not known
-     * @return array<string, list<array{id: string, kind: string, refund_id: ?string, held_minor: int, targets: list<array{correction: string, key: string, document_id: ?string, takes_minor: int}>}>>
+     * @return array<string, list<array{id: string, kind: string, refund_id: ?string, held_minor: int, hands_over_minor: int, targets: list<array{correction: string, key: string, document_id: ?string, takes_minor: int}>}>>
      */
     private function held(DbConnection $db, object $original, array $records, ?int $open): array
     {
@@ -393,7 +426,13 @@ final class CorrectionDecisions
                     }
                 }
 
-                $out[$r->id][] = ['id' => $s->id, 'kind' => $s->kind, 'refund_id' => $s->refundId(), 'held_minor' => $undecided[$s->id], 'targets' => $targets];
+                $out[$r->id][] = ['id' => $s->id, 'kind' => $s->kind, 'refund_id' => $s->refundId(), 'held_minor' => $undecided[$s->id],
+                    'hands_over_minor' => match (true) {
+                        // A refund is followed as one, and a credit applied to the document was never money.
+                        in_array($s->kind, [Settlement::REFUND, Settlement::APPLIED], true) => 0,
+                        $refundId !== null && isset($failed[$refundId]) => $undecided[$s->id],
+                        default => min($undecided[$s->id], $s->heldMinor() - $s->heldRefundMinor()),
+                    }, 'targets' => $targets];
             }
         }
 

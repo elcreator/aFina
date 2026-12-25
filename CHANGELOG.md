@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Changed: releasing money that is no aFina refund from a withdrawn correction is now a
+  [hand-over to external settlement](docs/legal-documents.md#decisions-by-hand), never a confirmation that it was returned:
+  in the stored decision, `CorrectionDecisions::history()`, `SettlementRecord::$handedOverMinor` and the Documents tab. It needs a
+  reason: `CorrectionDecisions::release()` without a note is refused with `reason_required`. When the duty closes, and the
+  release of an aFina refund, do not change.
+- Added: `CorrectionDecisions::history()` tells the settlement decided about (`settlement`: id, kind and ref),
+  `handed_over_minor` and whether the reason was recorded (`reason`). Migration
+  `2027_01_17_000002_add_afina_correction_hand_overs` (column `handed_over_minor` of
+  `afina_document_correction_decisions`) fills earlier releases from what was stored; they show "reason not recorded".
 - Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)
   on the Documents tab (permission `afina_refund`): to a correction of the same document that stands, up to what it owes, or
   to none, which makes an aFina refund `correction_due` again. Both are kept as decisions with who took them.

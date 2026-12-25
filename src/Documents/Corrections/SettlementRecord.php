@@ -10,6 +10,8 @@ namespace Elcreator\aFina\Documents\Corrections;
  * `identifiedMinor` how much of it is that refund: less than the amount when it took over from one the refund covered.
  * `freedMinor` is the part of it that a withdrawn correction no longer holds: taken over by another correction or released;
  * `freedRefundMinor` is how much of that part was the aFina refund.
+ * `handedOverMinor` is the part of `freedMinor` a person handed over to external settlement: aFina follows that money no
+ * further. It is no confirmation that it was returned, whatever `status` says about the time before.
  */
 final readonly class SettlementRecord
 {
@@ -32,6 +34,7 @@ final readonly class SettlementRecord
         public int $freedMinor = 0,
         public int $identifiedMinor = 0,
         public int $freedRefundMinor = 0,
+        public int $handedOverMinor = 0,
     ) {
     }
 

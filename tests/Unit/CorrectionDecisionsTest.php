@@ -26,6 +26,7 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 beforeEach(function () {
@@ -301,7 +302,7 @@ it('moves the settlement of a withdrawn correction to one that stands, up to wha
     $args = fn (array $more = []): array => $more + ['correction' => $old->id, 'seen' => ($this->seen)($old->id), 'settlement' => $settlement, 'target' => $new->id, 'confirm' => '1'];
 
     // Neither a reservation nor a debit can take it.
-    expect($this->decisions->options($this->invoice)[$old->id]['held'])->toBe([['id' => $settlement, 'kind' => Settlement::REFUND, 'refund_id' => $refund, 'held_minor' => 5000,
+    expect($this->decisions->options($this->invoice)[$old->id]['held'])->toBe([['id' => $settlement, 'kind' => Settlement::REFUND, 'refund_id' => $refund, 'held_minor' => 5000, 'hands_over_minor' => 0,
         'targets' => [['correction' => $new->id, 'key' => 'cn-new', 'document_id' => null, 'takes_minor' => 3000]]]])
         ->and(afinaDecisionRefused(fn () => $admin->move($args(['target' => $debit->id]))))->toBe('target_unknown')
         ->and(afinaDecisionRefused(fn () => $admin->move($args(['settlement' => (string) Str::uuid()]))))->toBe('settlement_unknown')
@@ -490,7 +491,7 @@ it('asks only about the part of a partly identified external refund that no stan
         ->and(($this->duties)())->toContain([CorrectionDuty::REVIEW, 200, 'withdrawn_settled']);
 
     $action === 'move' ? $this->decisions->move($old->id, $external->id, $new->id, ($this->seen)($old->id), 'manager:7')
-        : $this->decisions->release($old->id, $external->id, ($this->seen)($old->id), 'manager:7');
+        : $this->decisions->release($old->id, $external->id, ($this->seen)($old->id), 'manager:7', 'Settled by the accountant');
     $left = ($this->find)($old->id)->settlements[0];
 
     // The identified part keeps its refund on the withdrawn correction, and no correction is due for it.
@@ -509,14 +510,17 @@ it('asks about all of an identified external refund again once the refund that s
 
     // The 7.00 did go back outside aFina, whatever became of the refund: they can settle the other credit now.
     expect(($this->duties)())->toBe([[CorrectionDuty::REVIEW, 700, 'withdrawn_settled'], [CorrectionDuty::SETTLE, 500, null]])
-        ->and($this->decisions->options($this->invoice)[$old->id]['held'])->toBe([['id' => $external->id, 'kind' => Settlement::EXTERNAL_REFUND, 'refund_id' => $refund, 'held_minor' => 700,
+        ->and($this->decisions->options($this->invoice)[$old->id]['held'])->toBe([['id' => $external->id, 'kind' => Settlement::EXTERNAL_REFUND, 'refund_id' => $refund, 'held_minor' => 700, 'hands_over_minor' => 700,
             'targets' => [['correction' => $other->id, 'key' => 'cn-other', 'document_id' => null, 'takes_minor' => 500]]]]);
 
     $this->decisions->move($old->id, $external->id, $other->id, ($this->seen)($old->id), 'manager:7');
-    $this->decisions->release($old->id, $external->id, ($this->seen)($old->id), 'manager:7');
+    // None of it is money of the failed refund, so all of the rest is handed over.
+    expect($this->decisions->options($this->invoice)[$old->id]['held'][0]['hands_over_minor'])->toBe(200);
+    $this->decisions->release($old->id, $external->id, ($this->seen)($old->id), 'manager:7', 'Settled by the accountant');
 
     expect(($this->duties)())->toBe([])
-        ->and(array_column($this->decisions->history([$old->id])[$old->id], 'amount_minor'))->toBe([500, 200]);
+        ->and(array_column($this->decisions->history([$old->id])[$old->id], 'amount_minor'))->toBe([500, 200])
+        ->and(array_column($this->decisions->history([$old->id])[$old->id], 'handed_over_minor'))->toBe([null, 200]);
 });
 
 it('shows the forms of a withdrawn correction with afina_refund only, and decides from the page', function () {
@@ -537,6 +541,137 @@ it('shows the forms of a withdrawn correction with afina_refund only, and decide
         ->and((string) $released->headers->get('Location'))->toContain('notice=correction_released')
         ->and(($this->page)())->toContain('moved to another correction:')->toContain('released from this correction:')->toContain('50.00 EUR moved or released')
         ->toContain('Money returned without a correction')->not->toContain('withdrawn_settled')->not->toContain('aFina::global.');
+});
+
+/** A withdrawn credit of 24.60 settled by money that is no aFina refund. */
+function afinaDecisionOutside(object $test, string $kind = Settlement::EXTERNAL_REFUND, ?string $ref = 'bank-1'): CorrectionRecord
+{
+    $note = afinaDecisionNote($test->invoice, 'cn-out', 2000, 460);
+    $credit = $test->ledger->record(new Correction($test->invoice, 'efaktura', 'cn-out', 'EUR', documentId: $note));
+    $test->ledger->settle($credit->id, new Settlement($kind, $ref ?? $test->invoice, 2460, 'EUR', '2027-01-14', 'statement 1', 'efaktura'));
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-15T08:00:00.000Z'));
+
+    return $test->ledger->withdraw($credit->id, 'issuer_voided');
+}
+
+it('hands money outside aFina over to external settlement, with a reason, and tells no return of it', function (string $kind) {
+    $old = afinaDecisionOutside($this, $kind);
+    $settlement = $old->settlements[0]->id;
+    $before = ($this->money)();
+    $admin = ($this->admin)();
+    $args = fn (array $more = []): array => $more + ['correction' => $old->id, 'seen' => ($this->seen)($old->id), 'settlement' => $settlement, 'confirm' => '1'];
+
+    expect($this->decisions->options($this->invoice)[$old->id]['held'][0]['hands_over_minor'])->toBe(2460)
+        ->and(afinaDecisionRefused(fn () => $admin->release($args())))->toBe('reason_required')
+        ->and(afinaDecisionRefused(fn () => $admin->release($args(['reason' => '  ']))))->toBe('reason_required')
+        ->and(afinaDecisionRefused(fn () => $this->decisions->release($old->id, $settlement, ($this->seen)($old->id), 'manager:7', ' ')))->toBe('reason_required')
+        ->and(DB::table('afina_document_correction_moves')->count() + DB::table('afina_document_correction_decisions')->count())->toBe(0)
+        ->and($admin->release($args(['reason' => 'The bank settles it']))['handed_over_minor'])->toBe(2460);
+
+    $decision = $this->decisions->history([$old->id])[$old->id][0];
+    $left = ($this->find)($old->id)->settlements[0];
+
+    // The duty closes as it did; all that was decided can be read back from the decision.
+    expect(($this->duties)())->toBe([])
+        ->and(($this->money)())->toBe($before)
+        ->and((int) DB::table('afina_document_correction_decisions')->value('handed_over_minor'))->toBe(2460)
+        ->and([$left->heldMinor(), $left->freedMinor, $left->handedOverMinor])->toBe([0, 2460, 2460])
+        ->and(array_diff_key($decision, ['at' => 1]))->toBe(['action' => 'release', 'amount_minor' => 2460, 'currency' => 'EUR', 'reason_code' => null, 'evidence' => 'statement 1',
+            'note' => 'The bank settles it', 'actor' => 'manager:5', 'target' => null, 'settlement' => ['id' => $settlement, 'kind' => $kind, 'ref' => 'bank-1'],
+            'handed_over_minor' => 2460, 'reason' => CorrectionDecisions::REASON_RECORDED])
+        ->and($decision['at'])->not->toBe('');
+})->with([Settlement::EXTERNAL_REFUND, Settlement::RETAINED]);
+
+it('returns the released settlement with what was handed over', function () {
+    $old = afinaDecisionOutside($this);
+
+    expect($this->decisions->release($old->id, $old->settlements[0]->id, ($this->seen)($old->id), 'manager:7', 'By the bank')->handedOverMinor)->toBe(2460);
+});
+
+it('hands over nothing of an aFina refund, nor of a credit applied to the document, and asks no reason for them', function () {
+    $refund = afinaDecisionWithdrawn($this, afinaDecisionRefund($this->payment, 5000));
+    $released = $this->decisions->release($refund->id, $refund->settlements[0]->id, ($this->seen)($refund->id), 'manager:7');
+
+    expect($released->handedOverMinor)->toBe(0)
+        ->and(array_column($this->decisions->history([$refund->id])[$refund->id], 'reason', 'handed_over_minor'))->toBe([0 => null])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::CORRECT, 5000, null]]);
+
+    $applied = afinaDecisionOutside($this, Settlement::APPLIED, null);
+
+    expect($this->decisions->release($applied->id, $applied->settlements[0]->id, ($this->seen)($applied->id), 'manager:7')->handedOverMinor)->toBe(0);
+});
+
+it('hands over only the part of a settlement that is not the refund it was identified as', function () {
+    [$old, $external, , $withdraw] = afinaDecisionPartlyIdentified($this);
+    $withdraw();
+
+    expect($this->decisions->options($this->invoice)[$old->id]['held'][0]['hands_over_minor'])->toBe(200)
+        ->and(($this->page)())->toContain('Hand over 2.00 EUR to external settlement')->toContain('The other 5.00 EUR is a refund made through aFina')
+        ->and(afinaDecisionRefused(fn () => $this->decisions->release($old->id, $external->id, ($this->seen)($old->id), 'manager:7')))->toBe('reason_required');
+
+    $this->decisions->release($old->id, $external->id, ($this->seen)($old->id), 'manager:7', 'By the bank');
+    $decision = $this->decisions->history([$old->id])[$old->id][0];
+
+    expect([$decision['amount_minor'], $decision['handed_over_minor']])->toBe([700, 200])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::CORRECT, 500, null]])
+        ->and(($this->page)())->toContain('handed over to external settlement: 2.00 EUR')->toContain('released from this correction: 5.00 EUR');
+});
+
+it('says on the page that aFina follows handed over money no further and does not confirm its return', function () {
+    $old = afinaDecisionOutside($this);
+    $form = ($this->page)();
+
+    expect($form)->toContain('Hand over 24.60 EUR to external settlement: aFina follows this money no further and does not confirm that it was returned.')
+        ->toMatch('/name="reason" maxlength="500"\s+required/');
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::REFUND]);
+    $fields = ['return' => 'tab=documents&number=FA-2027-0001', 'correction' => $old->id, 'seen' => ($this->seen)($old->id), 'settlement' => $old->settlements[0]->id, 'confirm' => '1'];
+    $refused = afinaManagerPost('correctionRelease', $fields);
+    $done = afinaManagerPost('correctionRelease', $fields + ['reason' => 'By the bank']);
+
+    expect($refused->getStatusCode())->toBe(409)
+        ->and((string) $refused->getContent())->toContain('Give a reason: this money is handed over')
+        ->and((string) $done->headers->get('Location'))->toContain('notice=correction_handed_over');
+
+    $viewer = ($this->page)([Permissions::VIEW]);
+    $reader = ($this->page)([Permissions::VIEW, Permissions::DOCUMENTS]);
+
+    // Neither "settled" nor "released": and what a person wrote only with the documents permission.
+    expect($viewer)->toContain('handed over to external settlement: 24.60 EUR')->toContain('24.60 EUR handed over to external settlement; aFina does not confirm that it was returned')
+        ->not->toContain('>settled</span>')->not->toContain('released from this correction')->not->toContain('moved or released')->not->toContain('withdrawn_settled')
+        ->not->toContain('bank-1')->not->toContain('By the bank')->not->toContain('reason not recorded')->not->toContain('aFina::global.')
+        ->and($reader)->toContain('<code>bank-1</code>')->toContain('By the bank');
+});
+
+it('keeps releases made before hand-overs were told readable, without inventing a reason', function () {
+    $migration = require afinaPath('database/migrations/2027_01_17_000002_add_afina_correction_hand_overs.php');
+    $outside = afinaDecisionOutside($this);
+    [$partly, $external, , $withdraw] = afinaDecisionPartlyIdentified($this);
+    $withdraw();
+    Schema::table('afina_document_correction_decisions', static fn ($t) => $t->dropColumn('handed_over_minor'));
+
+    // Before the migration a release works and tells no hand-over.
+    $this->decisions->release($outside->id, $outside->settlements[0]->id, ($this->seen)($outside->id), 'manager:7', 'By the bank');
+    $this->decisions->release($partly->id, $external->id, ($this->seen)($partly->id), 'manager:7', 'By the bank');
+    $told = fn (string $id): array => array_map(static fn (array $d) => [$d['amount_minor'], $d['handed_over_minor'], $d['reason'], $d['note']], $this->decisions->history([$id])[$id]);
+
+    expect($told($outside->id))->toBe([[2460, null, null, 'By the bank']])
+        ->and(($this->find)($outside->id)->settlements[0]->handedOverMinor)->toBe(0);
+
+    // An older aFina asked for no reason.
+    DB::table('afina_document_correction_decisions')->update(['note' => null]);
+    $migration->up();
+    $migration->up();
+
+    expect($told($outside->id))->toBe([[2460, 2460, CorrectionDecisions::REASON_NOT_RECORDED, null]])
+        ->and($told($partly->id))->toBe([[700, 200, CorrectionDecisions::REASON_NOT_RECORDED, null]])
+        ->and(($this->find)($outside->id)->settlements[0]->handedOverMinor)->toBe(2460)
+        ->and(($this->page)([Permissions::VIEW]))->toContain('reason not recorded')->toContain('handed over to external settlement: 24.60 EUR');
+
+    // Erased, nobody can tell whether there was one.
+    DB::table('afina_documents')->where('uuid', $this->invoice)->update(['restricted_at' => '2027-01-15 09:00:00']);
+
+    expect($told($outside->id)[0][2])->toBe(CorrectionDecisions::REASON_NOT_KEPT);
 });
 
 it('records only the first of two people settling the same credit at once', function () {

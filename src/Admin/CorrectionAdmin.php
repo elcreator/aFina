@@ -27,7 +27,7 @@ use Psr\Log\LoggerInterface;
 /**
  * The corrections of documents on the manager's Documents tab: where they stand, what is still owed around them, and a
  * person's decisions about them ({@see CorrectionDecisions}). Reading needs afina_view, a decision afina_refund and a
- * confirmation; its reason may be left out. Decisions are taken in the manager only, never by an agent, and the actor is
+ * confirmation; its reason may be left out, except when money is handed over to external settlement. Decisions are taken in the manager only, never by an agent, and the actor is
  * always the signed-in manager. No decision moves money.
  */
 final class CorrectionAdmin
@@ -77,7 +77,7 @@ final class CorrectionAdmin
                 'duties' => array_map(static fn (CorrectionDuty $d) => get_object_vars($d), $position->duties),
                 'corrections' => array_map(fn (CorrectionRecord $r) => $this->shown($r, $personal) + [
                     'options' => $options[$r->id] ?? null,
-                    'decisions' => array_map(static fn (array $d) => $personal ? $d : array_diff_key($d, ['evidence' => 1, 'note' => 1, 'actor' => 1]), $history[$r->id] ?? []),
+                    'decisions' => array_map(static fn (array $d) => self::decided($d, $personal), $history[$r->id] ?? []),
                 ], $position->corrections),
                 'numbers' => $this->numbers($position->corrections, $position->duties),
             ];
@@ -178,10 +178,11 @@ final class CorrectionAdmin
     }
 
     /**
-     * The money a withdrawn correction still holds belongs to no correction of the document.
+     * The money a withdrawn correction still holds belongs to no correction of the document. Money that is no aFina refund
+     * is handed over to external settlement, for which the reason is required.
      *
      * @param array<string, mixed> $a correction, seen, settlement, reason, confirm
-     * @return array{correction: string, settlement: string}
+     * @return array{correction: string, settlement: string, handed_over_minor: int}
      */
     public function release(array $a): array
     {
@@ -189,7 +190,9 @@ final class CorrectionAdmin
         $settlement = strtolower($this->needed($a, 'settlement', 36));
         $this->decide('release', $id, $a, fn (CorrectionDecisions $d) => $d->release($id, $settlement, $seen, $this->access->actorId(), $note));
 
-        return ['correction' => $id, 'settlement' => $settlement];
+        $history = $this->decisions()->history([$id])[$id] ?? [];
+
+        return ['correction' => $id, 'settlement' => $settlement, 'handed_over_minor' => (int) (end($history)['handed_over_minor'] ?? 0)];
     }
 
     /**
@@ -266,6 +269,29 @@ final class CorrectionAdmin
         return $amount > 0 ? $amount : throw AdminFailure::invalid('amount', "amount is a decimal number above zero in {$record->currency}, such as 50.00.");
     }
 
+    /** Whether the ref of this kind is an id of aFina: that of other money is text of a person or package, as its evidence is. */
+    private static function ownRef(string $kind): bool
+    {
+        return in_array($kind, [Settlement::REFUND, Settlement::OFFSET, Settlement::APPLIED], true);
+    }
+
+    /**
+     * @param array<string, mixed> $d one entry of CorrectionDecisions::history()
+     * @return array<string, mixed>
+     */
+    private static function decided(array $d, bool $personal): array
+    {
+        if ($personal) {
+            return $d;
+        }
+
+        if ($d['settlement'] !== null && !self::ownRef($d['settlement']['kind'])) {
+            $d['settlement']['ref'] = null;
+        }
+
+        return array_diff_key($d, ['evidence' => 1, 'note' => 1, 'actor' => 1]);
+    }
+
     /** @return array<string, mixed> */
     private function shown(CorrectionRecord $r, bool $personal): array
     {
@@ -288,9 +314,8 @@ final class CorrectionAdmin
             'replaced_by' => $r->replacedBy,
             'settlements' => array_map(static fn (SettlementRecord $s) => [
                 'id' => $s->id, 'kind' => $s->kind, 'amount_minor' => $s->amountMinor, 'currency' => $s->currency, 'status' => $s->status, 'settled_on' => $s->settledOn,
-                'freed_minor' => $s->freedMinor, 'identified_as' => $s->identifiedAs, 'identified_minor' => $s->identifiedMinor,
-                // The ref of money outside aFina is text of a person or package, as its evidence is.
-                'ref' => $personal || in_array($s->kind, [Settlement::REFUND, Settlement::OFFSET, Settlement::APPLIED], true) ? $s->ref : null,
+                'freed_minor' => $s->freedMinor, 'handed_over_minor' => $s->handedOverMinor, 'identified_as' => $s->identifiedAs, 'identified_minor' => $s->identifiedMinor,
+                'ref' => $personal || self::ownRef($s->kind) ? $s->ref : null,
             ] + ($personal ? ['evidence' => $s->evidence, 'actor' => $s->actor] : []), $r->settlements),
         ] + ($personal ? ['evidence' => $r->evidence, 'actor' => $r->withdrawnBy ?? $r->actor] : []);
     }

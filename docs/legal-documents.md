@@ -178,7 +178,7 @@ any order. aFina keeps what a correction changes apart from the money that settl
 The Documents tab shows the corrections of a document with their status, route, amount, correcting document, settlements
 and open duties. Evidence, notes and who decided show with `afina_documents_view` only. A manager with `afina_refund`
 closes what no package can (`Documents\Corrections\CorrectionDecisions`), each time with a confirmation of the amounts and
-a note that may stay empty:
+a note that may stay empty, except for a hand-over to external settlement:
 
 - **What settled a credit** (`settlement_due`): a confirmed aFina refund of the document's payments that other corrections
   have not used up, money returned outside aFina with its day and evidence, or what the document itself still had open.
@@ -192,9 +192,18 @@ a note that may stay empty:
   moves it to an issued correction of the same document and direction, as much as that one still owes and, for an aFina
   refund or the part of other money identified as one, no more than the refund has left; that correction is settled by the same refund,
   evidence, balance or document, with the person as actor. *It belongs to no correction*
-  releases what is left: an aFina refund then shows as `correction_due` again, while aFina follows no other money
-  further (a refund outside aFina, a balance, a payment), and the page says so. The withdrawn correction keeps the
-  settlement in its history, with how much of it was moved or released.
+  releases what is left. An aFina refund then shows as `correction_due` again. Any other money (a refund outside aFina, a
+  balance, an offset, a payment) is **handed over to external settlement**: the duty closes, but aFina follows that money no
+  further and does not confirm that it was returned, and the page says so. The reason is required for it
+  (`reason_required`). When only a part is an aFina refund, only the rest is handed over. A credit applied to the
+  document itself was never money, so its release is no hand-over. The withdrawn correction keeps the
+  settlement in its history, with how much of it was moved, released or handed over.
+
+`CorrectionDecisions::history()` tells all of a hand-over: `handed_over_minor` and the currency, the reason (`note`), who
+(`actor`) and when (`at`), the evidence, and the settlement's `id`, `kind` and `ref`. `reason` is `recorded`, `not_recorded`
+for a release made before a reason was asked for, or `not_kept` once the personal data of the document was erased.
+`SettlementRecord::$handedOverMinor` is the sum for a settlement; its `status` stays what it was before the
+withdrawal and says nothing about the hand-over.
 
 Each decision is kept with the manager (`manager:<id>`), the amount and the time. It is checked under the original's lock
 against what the page showed: when the correction, a refund or the open amount changed meanwhile, it is refused (`changed`)

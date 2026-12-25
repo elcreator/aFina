@@ -58,7 +58,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'correction_moved', 'correction_released', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
+        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'correction_moved', 'correction_released', 'correction_handed_over', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
         'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
@@ -245,9 +245,11 @@ final class ModuleController
 
     public function correctionRelease(Request $request): HttpResponse
     {
-        return $this->change($request, 'documents', static fn (Operations $o, array $in) => [
-            $o->correctionAdmin()->release(self::pick($in, ['correction', 'seen', 'settlement', 'reason', 'confirm'])), 'correction_released',
-        ]);
+        return $this->change($request, 'documents', static function (Operations $o, array $in) {
+            $done = $o->correctionAdmin()->release(self::pick($in, ['correction', 'seen', 'settlement', 'reason', 'confirm']));
+
+            return [$done, $done['handed_over_minor'] > 0 ? 'correction_handed_over' : 'correction_released'];
+        });
     }
 
     /** Records what the owner says about professional advice; it changes no setting and no answer of a check. */

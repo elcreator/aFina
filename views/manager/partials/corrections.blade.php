@@ -40,11 +40,12 @@
                     <td class="num">{{ $ui->money($r['net_minor'], $r['currency']) }}</td>
                     <td class="af-small">
                         @foreach($r['settlements'] as $s)
-                            <div>{{ $ui->t('ui_settlement_' . $s['kind']) }} {{ $ui->money($s['amount_minor'], $s['currency']) }} <span class="af-badge {{ $statusTone[$s['status']] ?? '' }}">{{ $ui->t('ui_settlement_status_' . $s['status']) }}</span>@if($s['settled_on'] !== null) {{ $s['settled_on'] }}@endif
-                                @if($s['ref'] !== null)<code>{{ $s['ref'] }}</code>@endif @if($s['identified_as'] !== null){{ $s['identified_minor'] < $s['amount_minor'] ? $ui->t('ui_correction_identified_part', ['amount' => $ui->money($s['identified_minor'], $s['currency'])]) : $ui->t('ui_correction_identified_as') }} <code>{{ $s['identified_as'] }}</code>@endif @if($s['freed_minor'] > 0)<span class="af-muted">{{ $ui->t('ui_correction_freed', ['amount' => $ui->money($s['freed_minor'], $s['currency'])]) }}</span>@endif @if(($s['evidence'] ?? null) !== null && $s['evidence'] !== $s['ref']){{ $s['evidence'] }}@endif @if($s['actor'] ?? null)<span class="af-muted">{{ $s['actor'] }}</span>@endif</div>
+                            <div>{{ $ui->t('ui_settlement_' . $s['kind']) }} {{ $ui->money($s['amount_minor'], $s['currency']) }} @if($s['handed_over_minor'] === 0)<span class="af-badge {{ $statusTone[$s['status']] ?? '' }}">{{ $ui->t('ui_settlement_status_' . $s['status']) }}</span>@endif @if($s['settled_on'] !== null) {{ $s['settled_on'] }}@endif
+                                @if($s['ref'] !== null)<code>{{ $s['ref'] }}</code>@endif @if($s['identified_as'] !== null){{ $s['identified_minor'] < $s['amount_minor'] ? $ui->t('ui_correction_identified_part', ['amount' => $ui->money($s['identified_minor'], $s['currency'])]) : $ui->t('ui_correction_identified_as') }} <code>{{ $s['identified_as'] }}</code>@endif @if($s['freed_minor'] > $s['handed_over_minor'])<span class="af-muted">{{ $ui->t('ui_correction_freed', ['amount' => $ui->money($s['freed_minor'] - $s['handed_over_minor'], $s['currency'])]) }}</span>@endif @if($s['handed_over_minor'] > 0)<span class="af-muted">{{ $ui->t('ui_correction_handed_over', ['amount' => $ui->money($s['handed_over_minor'], $s['currency'])]) }}</span>@endif @if(($s['evidence'] ?? null) !== null && $s['evidence'] !== $s['ref']){{ $s['evidence'] }}@endif @if($s['actor'] ?? null)<span class="af-muted">{{ $s['actor'] }}</span>@endif</div>
                         @endforeach
                         @foreach($r['decisions'] as $x)
-                            <div class="af-muted">{{ $ui->time($x['at']) }} · {{ $ui->t('ui_correction_decision_' . $x['action']) }} {{ $ui->money($x['amount_minor'], $x['currency']) }}@if($x['target'] !== null) → <code>{{ $keys[$x['target']] ?? $x['target'] }}</code>@endif @if($x['reason_code'] !== null) · {{ $ui->t('ui_correction_reason_' . $x['reason_code']) }}@endif @if($x['actor'] ?? null) · {{ $x['actor'] }}@endif @if($x['note'] ?? null) · {{ $x['note'] }}@endif</div>
+                            @php($handedOver = $x['handed_over_minor'] ?? 0)
+                            <div class="af-muted">{{ $ui->time($x['at']) }} · @if($handedOver > 0){{ $ui->t('ui_correction_decision_hand_over') }} {{ $ui->money($handedOver, $x['currency']) }} ({{ $ui->t('ui_settlement_' . $x['settlement']['kind']) }}@if($x['settlement']['ref'] !== null) <code>{{ $x['settlement']['ref'] }}</code>@endif)@if($x['amount_minor'] > $handedOver) · @endif @endif @if($x['amount_minor'] > $handedOver){{ $ui->t('ui_correction_decision_' . $x['action']) }} {{ $ui->money($x['amount_minor'] - $handedOver, $x['currency']) }}@endif @if($x['target'] !== null) → <code>{{ $keys[$x['target']] ?? $x['target'] }}</code>@endif @if($x['reason_code'] !== null) · {{ $ui->t('ui_correction_reason_' . $x['reason_code']) }}@endif @if($x['actor'] ?? null) · {{ $x['actor'] }}@endif @if($x['note'] ?? null) · {{ $x['note'] }}@endif @if(in_array($x['reason'], ['not_recorded', 'not_kept'], true)) · {{ $ui->t('ui_correction_reason_' . $x['reason']) }}@endif</div>
                         @endforeach
                     </td>
                     <td>
@@ -116,7 +117,13 @@
                                 <form class="af-form" method="post" action="{{ $ui->action('documents/corrections/release') }}">
                                     @include('aFina::manager.partials.correction-fields', ['with' => null])
                                     <input type="hidden" name="settlement" value="{{ $h['id'] }}">
-                                    @include('aFina::manager.partials.correction-confirm', ['text' => $ui->t($h['refund_id'] !== null ? 'ui_correction_release_refund_confirm' : 'ui_correction_release_confirm', ['amount' => $ui->money($h['held_minor'], $r['currency'])]), 'button' => 'ui_correction_release'])
+                                    @if($h['hands_over_minor'] > 0)
+                                        @php($rest = $h['held_minor'] - $h['hands_over_minor'])
+                                        @include('aFina::manager.partials.correction-confirm', ['text' => $ui->t('ui_correction_hand_over_confirm', ['amount' => $ui->money($h['hands_over_minor'], $r['currency'])])
+                                            . ($rest > 0 ? ' ' . $ui->t('ui_correction_hand_over_refund', ['amount' => $ui->money($rest, $r['currency'])]) : ''), 'button' => 'ui_correction_hand_over', 'reasonNeeded' => true])
+                                    @else
+                                        @include('aFina::manager.partials.correction-confirm', ['text' => $ui->t($h['refund_id'] !== null ? 'ui_correction_release_refund_confirm' : 'ui_correction_release_confirm', ['amount' => $ui->money($h['held_minor'], $r['currency'])]), 'button' => 'ui_correction_release'])
+                                    @endif
                                 </form>
                             </details>
                         @endforeach
