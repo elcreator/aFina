@@ -454,6 +454,20 @@ final class SettlementLedger
         $open = $reviews->whereNull('closed_at')->first();
 
         if ($open !== null && $findings !== [] && $open->findings_hash === $hash) {
+            // The movements a finding names are no part of its hash, and a review opened before they were named has none.
+            $stored = SettlementQueries::decode($open->findings);
+            $named = $stored;
+
+            foreach ($findings as $code => $finding) {
+                if (isset($finding['movements'])) {
+                    $named[$code]['movements'] = $finding['movements'];
+                }
+            }
+
+            if ($named !== $stored) {
+                $db->table(SettlementQueries::REVIEWS)->where('id', $open->id)->update(['findings' => json_encode($named, JSON_THROW_ON_ERROR)]);
+            }
+
             return;
         }
 

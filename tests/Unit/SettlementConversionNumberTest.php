@@ -105,3 +105,17 @@ it('shows the number in a review apart from a rate', function () {
         '1.6: number given by the provider, currency not named; txn_6',
     ]);
 });
+
+it('names the movements of a review opened before they were named, without replacing it', function () {
+    (new Elcreator\aFina\aFinaServiceProvider($this->app))->register();
+    $read = fn (int $hour) => ($this->read)(['fee' => '', 'net' => afinaSettleMoney('90'), 'conversionNumber' => new ConversionNumber('0.92')], $hour);
+    $read(8);
+    $review = DB::table('afina_settlement_reviews')->whereNull('closed_at')->sole();
+    $legacy = array_map(static fn (array $f): array => array_diff_key($f, ['movements' => true]), json_decode($review->findings, true));
+    DB::table('afina_settlement_reviews')->where('id', $review->id)->update(['findings' => json_encode($legacy)]);
+
+    $read(9);
+    $details = $this->app->make(ReviewSources::class)->get(SettlementReviews::KEY)->find((string) $review->id)?->toArray()['details'];
+
+    expect($details)->toHaveKey('conversion_number.1')->and(DB::table('afina_settlement_reviews')->pluck('id')->all())->toBe([$review->id]);
+});
