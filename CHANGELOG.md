@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Changed: only a person decides to post on the original day (`post_original` of the `periods` review), and after a person
-  undid an agent's decision only a person decides about that posting. `afina.review.list` marks these actions `people_only`,
-  and `PeriodRegistry` refuses an agent itself. See [who may decide](docs/accounting-periods.md#who-may-decide).
+  undid an agent's decision only people decide about that posting from then on, also in reviews opened later.
+  `afina.review.list` marks these actions `people_only`, and `PeriodRegistry` refuses an agent itself.
+  See [who may decide](docs/accounting-periods.md#who-may-decide).
 - Changed: the reason and evidence in the `agent_decisions` review need `afina_manage`; `afina_view` alone sees that they
   exist. A package marks such details of its own with `ReviewItem::$written` (feature `written_details`).
 - Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)

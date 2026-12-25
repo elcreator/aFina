@@ -393,8 +393,71 @@ it('lets only a person decide after an undo, whatever code the review has', func
     }
 
     $posting = $periods->decide((int) $item['id'], PeriodReviews::LINK_EXTERNAL, 'manager:7', 'checked', ['reference' => 'JE-8']);
-    expect($posting->status)->toBe(PostingRecord::EXTERNAL)->and($posting->undone)->toBeFalse();
+    expect($posting->status)->toBe(PostingRecord::EXTERNAL)->and($posting->undone)->toBeTrue();
 })->with([PeriodRegistry::LOCKED, PeriodRegistry::REFUSED, PeriodRegistry::UNKNOWN, PeriodRegistry::UNDONE]);
+
+it('leaves a posting to people for good once a person undid an agent there', function (string $code) {
+    $periods = afinaDecisionsSite($this);
+    $report = fn (string $through) => $periods->report($this->ledger, Period::lockedThrough($through), 'Europe/Bratislava', 'zoho_transaction_lock');
+    $act = fn (string $action) => afinaMcpCall(ReviewActTool::class, afinaActArguments(afinaListed(PeriodReviews::KEY)['id'])[$action]);
+    $other = $periods->plan(new PostingPlan(ledger: $this->ledger, eventKey: 'credit_note:refund:18', purpose: 'credit_note', dates: $this->plan->dates, adjustable: true));
+    $report('2026-12-31');
+    $act(PeriodReviews::LINK_EXTERNAL);
+    $periods->settle((int) afinaListed(AgentDecisions::KEY)['id'], AgentDecisions::UNDO, 'manager:7', 'wrong');
+    $id = $periods->plan($this->plan)->id;
+    $review = fn (): int => (int) DB::table('afina_posting_reviews as r')->join('afina_postings as p', 'p.id', '=', 'r.posting_id')->where('p.uuid', $id)->whereNull('r.closed_at')->value('r.id');
+    $adjust = fn (string $day, string $actor) => $periods->decide($review(), PeriodReviews::POST_ADJUSTMENT, $actor, 'checked', ['date' => $day, 'evidence' => 'mail']);
+    $decided = $adjust('2027-01-20', 'manager:7');
+
+    // The person's decision is followed as any other, and does not hand the posting back to agents.
+    expect($decided->ready())->toBeTrue()->and($decided->heldUntil)->toBeNull()->and($decided->agentDecision)->toBeNull()->and($decided->undone)->toBeTrue();
+
+    if ($code === PeriodRegistry::REFUSED) {
+        $sent = $periods->begin($id);
+        expect($sent->sending())->toBeTrue();
+        $periods->rejected($id, $sent->key, 'transaction_locked');
+    } else {
+        $report('2027-01-31');
+        expect($periods->begin($id)->waiting())->toBeTrue();
+    }
+
+    $items = array_column(afinaMcpCall(ReviewsTool::class, ['source' => PeriodReviews::KEY])['data']['sources'][0]['items'], null, 'id');
+    $item = $items[$review()];
+    $offered = afinaPeopleOnly($item);
+    expect($item['code'])->toBe($code)->and($offered)->toHaveKeys([PeriodReviews::POST_ADJUSTMENT, PeriodReviews::LINK_EXTERNAL])->not->toContain(false);
+
+    foreach (array_intersect_key(afinaActArguments((string) $item['id']), $offered) as $action => $arguments) {
+        $answer = afinaMcpCall(ReviewActTool::class, $arguments);
+        expect($answer['ok'])->toBeFalse()->and($answer['data']['message'])->toContain('Only a person')
+            ->and(fn () => $periods->decide((int) $item['id'], $action, 'mcp:5', '', $arguments['inputs']))->toThrow(ReviewException::class, 'nly a person');
+    }
+
+    // The other posting of the ledger stays open to agents.
+    unset($items[$item['id']]);
+    expect(afinaPeopleOnly(array_values($items)[0])[PeriodReviews::LINK_EXTERNAL])->toBeFalse()
+        ->and($this->app->make(PeriodQueries::class)->find($other->id)->undone)->toBeFalse()
+        ->and($adjust('2027-02-03', 'manager:7')->undone)->toBeTrue()->and($this->app->make(PeriodQueries::class)->find($id)->undone)->toBeTrue();
+})->with([PeriodRegistry::REFUSED, PeriodRegistry::LOCKED]);
+
+it('lets an agent decide again after a person confirmed its decision', function () {
+    $posting = afinaDecided($this, PeriodReviews::POST_ADJUSTMENT);
+    $this->decisions->resolveWith($this->decisions->open(1)[0]->id, AgentDecisions::CONFIRM, 'manager:7', 'fine');
+    $sent = $this->periods->begin($posting->id);
+    $this->periods->rejected($sent->id, $sent->key, 'transaction_locked');
+    afinaDecideOpen($this, PeriodReviews::LINK_EXTERNAL);
+
+    expect($this->queries->find($posting->id)->status)->toBe(PostingRecord::EXTERNAL)->and($this->queries->find($posting->id)->undone)->toBeFalse();
+});
+
+it('reads with a lock whether a person undid an agent when an agent decides', function () {
+    afinaBooks($this, '2026-12-31');
+    $this->periods->plan($this->plan);
+    $review = (int) $this->reviews->open(1)[0]->id;
+    $grammar = afinaUnlockedReads();
+    $this->periods->decide($review, PeriodReviews::LINK_EXTERNAL, 'mcp:5', '', ['reference' => 'JE-7']);
+
+    expect(implode(' ', $grammar->unlocked))->not->toContain('afina_posting_decisions');
+});
 
 it('shows the reason and evidence of a decision only to accounts that manage', function () {
     $periods = afinaDecisionsSite($this);
