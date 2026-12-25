@@ -240,13 +240,15 @@ final class CorrectionDecisions
      * it no further and does not confirm that it was returned, so the note must tell the reason. A credit applied to the
      * document itself was never money: it is neither.
      *
+     * @param int|null $handedOver set to what this release handed over; the record's sum counts every release of it
      * @return SettlementRecord the settlement released
      * @throws CorrectionException reason_required when money is handed over without a note
      */
-    public function release(string $correctionId, string $settlementId, string $seen, string $actor, ?string $note = null): SettlementRecord
+    public function release(string $correctionId, string $settlementId, string $seen, string $actor, ?string $note = null, ?int &$handedOver = null): SettlementRecord
     {
-        return $this->decide($correctionId, $seen, self::RELEASE, $actor, $note, function (CorrectionRecord $record, array $options) use ($settlementId, $note) {
+        return $this->decide($correctionId, $seen, self::RELEASE, $actor, $note, function (CorrectionRecord $record, array $options) use ($settlementId, $note, &$handedOver) {
             $held = self::heldOf($record, $options, $settlementId);
+            $handedOver = $held['hands_over_minor'];
 
             if ($held['hands_over_minor'] > 0 && trim((string) $note) === '') {
                 throw new CorrectionException('reason_required', "Handing settlement {$settlementId} over to external settlement needs a reason.");

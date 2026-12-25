@@ -188,11 +188,13 @@ final class CorrectionAdmin
     {
         [$id, $seen, $note] = $this->begin($a);
         $settlement = strtolower($this->needed($a, 'settlement', 36));
-        $this->decide('release', $id, $a, fn (CorrectionDecisions $d) => $d->release($id, $settlement, $seen, $this->access->actorId(), $note));
+        // Taken from the decision itself: reading the history again could find a later decision of someone else.
+        $handedOver = 0;
+        $this->decide('release', $id, $a, function (CorrectionDecisions $d) use ($id, $settlement, $seen, $note, &$handedOver) {
+            return $d->release($id, $settlement, $seen, $this->access->actorId(), $note, $handedOver);
+        });
 
-        $history = $this->decisions()->history([$id])[$id] ?? [];
-
-        return ['correction' => $id, 'settlement' => $settlement, 'handed_over_minor' => (int) (end($history)['handed_over_minor'] ?? 0)];
+        return ['correction' => $id, 'settlement' => $settlement, 'handed_over_minor' => $handedOver];
     }
 
     /**

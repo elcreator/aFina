@@ -582,6 +582,25 @@ it('hands money outside aFina over to external settlement, with a reason, and te
         ->and($decision['at'])->not->toBe('');
 })->with([Settlement::EXTERNAL_REFUND, Settlement::RETAINED]);
 
+it('answers a release with what it handed over, not with a decision recorded right after it', function () {
+    $old = afinaDecisionOutside($this);
+    $raced = false;
+
+    // Another decision about the correction is stored before the answer is built.
+    DB::listen(function ($query) use (&$raced) {
+        if (!$raced && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'insert into afina_document_correction_decisions')) {
+            $raced = true;
+            $row = (array) DB::table('afina_document_correction_decisions')->orderByDesc('id')->first();
+            DB::table('afina_document_correction_decisions')->insert(['uuid' => (string) Str::uuid(), 'action' => 'settle', 'handed_over_minor' => null] + array_diff_key($row, ['id' => 1]));
+        }
+    });
+
+    $answer = ($this->admin)()->release(['correction' => $old->id, 'seen' => ($this->seen)($old->id), 'settlement' => $old->settlements[0]->id, 'reason' => 'By the bank', 'confirm' => '1']);
+
+    expect($raced)->toBeTrue()
+        ->and($answer['handed_over_minor'])->toBe(2460);
+});
+
 it('returns the released settlement with what was handed over', function () {
     $old = afinaDecisionOutside($this);
 
