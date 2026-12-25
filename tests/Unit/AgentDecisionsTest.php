@@ -400,10 +400,10 @@ it('leaves a posting to people for good once a person undid an agent there', fun
     $periods = afinaDecisionsSite($this);
     $report = fn (string $through) => $periods->report($this->ledger, Period::lockedThrough($through), 'Europe/Bratislava', 'zoho_transaction_lock');
     $act = fn (string $action) => afinaMcpCall(ReviewActTool::class, afinaActArguments(afinaListed(PeriodReviews::KEY)['id'])[$action]);
-    $other = $periods->plan(new PostingPlan(ledger: $this->ledger, eventKey: 'credit_note:refund:18', purpose: 'credit_note', dates: $this->plan->dates, adjustable: true));
     $report('2026-12-31');
     $act(PeriodReviews::LINK_EXTERNAL);
     $periods->settle((int) afinaListed(AgentDecisions::KEY)['id'], AgentDecisions::UNDO, 'manager:7', 'wrong');
+    $other = $periods->plan(new PostingPlan(ledger: $this->ledger, eventKey: 'credit_note:refund:18', purpose: 'credit_note', dates: $this->plan->dates, adjustable: true));
     $id = $periods->plan($this->plan)->id;
     $review = fn (): int => (int) DB::table('afina_posting_reviews as r')->join('afina_postings as p', 'p.id', '=', 'r.posting_id')->where('p.uuid', $id)->whereNull('r.closed_at')->value('r.id');
     $adjust = fn (string $day, string $actor) => $periods->decide($review(), PeriodReviews::POST_ADJUSTMENT, $actor, 'checked', ['date' => $day, 'evidence' => 'mail']);
