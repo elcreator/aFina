@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Changed: [the accounting date of outside money is fixed once](docs/external-money.md#days-and-time-zones).
+  `ExternalMoneyLedger` turns a reported time into a day only in the time zone kept with the movement, UTC for one without
+  it, and no longer also in the website's zone of today, which could hide a changed day. The very time told before is
+  never a change. Money that waits for its order keeps its zone too when its day changes. No recorded day is changed. A
+  package that sends another made-up time for the same day, not the day itself (`occurredOn`), may cause one question.
+- Added: whether a time of external money is the service's own or made by aFina from a day: columns `occurred_from` and
+  `reported_from` (`ExternalMoneyLedger::FROM_TIME`, `FROM_DAY`; NULL is not known, as for all earlier rows). Migration
+  `2027_01_17_000003_add_afina_finance_external_money_time_origin`; until it runs, only the origin is not kept.
 - Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)
   on the Documents tab (permission `afina_refund`): to a correction of the same document that stands, up to what it owes, or
   to none, which makes an aFina refund `correction_due` again. Both are kept as decisions with who took them.

@@ -324,9 +324,10 @@ because the review has closed or changed.
 ### Another day
 
 The day matters for tax periods, so aFina watches it as it watches the amount. The movement keeps the day it was adopted
-with and the day the service showed last. Days follow the website's time zone (the EVO setting *Site timezone*); another
-hour of the same day is no change. When they differ, the payment stays adopted, `EXTERNAL_MONEY_CASH_REDATED` opens and names both days. Nothing
-moves the day in Finance and no event of Finance is sent; the only decision is *Settled by the accountant*.
+with and the day the service showed last. The day is taken at the website (the EVO setting *Site timezone*) when the
+movement is recorded, and stays, see [the policy](#days-and-time-zones); another
+hour of the same day is no change. When they differ, the payment stays adopted, `EXTERNAL_MONEY_CASH_REDATED` opens and
+names both days. Nothing moves the day in Finance and no event of Finance is sent; the only decision is *Settled by the accountant*.
 
 - Amount and day changed: `EXTERNAL_MONEY_CASH_CHANGED` opens, and its details name both days. Settling it settles both.
   When only the amount goes back, the day is asked about on its own.
@@ -345,20 +346,42 @@ every new day.
 
 #### Days and time zones
 
+The accounting date of outside money is fixed once:
+
+1. Four facts are kept apart: the time the service told, or that it told only a day; the website's time zone when the
+   movement was recorded; the day it is counted with; and the day the service shows now.
+2. The day is set once, when the money is counted. No setting, upgrade or time zone change moves it. A person who settles a
+   review adds another day beside it and does not replace it.
+3. A reported day is compared with it as it is, in no time zone.
+4. A reported time becomes a day in the time zone kept with the movement, never in the website's of today. Movements without
+   one use UTC: those recorded before migration `2027_01_15_000001`, and those recorded without a day before
+   `2027_01_17_000003`.
+5. The very time the service told before is never a change.
+6. Any other difference opens the review; nothing is close enough.
+7. A new time zone of the website applies only to movements recorded after it.
+
+Money that still waits for its order is not counted yet: it follows the day the service shows, in the zone it was recorded
+in, until it is.
+
+What this means for a package:
+
 - **A service that tells only a day**: report it as `ExternalMovement(occurredOn: '2027-01-31')` and leave `occurredAt`
   null. The day is compared as it is, in no time zone. Finance records the payment at `SiteDay::at()` of that day.
-- **A service that tells the time**: report `occurredAt` (UTC). Its day is the one at the website.
+- **A service that tells the time**: report `occurredAt` (UTC). Its day is the one in the time zone kept with the
+  movement: the website's when it was recorded.
 - `Elcreator\aFina\Support\SiteDay` has the website's days for a package: `zone()`, `today()`, `of($time)`,
   `hasBegun($day)` and `at($day)`. `at()` gives a time on that day at the website, never ahead of now once the day has
   begun there: midnight UTC where that fits, else the first moment of the day at the website. Hold back a payment dated
   on a day that has not begun: Finance refuses a time more than five minutes ahead. Check `class_exists(SiteDay::class)` for an older aFina,
   which has no `occurredOn` either.
-- **Each movement keeps its days** with the time zone they were taken in (migration `2027_01_15_000001`), so a new time
-  zone of the website changes no day already recorded and opens nothing. Movements recorded before that migration keep
-  their UTC day, which is also the day their reviews go on to show. A reported time that is still on the same day, in
-  the movement's own time zone or at the website, is no change.
+- **Whose time it is**: of a service that tells only a day, the time kept is one aFina made. The columns `occurred_from` and
+  `reported_from` of `afina_finance_external_money`, and `occurred_from` of its events, say so (migration
+  `2027_01_17_000003`): `time` (`ExternalMoneyLedger::FROM_TIME`), the service told it; `day` (`FROM_DAY`), aFina made it, so
+  use only the day; NULL, there is no time or it is not known, as for all times from before the migration.
+  `settled_occurred_at` is a copy of the time shown last.
 - A package that turns a day into a time itself, such as noon in the organization's time zone, may name the next or the
-  previous day on a website many hours away. Report the day instead.
+  previous day on a website many hours away, and another made-up time for the same day can be one question to the
+  accountant. Report the day instead.
 - Accounting dates of [periods](accounting-periods.md) have a time zone of their own and do not follow the website.
 
 ## What an order has received

@@ -477,11 +477,18 @@ it('asks nothing after the website changed its time zone', function (string $fro
     $old = $at('2026-12-05');
     afinaDayZone($to);
 
-    // As a day, as the same time and as the helper's time in the new zone.
+    // As a day and as the same time.
     expect(afinaDayOnly('2026-12-05')->status)->toBe(AdoptionResult::UNCHANGED)
         ->and(afinaDayAt($old)->status)->toBe(AdoptionResult::UNCHANGED)
-        ->and(afinaDayAt($at('2026-12-05'))->status)->toBe(AdoptionResult::UNCHANGED)
-        ->and(afinaDaySeen())->toBe($seen)
+        ->and(afinaDaySeen())->toBe($seen);
+
+    // A package that makes a time of the day itself, in the new zone: asked about once where that is another day in the
+    // zone of the movement, and closed by the day itself.
+    $made = $at('2026-12-05');
+    $day = (new DateTimeImmutable($made))->setTimezone(new DateTimeZone($from))->format('Y-m-d');
+    expect(afinaDayAt($made)->code)->toBe($day === '2026-12-05' ? null : ExternalMoneyLedger::CASH_REDATED)
+        ->and(afinaDayAt($made)->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaDayOnly('2026-12-05')->code)->toBeNull()
         ->and(afinaDayOnly('2026-12-07')->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
 
     // An open review stays as it was shown too.
@@ -523,7 +530,7 @@ it('keeps a waiting review through an upgrade and a new time zone, and adopts wi
 
     expect($kept)->toBe($shown)
         ->and($new)->not->toBe($shown)
-        ->and([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe(['2026-12-04', $zone])
+        ->and([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe(['2026-12-04', null])
         ->and(afinaDayOnly('2026-12-04', 4000)->status)->toBe(AdoptionResult::UNCHANGED);
 })->with(AFINA_DAY_ZONES);
 
@@ -543,3 +550,162 @@ it('takes a day before the migration as 0.1.86 did', function () {
 it('refuses a movement with a time and a day, or with no real day', function (array $overrides) {
     expect(fn () => afinaDayMovement('2026-12-05', 10000, $overrides))->toThrow(Elcreator\aFina\Finance\FinanceException::class);
 })->with([[['occurredOn' => '2026-12-05']], [['occurredAt' => null, 'occurredOn' => '2026-02-30']]]);
+
+function afinaDayOriginMigration(): object
+{
+    return require dirname(__DIR__, 2) . '/database/migrations/2027_01_17_000003_add_afina_finance_external_money_time_origin.php';
+}
+
+it('looks at a reported time in the time zone of the movement only, whatever the website has now',
+    function (string $from, string $to, string $adopted, string $changed, string $same, array $days) {
+        afinaDayZone($from);
+        afinaDayAt($adopted);
+        $row = afinaDayRow();
+        afinaDayZone($to);
+
+        // Another day at the website now, the same one where it was recorded.
+        expect(afinaDayAt($same)->status)->toBe(AdoptionResult::UNCHANGED)
+            ->and(afinaDayRow())->toEqual($row)
+            // The same day at the website now, another one where it was recorded.
+            ->and(afinaDayAt($changed)->code)->toBe(ExternalMoneyLedger::CASH_REDATED)
+            ->and(afinaDaySeen()[2])->toBe($days)
+            ->and([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe([$days[0], $from]);
+
+        // Back to the first zone: the open review stays as it was shown.
+        $seen = afinaDaySeen();
+        afinaDayZone($from);
+        expect(afinaDayAt($changed)->status)->toBe(AdoptionResult::UNCHANGED)
+            ->and(afinaDaySeen())->toBe($seen)
+            ->and(afinaDayAt($adopted)->code)->toBeNull();
+    })->with([
+        'to the west' => ['Europe/Prague', 'America/Los_Angeles', '2026-12-05T20:00:00.000Z', '2026-12-05T23:30:00.000Z', '2026-12-05T02:00:00.000Z', ['2026-12-05', '2026-12-06']],
+        'to the east' => ['America/Los_Angeles', 'Europe/Prague', '2026-12-05T09:00:00.000Z', '2026-12-05T07:00:00.000Z', '2026-12-06T02:00:00.000Z', ['2026-12-05', '2026-12-04']],
+    ]);
+
+it('looks at a reported time in UTC for a row from before the days were kept', function (string $zone, string $changed, string $day) {
+    $migration = afinaDaySiteMigration();
+    $migration->down();
+    afinaDayAt('2026-12-05T12:00:00.000Z');
+    $row = (array) afinaDayRow();
+    $migration->up();
+    afinaDayZone($zone);
+
+    foreach (['2026-12-05T00:00:00.000Z', '2026-12-05T23:59:59.999Z'] as $same) {
+        expect(afinaDayAt($same)->status)->toBe(AdoptionResult::UNCHANGED);
+    }
+
+    expect(array_intersect_key((array) afinaDayRow(), $row))->toEqual($row)
+        ->and(afinaDayAt($changed)->code)->toBe(ExternalMoneyLedger::CASH_REDATED)
+        ->and(afinaDaySeen()[2])->toBe(['2026-12-05', $day])
+        ->and([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe([null, null]);
+})->with([
+    // Each changed time is on the day of the adopted one at the website.
+    'west' => ['America/Los_Angeles', '2026-12-06T02:00:00.000Z', '2026-12-06'],
+    'east' => ['Pacific/Auckland', '2026-12-04T23:00:00.000Z', '2026-12-04'],
+]);
+
+it('never takes the very time the service told before for a change', function () {
+    afinaDayAt('2026-12-05T12:00:00.250Z');
+    // As if the rules of the zone had changed since: the day of the time is another one there now.
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_on' => '2026-12-04']);
+
+    expect(afinaDayAt('2026-12-05T12:00:00.250Z')->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaDayAt('2026-12-05T12:00:00.251Z')->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+});
+
+it('compares a time with the day where the time kept is one aFina made', function () {
+    afinaDayOnly('2026-12-05');
+    $made = afinaDayRow()->occurred_at;
+    DB::table(ExternalMoneyLedger::TABLE)->update(['day_zone' => 'America/Los_Angeles']);
+
+    expect(substr((string) $made, 0, 19))->toBe('2026-12-05 00:00:00')
+        ->and(afinaDayAt('2026-12-05T00:00:00.000Z')->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+});
+
+it('keeps the zone of money that waits when its day changes after the website moved', function () {
+    afinaDayZone('Europe/Prague');
+    afinaDayAt('2026-12-05T12:00:00.000Z', 4000);
+    afinaDayZone('America/Los_Angeles');
+    // The 6th in Prague, still the 5th in Los Angeles.
+    afinaDayAt('2026-12-06T02:00:00.000Z', 4000);
+    $row = afinaDayRow();
+    afinaDayAdopt(afinaDayReview());
+
+    expect([$row->occurred_on, $row->day_zone])->toBe(['2026-12-06', 'Europe/Prague'])
+        ->and(afinaDayAt('2026-12-06T02:00:00.000Z', 4000)->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaDayRow()->occurred_on)->toBe('2026-12-06');
+});
+
+it('takes the first day of a movement recorded without one in the zone it was recorded in', function () {
+    afinaDayZone('Europe/Prague');
+    afinaDayObserve(null);
+    afinaDayZone('America/Los_Angeles');
+    afinaDayAt('2026-12-06T02:00:00.000Z');
+
+    expect([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe(['2026-12-06', 'Europe/Prague']);
+});
+
+/** @return array{0: ?string, 1: ?string} */
+function afinaDayOrigins(): array
+{
+    return [afinaDayRow()->occurred_from, afinaDayRow()->reported_from];
+}
+
+it('tells a time of the service from one made of a day', function () {
+    afinaDayOnly('2026-12-05');
+    $day = afinaDayOrigins();
+    afinaDayAt('2026-12-05T08:00:00.000Z');
+    $sameDay = afinaDayOrigins();
+    afinaDayAt('2026-12-07T08:00:00.000Z');
+    $time = afinaDayOrigins();
+    afinaDayDecide();
+    afinaDayOnly('2026-12-08');
+    $other = afinaDayOrigins();
+    afinaDayOnly('2026-12-05');
+    $back = afinaDayOrigins();
+
+    // The time kept is still the one made of the day, so it does not become the service's own.
+    expect([$day, $sameDay])->toBe([['day', null], ['day', null]])
+        ->and([$time, $other, $back])->toBe([['day', 'time'], ['day', 'day'], ['day', null]])
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('id')->get(['kind', 'occurred_from'])->map(static fn (object $e) => $e->kind . ' ' . $e->occurred_from)->all())
+        ->toBe(['adopted day', 'redated time', 'settled time', 'redated day', 'redated day']);
+});
+
+it('moves the origin with the time when the day shown becomes the one counted', function () {
+    afinaDayAt('2026-12-05T08:00:00.000Z');
+    afinaDayOnly('2026-12-03');
+    $shown = afinaDayOrigins();
+    afinaDayWithdraw();
+    afinaDayDecide(ExternalMoneyLedger::TAKE_OUT);
+    afinaDayOnly('2026-12-03');
+
+    expect($shown)->toBe(['time', 'day'])
+        ->and([afinaDayRow()->occurred_on, ...afinaDayOrigins()])->toBe(['2026-12-03', 'day', null]);
+});
+
+it('does not guess the origin of a time from before it was kept', function () {
+    $migration = afinaDayOriginMigration();
+    $migration->down();
+    afinaDayOnly('2026-12-05');
+    afinaDayAt('2026-12-07T08:00:00.000Z');
+    $row = (array) afinaDayRow();
+    $migration->up();
+    $migration->up();
+    $again = afinaDayAt('2026-12-07T08:00:00.000Z');
+
+    expect($again->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(array_intersect_key((array) afinaDayRow(), $row))->toEqual($row)
+        ->and(afinaDayOrigins())->toBe([null, null])
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->whereNotNull('occurred_from')->count())->toBe(0);
+
+    afinaDayOnly('2026-12-08');
+    expect(afinaDayOrigins())->toBe([null, 'day']);
+});
+
+it('has no origin for a movement without a time', function () {
+    afinaDayObserve(null);
+    $none = afinaDayOrigins();
+    afinaDayAt('2026-12-05T08:00:00.000Z');
+
+    expect($none)->toBe([null, null])->and(afinaDayOrigins())->toBe(['time', null]);
+});
