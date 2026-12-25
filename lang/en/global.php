@@ -14,6 +14,7 @@ return [
     'permission_capture' => 'Capture payments through aFina (not included in Manage aFina)',
     'permission_documents' => 'Download legal documents in aFina and see their recipients (not included in View aFina)',
     'permission_advice_answer' => 'Answer the questions the owner shared with this account in aFina (no other access to aFina)',
+    'permission_release' => 'Send an adjustment that an agent decided before its hold ends (also needs "Manage aFina")',
 
     // sCommerce payment methods backed by an aFina payment connection.
     'scommerce_method_type' => 'aFina payment',

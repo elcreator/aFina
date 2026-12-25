@@ -9,6 +9,7 @@ use Elcreator\aFina\Review\ReviewDecision;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewNotice;
+use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Query\Builder;
@@ -22,7 +23,7 @@ final class AgentDecisions implements ResolvesWithNotice
 {
     public const KEY = 'agent_decisions';
 
-    /** A person agrees. An adjustment that is still held is released. */
+    /** A person agrees. An adjustment that is still held is released, which needs Permissions::RELEASE as well. */
     public const CONFIRM = 'confirm';
     /** The posting waits for a decision again. Only while no entry of ours can exist. */
     public const UNDO = 'undo';
@@ -184,7 +185,7 @@ final class AgentDecisions implements ResolvesWithNotice
         $confirm = $state === self::HELD ? 'release' : 'confirm';
 
         return [
-            new ReviewAction(self::CONFIRM, $key . $confirm, $key . $confirm . '_confirm', peopleOnly: true),
+            new ReviewAction(self::CONFIRM, $key . $confirm, $key . $confirm . '_confirm', permission: $state === self::HELD ? Permissions::RELEASE : null, peopleOnly: true),
             ...(in_array($state, self::UNDOABLE, true) ? [new ReviewAction(self::UNDO, $key . 'undo', $key . 'undo_confirm', peopleOnly: true)] : []),
         ];
     }

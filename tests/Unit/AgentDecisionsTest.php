@@ -431,3 +431,38 @@ it('has a text for every state and action', function () {
         expect($lang)->toHaveKeys(['review_agent_' . $action, 'review_agent_' . $action . '_confirm']);
     }
 });
+
+it('releases a held adjustment only for a person with the permission for it', function () {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    $id = afinaListed(AgentDecisions::KEY)['id'];
+    $release = ['source' => AgentDecisions::KEY, 'id' => $id, 'action' => AgentDecisions::CONFIRM, 'reason' => 'right', 'confirm' => '1'];
+    $page = fn () => (string) afinaManagerGet(['tab' => 'reviews', 'source' => AgentDecisions::KEY])->getContent();
+    $button = '<summary>Confirm and release now</summary>';
+    $posting = fn () => $this->app->make(PeriodQueries::class)->findByEvent($this->ledger, 'credit_note:refund:17');
+
+    // Also an administrator: the role has manage by default, not this.
+    $_SESSION['mgrRole'] = 1;
+    expect(fn () => (new Operations($this->app, Access::current(Access::MANAGER)))->reviewAct($release))->toThrow(AdminFailure::class, Permissions::RELEASE)
+        ->and($page())->not->toContain($button)->toContain('Confirm and release now: needs the permission afina_release.')->toContain('it is sent after 2027-01-21')
+        ->toContain('<summary>Undo</summary>')->and($posting()->heldUntil)->not->toBeNull();
+    unset($_SESSION['mgrRole']);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::RELEASE]);
+    $agent = afinaMcpCall(ReviewActTool::class, ['confirm' => true] + $release);
+    expect($agent['ok'])->toBeFalse()->and($agent['json'])->toContain('Only a person')->and($posting()->heldUntil)->not->toBeNull()
+        ->and($page())->toContain($button);
+
+    afinaManagerPost('reviewAct', $release);
+    expect($posting()->ready())->toBeTrue()->and($posting()->heldUntil)->toBeNull();
+});
+
+it('needs only manage to undo a held adjustment, and to confirm one that is not held any more', function (string $action, string $at) {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    Carbon::setTestNow($at);
+    $operations = new Operations($this->app, Access::current(Access::MANAGER));
+    $operations->reviewAct(['source' => AgentDecisions::KEY, 'id' => afinaListed(AgentDecisions::KEY)['id'], 'action' => $action, 'reason' => 'seen', 'confirm' => '1']);
+
+    expect($operations->reviewCounts()[AgentDecisions::KEY])->toBe(0);
+})->with([[AgentDecisions::UNDO, '2027-01-20 11:00:00'], [AgentDecisions::CONFIRM, '2027-01-21 10:00:00']]);
