@@ -902,8 +902,10 @@ final class CorrectionQueries
         $withdrawn = array_filter($rows, static fn (object $r) => $r->status === CorrectionRecord::WITHDRAWN) !== [];
         $moves = $withdrawn ? $this->moves($db, array_map(static fn (object $s) => (int) $s->id, $settled)) : [];
 
-        $handedOver = $moves === [] || !$this->tracesHandOvers($db) ? [] : $db->table(self::DECISIONS)->whereIn('correction_id', $ids)->whereNotNull('handed_over_minor')
-            ->groupBy('settlement_id')->selectRaw('settlement_id, sum(handed_over_minor) as minor')->pluck('minor', 'settlement_id')->all();
+        // `unknown` counts releases whose hand-over is not stored: their settlement's sum cannot be told.
+        $releases = $moves === [] || !$db->getSchemaBuilder()->hasTable(self::DECISIONS) ? [] : $db->table(self::DECISIONS)->whereIn('correction_id', $ids)->where('action', 'release')
+            ->groupBy('settlement_id')->selectRaw('settlement_id, ' . ($this->tracesHandOvers($db) ? 'sum(handed_over_minor) as minor, count(*) - count(handed_over_minor) as unknown'
+                : '0 as minor, count(*) as unknown'))->get()->keyBy('settlement_id')->all();
 
         foreach ($settled as $s) {
             $status = SettlementRecord::SETTLED;
@@ -918,9 +920,16 @@ final class CorrectionQueries
                 };
             }
 
+            $released = $releases[(int) $s->id] ?? null;
+            $handedOver = match (true) {
+                $released === null || in_array($s->kind, [Settlement::REFUND, Settlement::APPLIED], true) => 0,
+                (int) $released->unknown > 0 => null,
+                default => (int) $released->minor,
+            };
+
             $settlements[(int) $s->correction_id][] = new SettlementRecord((string) $s->uuid, (string) $s->kind, (string) $s->ref, (int) $s->amount_minor,
                 (string) $s->currency, $status, self::day($s->settled_on), $s->evidence, $s->actor, (string) self::time($s->created_at), $s->refund_uuid ?? null, $moves[(int) $s->id]['freed'] ?? 0,
-                (int) ($s->refund_minor ?? 0), $moves[(int) $s->id]['refund'] ?? 0, (int) ($handedOver[(int) $s->id] ?? 0));
+                (int) ($s->refund_minor ?? 0), $moves[(int) $s->id]['refund'] ?? 0, $handedOver);
         }
 
         return array_map(static fn (object $r) => new CorrectionRecord(

@@ -99,7 +99,11 @@ final class CorrectionDecisions
             ->whereIn('c.uuid', $correctionIds)->orderBy('d.id')->get(['c.uuid as correction', 'd.*', 'o.restricted_at', 's.uuid as settlement', 's.kind as settlement_kind', 's.ref as settlement_ref', ...$moves ? ['tc.uuid as target'] : []]);
 
         foreach ($rows as $r) {
-            $handedOver = ($r->handed_over_minor ?? null) === null ? null : (int) $r->handed_over_minor;
+            $handedOver = match (true) {
+                ($r->handed_over_minor ?? null) !== null => (int) $r->handed_over_minor,
+                $r->action === self::RELEASE && in_array($r->settlement_kind, [Settlement::REFUND, Settlement::APPLIED], true) => 0,
+                default => null,
+            };
             $out[(string) $r->correction][] = ['action' => (string) $r->action, 'amount_minor' => (int) $r->amount_minor, 'currency' => (string) $r->currency,
                 'reason_code' => $r->reason_code, 'evidence' => $r->evidence, 'note' => $r->note, 'actor' => (string) $r->actor,
                 'at' => Timestamp::format(Carbon::parse((string) $r->created_at, 'UTC')), 'target' => $r->target ?? null,

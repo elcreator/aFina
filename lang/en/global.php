@@ -447,6 +447,7 @@ return [
     'ui_correction_replaced_by' => 'replaced by',
     'ui_correction_freed' => ':amount moved or released',
     'ui_correction_handed_over' => ':amount handed over to external settlement; aFina does not confirm that it was returned',
+    'ui_correction_hand_over_unknown' => 'how much was handed over to external settlement is not known',
     'ui_correction_identified_as' => 'is the aFina refund',
     'ui_correction_identified_part' => ':amount of it is the aFina refund',
     'ui_correction_reason_no_correction_due' => 'No correction is due',

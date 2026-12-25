@@ -34,7 +34,7 @@ final readonly class SettlementRecord
         public int $freedMinor = 0,
         public int $identifiedMinor = 0,
         public int $freedRefundMinor = 0,
-        public int $handedOverMinor = 0,
+        public ?int $handedOverMinor = 0,
     ) {
     }
 

@@ -10,7 +10,8 @@
 - Added: `CorrectionDecisions::history()` tells the settlement decided about (`settlement`: id, kind and ref),
   `handed_over_minor` and whether the reason was recorded (`reason`). Migration
   `2027_01_17_000002_add_afina_correction_hand_overs` (column `handed_over_minor` of
-  `afina_document_correction_decisions`) fills earlier releases from what was stored; they show "reason not recorded".
+  `afina_document_correction_decisions`) fills earlier releases only where what was stored proves the amount; one with a part of an aFina refund in it stays
+  unknown (null, and said so on the page). Those handed over show "reason not recorded".
 - Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)
   on the Documents tab (permission `afina_refund`): to a correction of the same document that stands, up to what it owes, or
   to none, which makes an aFina refund `correction_due` again. Both are kept as decisions with who took them.

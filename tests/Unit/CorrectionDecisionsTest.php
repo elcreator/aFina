@@ -656,7 +656,8 @@ it('keeps releases made before hand-overs were told readable, without inventing 
     $told = fn (string $id): array => array_map(static fn (array $d) => [$d['amount_minor'], $d['handed_over_minor'], $d['reason'], $d['note']], $this->decisions->history([$id])[$id]);
 
     expect($told($outside->id))->toBe([[2460, null, null, 'By the bank']])
-        ->and(($this->find)($outside->id)->settlements[0]->handedOverMinor)->toBe(0);
+        ->and(($this->find)($outside->id)->settlements[0]->handedOverMinor)->toBeNull()
+        ->and(($this->page)([Permissions::VIEW]))->toContain('how much was handed over to external settlement is not known');
 
     // An older aFina asked for no reason.
     DB::table('afina_document_correction_decisions')->update(['note' => null]);
@@ -664,7 +665,9 @@ it('keeps releases made before hand-overs were told readable, without inventing 
     $migration->up();
 
     expect($told($outside->id))->toBe([[2460, 2460, CorrectionDecisions::REASON_NOT_RECORDED, null]])
-        ->and($told($partly->id))->toBe([[700, 200, CorrectionDecisions::REASON_NOT_RECORDED, null]])
+        // A part of this one is an identified refund: how it was treated then depended on a status nobody stored.
+        ->and($told($partly->id))->toBe([[700, null, null, null]])
+        ->and(($this->find)($partly->id)->settlements[1]->handedOverMinor)->toBeNull()
         ->and(($this->find)($outside->id)->settlements[0]->handedOverMinor)->toBe(2460)
         ->and(($this->page)([Permissions::VIEW]))->toContain('reason not recorded')->toContain('handed over to external settlement: 24.60 EUR');
 
@@ -672,6 +675,34 @@ it('keeps releases made before hand-overs were told readable, without inventing 
     DB::table('afina_documents')->where('uuid', $this->invoice)->update(['restricted_at' => '2027-01-15 09:00:00']);
 
     expect($told($outside->id)[0][2])->toBe(CorrectionDecisions::REASON_NOT_KEPT);
+});
+
+it('leaves the hand-over of an earlier release unknown when the status of its refund then cannot be told', function (string $now) {
+    $migration = require afinaPath('database/migrations/2027_01_17_000002_add_afina_correction_hand_overs.php');
+    [$old, $external, $refund, $withdraw] = afinaDecisionPartlyIdentified($this);
+    $withdraw();
+    $this->decisions->release($old->id, $external->id, ($this->seen)($old->id), 'manager:7', 'By the bank');
+    Schema::table('afina_document_correction_decisions', static fn ($t) => $t->dropColumn('handed_over_minor'));
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => $now]);
+    $migration->up();
+    $migration->up();
+
+    expect(DB::table('afina_document_correction_decisions')->value('handed_over_minor'))->toBeNull()
+        ->and($this->decisions->history([$old->id])[$old->id][0]['handed_over_minor'])->toBeNull()
+        ->and(($this->page)([Permissions::VIEW]))->toMatch('/released from this correction: 7\.00 EUR\s+· how much was handed over to external settlement is not known/u')
+        ->not->toContain('handed over to external settlement: ');
+})->with(['failed', 'confirmed']);
+
+it('tells nothing handed over of an earlier release of an aFina refund', function () {
+    $migration = require afinaPath('database/migrations/2027_01_17_000002_add_afina_correction_hand_overs.php');
+    $old = afinaDecisionWithdrawn($this, afinaDecisionRefund($this->payment, 5000));
+    Schema::table('afina_document_correction_decisions', static fn ($t) => $t->dropColumn('handed_over_minor'));
+    $this->decisions->release($old->id, $old->settlements[0]->id, ($this->seen)($old->id), 'manager:7');
+    $told = fn (): array => [$this->decisions->history([$old->id])[$old->id][0]['handed_over_minor'], ($this->find)($old->id)->settlements[0]->handedOverMinor];
+
+    expect($told())->toBe([0, 0]);
+    $migration->up();
+    expect($told())->toBe([0, 0]);
 });
 
 it('records only the first of two people settling the same credit at once', function () {

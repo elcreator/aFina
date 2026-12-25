@@ -203,7 +203,9 @@ a note that may stay empty, except for a hand-over to external settlement:
 (`actor`) and when (`at`), the evidence, and the settlement's `id`, `kind` and `ref`. `reason` is `recorded`, `not_recorded`
 for a release made before a reason was asked for, or `not_kept` once the personal data of the document was erased.
 `SettlementRecord::$handedOverMinor` is the sum for a settlement; its `status` stays what it was before the
-withdrawal and says nothing about the hand-over.
+withdrawal and says nothing about the hand-over. Both are null when the amount is not known, never 0: a release made
+before hand-overs were told, of money of which a part was an aFina refund, because that refund's status at the time was
+not stored. The page then says that it is not known.
 
 Each decision is kept with the manager (`manager:<id>`), the amount and the time. It is checked under the original's lock
 against what the page showed: when the correction, a refund or the open amount changed meanwhile, it is refused (`changed`)
