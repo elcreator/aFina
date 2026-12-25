@@ -18,8 +18,11 @@ use Elcreator\aFina\Periods\PostingPlan;
 use Elcreator\aFina\Review\DigestMailer;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Settings\EffectiveDate;
+use Elcreator\aFina\Settings\SettingChange;
 use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingException;
+use Elcreator\aFina\Settings\SettingHistory;
 use Elcreator\aFina\Settings\SettingProposal;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -54,7 +57,7 @@ beforeEach(function () {
     $this->level = DB::connection()->transactionLevel();
     $this->run = fn () => $this->app->make(AgentHoldNotices::class)->run();
     $this->address = fn (?string $address) => $this->app['config']->set('cms.settings.aFina.' . AgentNoticeSetting::FILE, $address);
-    $this->decision = fn (int $id = 1) => DB::table('afina_posting_decisions')->where('id', $id)->first();
+    $this->decision = fn () => DB::table('afina_posting_decisions')->orderByDesc('id')->first();
     $this->overview = fn () => html_entity_decode((string) afinaManagerGet()->getContent(), ENT_QUOTES);
     /** An unknown period, decided by the actor; returns the id of the posting. */
     $this->decided = function (string $event = 'credit_note:refund:17', string $actor = 'mcp:5', string $action = PeriodReviews::POST_ADJUSTMENT): string {
@@ -90,7 +93,8 @@ it('sends one mail per held decision, outside a transaction and without anything
     Carbon::setTestNow('2027-01-20 20:00:00');
     ($this->run)();
 
-    expect($this->mailer->sent)->toHaveCount(1)->and($this->mailer->level)->toBe($this->level)->and(($this->decision)()->notice_state)->toBe(AgentHoldNotices::SENT);
+    expect($this->mailer->sent)->toHaveCount(1)->and($this->mailer->level)->toBe($this->level)->and(($this->decision)()->notice_state)->toBe(AgentHoldNotices::SENT)
+        ->and((new AgentDecisions($this->periods, $this->queries))->open(1)[0]->details['notice_mail'])->toBe('sent');
     [$to, $subject, $body] = $this->mailer->sent[0];
     expect($to)->toBe('owner@example.test')->and($subject)->toBe('aFina: an adjustment by an agent is held')
         ->and($body)->toContain('is held until ' . AgentDecisions::shown('2027-01-21T10:00:00.000Z'))->toContain('No person has confirmed it');
@@ -107,7 +111,7 @@ it('sends one mail per held decision, outside a transaction and without anything
 it('mails only about adjustments of agents that are held', function (string $actor, string $action, ?string $then) {
     ($this->address)('owner@example.test');
     ($this->decided)(actor: $actor, action: $action);
-    $then === 'undone' && $this->periods->settle(1, AgentDecisions::UNDO, 'manager:7', 'wrong');
+    $then === 'undone' && $this->periods->settle((int) ($this->decision)()->id, AgentDecisions::UNDO, 'manager:7', 'wrong');
     $then === 'over' && Carbon::setTestNow('2027-01-21 10:00:00');
 
     expect(($this->run)())->toBe(['sent' => 0, 'failed' => 0])->and($this->mailer->sent)->toBe([]);
@@ -228,7 +232,16 @@ it('lets no agent change who is told about agents', function () {
 
     expect(fn () => $changes->apply($proposals, $token, 'mcp:5', 'why'))->toThrow(SettingException::class, 'Only a person')
         ->and($this->app->make(AgentNoticeSetting::class)->value(AgentNoticeSetting::key()))->toBeNull();
-    $changes->apply($proposals, $token, 'manager:7', 'why');
+
+    // Nor for a later day: the plan is refused when its day comes, and waits for a person.
+    $day = EffectiveDate::on('2027-01-22', 'UTC');
+    $planned = $changes->apply($proposals, $changes->preview($proposals, $day)->token, 'mcp:5', 'why', $day);
+    Carbon::setTestNow('2027-01-22 00:01:00');
+    $changes->activateDue();
+    expect($this->app->make(AgentNoticeSetting::class)->value(AgentNoticeSetting::key()))->toBeNull()
+        ->and($this->app->make(SettingHistory::class)->change($planned->id)->status)->toBe(SettingChange::NEEDS_REVIEW);
+
+    $changes->apply($proposals, $changes->preview($proposals)->token, 'manager:7', 'why');
     expect($this->app->make(AgentNoticeSetting::class)->value(AgentNoticeSetting::key()))->toBe('agent@example.test');
 });
 

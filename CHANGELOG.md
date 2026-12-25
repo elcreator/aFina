@@ -11,7 +11,8 @@
   with nothing about the order or the reasons. A failed mail is tried five times at most and shown on *Overview*; it changes
   nothing about the hold. Only people change the address. New command `afina:periods:notices`, run by the scheduler. Migration
   `2027_01_17_000004_add_afina_agent_hold_release_and_notices` registers the permission and adds `notice_state`, `notice_tries`
-  and `notice_at` to `afina_posting_decisions`; until it runs, no mail is sent and holds work as before.
+  and `notice_at` to `afina_posting_decisions`; until it runs, no mail is sent. The early release needs the
+  permission from the first request on this version, so run the migration and grant it right after the update.
 - Changed: only a person decides to post on the original day (`post_original` of the `periods` review), and after a person
   undid an agent's decision only a person decides about that posting. `afina.review.list` marks these actions `people_only`,
   and `PeriodRegistry` refuses an agent itself. See [who may decide](docs/accounting-periods.md#who-may-decide).
