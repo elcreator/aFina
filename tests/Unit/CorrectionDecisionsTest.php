@@ -686,7 +686,7 @@ it('keeps releases made before hand-overs were told readable, without inventing 
     expect($told($outside->id))->toBe([[2460, 2460, CorrectionDecisions::REASON_NOT_RECORDED, null]])
         // A part of this one is an identified refund: how it was treated then depended on a status nobody stored.
         ->and($told($partly->id))->toBe([[700, null, null, null]])
-        ->and(($this->find)($partly->id)->settlements[1]->handedOverMinor)->toBeNull()
+        ->and(($this->find)($partly->id)->settlements[0]->handedOverMinor)->toBeNull()
         ->and(($this->find)($outside->id)->settlements[0]->handedOverMinor)->toBe(2460)
         ->and(($this->page)([Permissions::VIEW]))->toContain('reason not recorded')->toContain('handed over to external settlement: 24.60 EUR');
 
