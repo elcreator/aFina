@@ -57,7 +57,7 @@ final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotic
         };
     }
 
-    /** Whether an agent may not take this action: posting into the original period, and anything once a person undid an agent's decision. */
+    /** Whether an agent may not take this action: posting into the original period, and anything once a person undid an agent's decision on the posting. */
     public static function peopleOnly(string $action, bool $undone): bool
     {
         return $undone || $action === self::POST_ORIGINAL;

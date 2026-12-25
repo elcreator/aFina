@@ -89,7 +89,7 @@ Every decision needs `afina_manage`; one needs a permission more.
 | Post on the original day | yes | never |
 | Adjust on a later day | yes | yes, on the owner's word; [held and listed](#decided-by-agents) |
 | Link the accountant's entry | yes | yes, on the owner's word; [listed](#decided-by-agents) |
-| Any of them, after a person undid an agent's decision | yes | no, until a person has decided, whatever code the review has |
+| Any of them, once a person undid an agent's decision on the posting | yes | never again, also in a review opened later |
 | Confirm or undo what an agent decided | yes | never |
 | Release a held adjustment before its time | yes, with `afina_release` as well | never |
 
@@ -118,7 +118,10 @@ An agent may adjust on a later day or link an entry, on the owner's word. A pers
   sent again. The hold ends at its time in any case: a mail neither releases nor prolongs it.
   `afina:periods:notices` sends the mails every minute through the CMS scheduler.
 - **Undo** takes the link or the adjustment off. The posting waits, its review opens again and the history keeps both
-  decisions. It is not sent until a person decides again, even if the period has opened meanwhile. An agent cannot decide it.
+  decisions. It is not sent until a person decides again, even if the period has opened meanwhile.
+- **After an undo only people decide about that posting**, for good. A person's new decision does not hand it back to
+  agents: when the accounting system refuses the entry or its period is locked later, a person decides again. Agents still
+  read its reviews. Other postings, and decisions a person confirmed, are not affected.
 - **What is on its way or posted cannot be undone here.** The entry exists or may exist, and only a counter-entry in the
   accounting system corrects it. The page says so. An attempt proven not to have made an entry can be undone again.
 - **After a link is undone, the delivery does not start by itself** when it had ended with the link. Run it again in the
