@@ -11,7 +11,7 @@ use Illuminate\Database\Query\Builder;
  * Adds up a period: per balance and currency the opening balance, the movements and the closing balance, with what
  * does not fit. It only reads, and it has no tolerance: a cent nobody explains is a difference.
  *
- * @phpstan-type Finding array{numbers: array<string, string>, hash: string}
+ * @phpstan-type Finding array{numbers: array<string, string>, hash: string, movements?: list<string>}
  */
 final class SettlementReconciler
 {
@@ -223,13 +223,13 @@ final class SettlementReconciler
      */
     private function transfers(DbConnection $db, object $period, string $balance, string $currency, array $findings): array
     {
-        $open = array_map(static fn (mixed $id) => "{$id}: names no other side", $this->counted($db, $period, $balance, $currency)
-            ->where('kind', SettlementEntry::CONVERSION)->whereNull('transfer_id')->orderBy('source_id')->pluck('source_id')->all());
+        $movements = $this->counted($db, $period, $balance, $currency)->where('kind', SettlementEntry::CONVERSION)->whereNull('transfer_id')->orderBy('source_id')->pluck('source_id')->all();
+        $open = array_map(static fn (mixed $id) => "{$id}: names no other side", $movements);
         $ids = $this->counted($db, $period, $balance, $currency)->whereNotNull('transfer_id')->distinct()->orderBy('transfer_id')->pluck('transfer_id');
 
         foreach ($ids->chunk(500) as $chunk) {
             $transfers = $this->inEffect($db, $period)->whereIn('transfer_id', $chunk->all())->orderBy('transfer_id')->orderBy('amount_minor')->orderBy('id')
-                ->get(['transfer_id', 'balance', 'currency', 'posted_at', 'amount_minor'])->groupBy('transfer_id');
+                ->get(['source_id', 'transfer_id', 'balance', 'currency', 'posted_at', 'amount_minor'])->groupBy('transfer_id');
 
             foreach ($transfers as $id => $sides) {
                 $first = $sides->first();
@@ -246,11 +246,15 @@ final class SettlementReconciler
                     $open[] = "{$id}: one side only";
                 } elseif ($sum !== 0 && $sides->pluck('currency')->unique()->count() === 1) {
                     $open[] = "{$id}: " . self::text(new Money($sum, $currency));
+                } else {
+                    continue;
                 }
+
+                array_push($movements, ...$sides->pluck('source_id')->all());
             }
         }
 
-        return self::these($findings, self::TRANSFER_OPEN, $open);
+        return self::naming(self::these($findings, self::TRANSFER_OPEN, $open), self::TRANSFER_OPEN, $movements);
     }
 
     private function lastImport(DbConnection $db, object $period): ?object
@@ -303,8 +307,26 @@ final class SettlementReconciler
         $known = !$rows->contains(static fn (object $row) => $row->number === null);
         $sum = $currency !== null && $known ? self::text(new Money((int) $rows->sum(static fn (object $row): int => (int) $row->number), $currency)) : null;
 
-        return self::these($findings, $code, $rows->pluck('source_id')->all(), ['sum' => $sum],
-            $rows->map(static fn (object $row) => $row->number === null ? null : (string) $row->number)->all());
+        $ids = $rows->pluck('source_id')->all();
+
+        return self::naming(self::these($findings, $code, $ids, ['sum' => $sum],
+            $rows->map(static fn (object $row) => $row->number === null ? null : (string) $row->number)->all()), $code, $ids);
+    }
+
+    /**
+     * Adds the first movements a finding is about, for the review to look up. They are not part of its hash.
+     *
+     * @param array<string, Finding> $findings
+     * @param list<string> $movements
+     * @return array<string, Finding>
+     */
+    private static function naming(array $findings, string $code, array $movements): array
+    {
+        if ($movements !== []) {
+            $findings[$code]['movements'] = array_map(strval(...), array_slice($movements, 0, self::SHOWN));
+        }
+
+        return $findings;
     }
 
     /**

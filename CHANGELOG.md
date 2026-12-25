@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: `SettlementEntry::$conversionNumber` (`ConversionNumber`) keeps [the number a provider gave for a conversion](docs/settlements.md#movements)
+  as it wrote it, also when it does not name the currency. It is no rate and never calculated with. Settlement reviews show it
+  apart from a rate. Movements without it keep their content hash, and no migration is needed.
 - Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)
   on the Documents tab (permission `afina_refund`): to a correction of the same document that stands, up to what it owes, or
   to none, which makes an aFina refund `correction_due` again. Both are kept as decisions with who took them.

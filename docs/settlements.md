@@ -43,7 +43,17 @@ For the value of a conversion in the books, record it with `Fx\FxRegistry` too, 
 see [Foreign exchange](foreign-exchange.md). Here `original` and `rate` are kept as the provider quoted them and not
 compared. A `rate` may come without `original` when the provider tells the rate only; one side of its pair is then the
 currency of the balance. A rate is always a pair: when the provider gives a number and does not say which currency it
-converted from, leave `rate` out. The movement is recorded without it, and the other currency is never guessed.
+converted from, leave `rate` out and give the number as `conversionNumber`. The other currency is never guessed.
+
+`conversionNumber` is a `ConversionNumber`: the number as a decimal string, exactly as the provider wrote it, and whether it
+applies to `MINOR_UNITS` or `MAJOR_UNITS`, or `null` when that is not known. Zero, negative and malformed numbers are refused.
+
+- It may stand alone or beside `original` and `rate`. It is evidence only: nothing is calculated or compared with it.
+- A later report that knows the currency adds the `rate` as something new, not as a correction, and the number stays.
+- Another number alone is recorded as a new revision and asks nobody. A new amount, fee, net or rate that contradicts the old
+  one drops the old number too.
+- A review that names such a movement shows the number as *number given by the provider, currency not named*, never as a rate.
+- A movement without it has the same content and hash as before the field existed.
 
 ```php
 use Elcreator\aFina\Events\Money;
@@ -166,7 +176,7 @@ capture or refund when PayPal tells it; the Stripe package keeps none.
   `net` in minor units of the balance's currency, with `net` = `amount` - `fee`. `created`, `available_on`, `source`,
   `exchange_rate`, `type` and `reporting_category` fit `postedAt`, `availableOn`, `references`, `rate`, `kind` and
   `providerType`; `balance_type` fits `balance`. `exchange_rate` applies to minor units, so it has to be quoted anew for
-  currencies with different decimals.
+  currencies with different decimals; as given it fits `conversionNumber` with `MINOR_UNITS`.
 - The [type](https://docs.stripe.com/reports/balance-transaction-types) `adjustment` covers disputes, dispute reversals and
   failed refunds, so the [reporting category](https://docs.stripe.com/reports/reporting-categories) decides the kind.
   A reserve is a debit (`reserved_funds`) and a credit of the reserve balance (`reserve_hold`).

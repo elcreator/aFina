@@ -43,6 +43,16 @@ final class SettlementQueries
         return $this->records($scope, static fn (Builder $q) => $q->where('e.source_id', $sourceId))[0] ?? null;
     }
 
+    /**
+     * @param list<string> $sourceIds
+     * @return list<SettlementRecord> those of them that are recorded, as they are in effect
+     * @internal for SettlementReviews
+     */
+    public function named(SettlementScope $scope, array $sourceIds): array
+    {
+        return $sourceIds === [] ? [] : $this->records($scope, static fn (Builder $q) => $q->whereIn('e.source_id', $sourceIds)->orderBy('e.posted_at')->orderBy('e.id'));
+    }
+
     /** @return list<SettlementRecord> a page of the movements posted in a period, oldest first, withdrawn ones included */
     public function movements(SettlementRequest $request, int $page = 1): array
     {
