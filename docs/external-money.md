@@ -366,13 +366,15 @@ in, until it is.
 What this means for a package:
 
 - **A service that tells only a day**: report it as `ExternalMovement(occurredOn: '2027-01-31')` and leave `occurredAt`
-  null. The day is compared as it is, in no time zone. Finance records the payment at `SiteDay::at()` of that day.
+  null. The day is compared as it is, in no time zone. Finance records the payment at `SiteDay::at()` of that day in
+  the time zone kept with the movement, so both name the same day.
 - **A service that tells the time**: report `occurredAt` (UTC). Its day is the one in the time zone kept with the
   movement: the website's when it was recorded.
 - `Elcreator\aFina\Support\SiteDay` has the website's days for a package: `zone()`, `today()`, `of($time)`,
-  `hasBegun($day)` and `at($day)`. `at()` gives a time on that day at the website, never ahead of now once the day has
+  `hasBegun($day)` and `at($day, $zone)`; `at()` takes the website's zone when none is given. It gives a time on that day at the website, never ahead of now once the day has
   begun there: midnight UTC where that fits, else the first moment of the day at the website. Hold back a payment dated
-  on a day that has not begun: Finance refuses a time more than five minutes ahead. Check `class_exists(SiteDay::class)` for an older aFina,
+  on a day that has not begun: Finance refuses a time more than five minutes ahead. After the website moved east, a movement
+  recorded before is refused until the day begins in the zone kept with it; report it again then. Check `class_exists(SiteDay::class)` for an older aFina,
   which has no `occurredOn` either.
 - **Whose time it is**: of a service that tells only a day, the time kept is one aFina made. The columns `occurred_from` and
   `reported_from` of `afina_finance_external_money`, and `occurred_from` of its events, say so (migration

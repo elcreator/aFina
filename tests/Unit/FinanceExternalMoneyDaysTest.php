@@ -720,3 +720,97 @@ it('has no origin for a movement without a time', function () {
 
     expect($none)->toBe([null, null])->and(afinaDayOrigins())->toBe(['time', null]);
 });
+
+/** The website moves between the two zones after a movement was recorded; the time is now, when its new day is reported. */
+const AFINA_DAY_MOVES = [
+    'west to east' => ['America/Los_Angeles', 'Europe/Prague', '2026-12-09 10:00:00'],
+    'east to west' => ['Pacific/Auckland', 'Pacific/Pago_Pago', '2026-12-09 10:00:00'],
+    'east to west, before midnight UTC' => ['Pacific/Auckland', 'America/Los_Angeles', '2026-12-05 20:00:00'],
+];
+
+/** The day of a stored time in a time zone. */
+function afinaDayIn(string $zone, mixed $time): string
+{
+    return (new DateTimeImmutable((string) $time, new DateTimeZone('UTC')))->setTimezone(new DateTimeZone($zone))->format('Y-m-d');
+}
+
+it('adopts money that waited at a time on its day in the zone kept, after the website moved', function (string $from, string $to, string $now) {
+    Carbon\Carbon::setTestNow('2026-12-05 12:00:00');
+    afinaDayZone($from);
+    afinaDayOnly('2026-12-04', 4000);
+    Carbon\Carbon::setTestNow($now);
+    afinaDayZone($to);
+    afinaDayOnly('2026-12-06', 4000);
+    afinaDayAdopt(afinaDayReview());
+    $row = afinaDayRow();
+
+    expect([$row->state, $row->occurred_on, $row->day_zone])->toBe([ExternalMoneyLedger::ADOPTED, '2026-12-06', $from])
+        ->and(afinaDayIn($from, $row->occurred_at))->toBe('2026-12-06')
+        ->and(afinaDayIn($from, DB::table('afina_transactions')->value('occurred_at')))->toBe('2026-12-06')
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('id')->pluck('occurred_at')->map(static fn ($at) => afinaDayIn($from, $at))->unique()->values()->all())
+        ->toBe(['2026-12-06']);
+})->with(AFINA_DAY_MOVES);
+
+it('takes the first day of a movement at a time in the zone kept, after the website moved', function (string $from, string $to, string $now) {
+    afinaDayZone($from);
+    afinaDayObserve(null, 4000);
+    Carbon\Carbon::setTestNow($now);
+    afinaDayZone($to);
+    afinaDayOnly('2026-12-06', 4000);
+
+    expect([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe(['2026-12-06', $from])
+        ->and(afinaDayIn($from, afinaDayRow()->occurred_at))->toBe('2026-12-06');
+})->with(AFINA_DAY_MOVES);
+
+it('keeps the day shown of an adopted payment at a time in the zone kept, also when it is adopted again', function (string $from, string $to, string $now) {
+    Carbon\Carbon::setTestNow('2026-12-05 12:00:00');
+    afinaDayZone($from);
+    afinaDayOnly('2026-12-04');
+    Carbon\Carbon::setTestNow($now);
+    afinaDayZone($to);
+    afinaDayOnly('2026-12-06');
+    $shown = afinaDayRow();
+    $event = DB::table(ExternalMoneyLedger::EVENTS)->orderByDesc('id')->first();
+    afinaDayDecide();
+    $settled = afinaDayRow();
+    afinaDayWithdraw();
+    afinaDayDecide(ExternalMoneyLedger::TAKE_OUT);
+    afinaDayOnly('2026-12-06');
+    $times = DB::table('afina_transactions')->where('type', 'capture')->orderBy('id')->pluck('occurred_at')->map(static fn ($at) => afinaDayIn($from, $at))->all();
+
+    expect([$shown->reported_on, afinaDayIn($from, $shown->reported_occurred_at)])->toBe(['2026-12-06', '2026-12-06'])
+        ->and([$event->kind, afinaDayIn($from, $event->occurred_at)])->toBe(['redated', '2026-12-06'])
+        ->and([$settled->settled_on, afinaDayIn($from, $settled->settled_occurred_at)])->toBe(['2026-12-06', '2026-12-06'])
+        ->and([afinaDayRow()->occurred_on, afinaDayRow()->day_zone])->toBe(['2026-12-06', $from])
+        ->and($times)->toBe(['2026-12-04', '2026-12-06']);
+})->with(AFINA_DAY_MOVES);
+
+it('makes the time of a day in UTC for a row from before the days were kept', function () {
+    $migration = afinaDaySiteMigration();
+    $migration->down();
+    afinaDayAt('2026-12-04T12:00:00.000Z');
+    $migration->up();
+    afinaDayZone('America/Los_Angeles');
+    Carbon\Carbon::setTestNow('2026-12-09 10:00:00');
+    afinaDayOnly('2026-12-06');
+
+    expect(afinaDayRow()->day_zone)->toBeNull()
+        ->and(substr((string) afinaDayRow()->reported_occurred_at, 0, 19))->toBe('2026-12-06 00:00:00');
+});
+
+it('refuses a payment whose day has not begun in the zone kept, changes nothing, and takes it once it has', function () {
+    Carbon\Carbon::setTestNow('2026-12-05 12:00:00');
+    afinaDayZone('America/Los_Angeles');
+    afinaDayObserve('2026-12-04', 4000);
+    // The 6th in Prague, still the 5th in Los Angeles.
+    Carbon\Carbon::setTestNow('2026-12-06 01:00:00');
+    afinaDayZone('Europe/Prague');
+    $before = [(array) afinaDayRow(), afinaDayFinance()];
+
+    expect(fn () => afinaDayOnly('2026-12-06'))->toThrow(Elcreator\aFina\Finance\FinanceException::class, 'far ahead')
+        ->and([(array) afinaDayRow(), afinaDayFinance()])->toEqual($before);
+
+    Carbon\Carbon::setTestNow('2026-12-06 08:00:00');
+    expect(afinaDayOnly('2026-12-06')->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaDayIn('America/Los_Angeles', DB::table('afina_transactions')->value('occurred_at')))->toBe('2026-12-06');
+});

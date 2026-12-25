@@ -5,7 +5,8 @@
 - Changed: [the accounting date of outside money is fixed once](docs/external-money.md#days-and-time-zones).
   `ExternalMoneyLedger` turns a reported time into a day only in the time zone kept with the movement, UTC for one without
   it, and no longer also in the website's zone of today, which could hide a changed day. The very time told before is
-  never a change. Money that waits for its order keeps its zone too when its day changes. No recorded day is changed. A
+  never a change. Money that waits for its order keeps its zone too when its day changes, and the time made
+  of a reported day, which Finance gets, is on that day in the kept zone (`SiteDay::at($day, $zone)`). No recorded day is changed. A
   package that sends another made-up time for the same day, not the day itself (`occurredOn`), may cause one question.
 - Added: whether a time of external money is the service's own or made by aFina from a day: columns `occurred_from` and
   `reported_from` (`ExternalMoneyLedger::FROM_TIME`, `FROM_DAY`; NULL is not known, as for all earlier rows). Migration

@@ -50,7 +50,8 @@ final readonly class ExternalMovement
      * @param string|null $reference the payer's or bank's reference the service shows, such as a statement line or a
      *        variable symbol: it recognises a payment a person already recorded in the shop with the same reference
      * @param string|null $occurredOn the day (Y-m-d) the service shows when it tells no time; then $occurredAt is null. It is
-     *        compared as it is, whatever the time zones, and SiteDay::at() gives the time of the payment in Finance
+     *        compared as it is, whatever the time zones, and SiteDay::at() gives the time of the payment in
+     *        Finance, in the time zone kept with the movement
      */
     public function __construct(
         public string $source,
