@@ -22,7 +22,7 @@ final readonly class CorrectionDuty
      * A person looks: a correcting document whose effect aFina cannot tell (`effect_unknown`), an issued document under the
      * expected external id (or key) of a correction without a document that is not what the correction stands for (`expected_document_differs`), one the service shows and
      * aFina has not recorded (`followed_unrecorded`), a correcting document cancelled later (`correcting_document_cancelled`),
-     * a withdrawn correction that holds settlements (`withdrawn_settled`), a refund several corrections name that they may fully hold as one part or as several (`refund_overlap_unknown`), a payment recorded after a credit was applied to
+     * a withdrawn correction that still holds settlements no other correction took over (`withdrawn_settled`), a refund several corrections name that they may fully hold as one part or as several (`refund_overlap_unknown`), a payment recorded after a credit was applied to
      * the document itself that leaves it paid above its open amount (`applied_then_paid`), or remaining amounts below zero (`over_corrected`).
      */
     public const REVIEW = 'review';

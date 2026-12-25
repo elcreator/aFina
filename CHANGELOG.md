@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)
+  on the Documents tab (permission `afina_refund`): to a correction of the same document that stands, up to what it owes, or
+  to none, which makes an aFina refund `correction_due` again. Both are kept as decisions with who took them.
+- Added: `CorrectionLedger::withdrawAndReserve()` links the withdrawn correction to its replacement
+  (`CorrectionRecord::$replacedBy`), and the replacement takes over the settlement when it is settled by the same money.
+- Changed: the `withdrawn_settled` review counts only what a withdrawn correction still holds, and closes when its linked
+  replacement is settled by the same money or standing corrections use the whole refund. It stayed open for good before.
+- Added: `CorrectionLedger::identifySettlement($settlementId, $refundId, $actor)` tells that a refund made outside aFina is
+  the aFina refund recorded later, so no second correction is due for it. A replacement settled by the same money keeps that,
+  for the part that was identified and the refund still covers (`SettlementRecord::$identifiedMinor`).
+  Migration `2027_01_16_000001_create_afina_document_correction_moves`; until it has run, corrections work as before.
 - Added: `JobRequest::$bringForward` lets a hint with news [bring a waiting retry forward](docs/operations.md#background-jobs)
   past the job's backoff, never past a Retry-After or a deferral. Migration `2027_01_15_000001_add_afina_job_retry_floor`
   (columns `retry_floor_at` and `bring_forward_at` of `afina_jobs`): run the migrations before the job worker starts on

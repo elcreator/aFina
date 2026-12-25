@@ -162,6 +162,37 @@ final class CorrectionAdmin
     }
 
     /**
+     * The money a withdrawn correction still holds settled another correction of the document.
+     *
+     * @param array<string, mixed> $a correction, seen, settlement, target, reason, confirm
+     * @return array{correction: string, target: string, settlement: array<string, mixed>}
+     */
+    public function move(array $a): array
+    {
+        [$id, $seen, $note] = $this->begin($a);
+        $settlement = strtolower($this->needed($a, 'settlement', 36));
+        $target = strtolower($this->needed($a, 'target', 36));
+        $moved = $this->decide('move', $id, $a, fn (CorrectionDecisions $d) => $d->move($id, $settlement, $target, $seen, $this->access->actorId(), $note));
+
+        return ['correction' => $id, 'target' => $target, 'settlement' => ['id' => $moved->id, 'kind' => $moved->kind, 'amount_minor' => $moved->amountMinor, 'currency' => $moved->currency]];
+    }
+
+    /**
+     * The money a withdrawn correction still holds belongs to no correction of the document.
+     *
+     * @param array<string, mixed> $a correction, seen, settlement, reason, confirm
+     * @return array{correction: string, settlement: string}
+     */
+    public function release(array $a): array
+    {
+        [$id, $seen, $note] = $this->begin($a);
+        $settlement = strtolower($this->needed($a, 'settlement', 36));
+        $this->decide('release', $id, $a, fn (CorrectionDecisions $d) => $d->release($id, $settlement, $seen, $this->access->actorId(), $note));
+
+        return ['correction' => $id, 'settlement' => $settlement];
+    }
+
+    /**
      * @param array<string, mixed> $a
      * @return array{0: string, 1: string, 2: ?string} the correction, what the person saw and the note
      */
@@ -254,8 +285,10 @@ final class CorrectionAdmin
             'blocked_code' => $r->blockedCode,
             'issued_on' => $r->issuedOn,
             'reason_code' => $r->withdrawnReason ?? $r->reasonCode,
+            'replaced_by' => $r->replacedBy,
             'settlements' => array_map(static fn (SettlementRecord $s) => [
                 'id' => $s->id, 'kind' => $s->kind, 'amount_minor' => $s->amountMinor, 'currency' => $s->currency, 'status' => $s->status, 'settled_on' => $s->settledOn,
+                'freed_minor' => $s->freedMinor, 'identified_as' => $s->identifiedAs, 'identified_minor' => $s->identifiedMinor,
                 // The ref of money outside aFina is text of a person or package, as its evidence is.
                 'ref' => $personal || in_array($s->kind, [Settlement::REFUND, Settlement::OFFSET, Settlement::APPLIED], true) ? $s->ref : null,
             ] + ($personal ? ['evidence' => $s->evidence, 'actor' => $s->actor] : []), $r->settlements),

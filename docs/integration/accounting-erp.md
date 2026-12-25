@@ -763,7 +763,8 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   the same call again returns both as stored. A reservation no longer pending is `not_pending`, a key already recorded
   for another correction is `conflict`, and the reservation's own key is refused (`InvalidArgumentException`).
 - **A person may decide first.** On the Documents tab a manager can settle an issued credit, issue your reservation by the
-  external route, or release one you blocked ([decisions by hand](../legal-documents.md#decisions-by-hand)); no event says so.
+  external route, release one you blocked, or move the money of a withdrawn correction to one that stands
+  ([decisions by hand](../legal-documents.md#decisions-by-hand)); no event says so.
   Your later call then meets it as any other worker's: `record()` with another document is `conflict`, a released key is
   `not_pending`, and `settle()` of a refund the person named with another amount is `conflict`. Read the correction again
   with `CorrectionQueries` and follow what it says; do not issue or settle past it.
@@ -780,7 +781,13 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   withdraws and reserves the replacement in one transaction, so another worker cannot take the room in between; when
   the replacement is refused, the correction stays issued. Settlements of a withdrawn correction stay in its history,
   and a `withdrawn_settled` review duty asks a person where that money belongs; an aFina refund it named no longer
-  counts as held by it, so the replacement can be settled by the same refund. When several corrections name one
+  counts as held by it, so the replacement can be settled by the same refund. `withdrawAndReserve()` names the
+  replacement (`replacedBy`): settle it with the same refund, or the same kind and ref, and it takes that amount over
+  from the withdrawn one, whose review closes as far (`heldMinor()` of its settlement tells what it still holds). An
+  external refund identified as an aFina refund stays that refund with the replacement, also when that one is settled by
+  more money: `identifiedMinor` tells which part is the refund, never more than was identified before. What the refund no longer covers, because
+  another correction used it, stays with the withdrawn one. Use it
+  rather than `withdraw()` and `reserve()` apart, which leave the review to a person. When several corrections name one
   refund, aFina cannot tell a replaced part from separate parts: a refund they may fully hold is a `review` duty
   `refund_overlap_unknown` with no amount, and a refund with some part open either way is a `correction_due` with no
   amount. Do not send a credit note without a
@@ -796,6 +803,18 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   than raising the stored amount, so each part keeps its own day, actor and evidence, a retry of an earlier part still
   returns it, and no stored settlement changes. More than the refund holds is `refund_exhausted`, more than the
   correction is owed `exceeds_settleable`.
+- **An external refund recorded in aFina later.** When you settled a credit by `EXTERNAL_REFUND` and the shop then records
+  its own refund of the same money, aFina sees a refund without a correction (`correction_due`). Once you know that they
+  are one, call `identifySettlement($settlementId, $refundId, $actor)`: the refund is held by that settlement up to its
+  amount, and the duty closes or keeps the rest. The settlement keeps its kind, ref and evidence, so your retry of
+  `settle()` still finds it; `identifiedAs` names the refund. The same pair again returns it as stored; another refund is
+  `conflict`, also for a part the first one does not cover, unless the first one failed. Refused: a settlement of another kind (`wrong_settlement`), one of which a person
+  moved or released any part (`exceeds_held`: identify the settlement that took a part over), a refund that failed, is of another currency or order, or has less left than the
+  settlement's amount (`refund_exhausted`), and `not_installed` before the migrations have run. Never guess the pair from equal amounts.
+  These rules always hold: only `identifySettlement()` tells that money is a refund, and a replacement or a move takes over
+  no more of that than the settlement still held; the corrections that stand hold a refund for at most its amount; when
+  the refund fails, the money outside aFina stays with its settlement and in the `withdrawn_settled` review; and
+  `settle()` is never refused for money outside aFina because of what it was identified as.
 - **A credit applied to the invoice it corrects.** When a credit note only lowers what the customer still owes on the
   invoice it corrects, settle it as `APPLIED` with the invoice's aFina id as ref: no money moves and no other document
   takes the credit. Examples: a Zoho credit note of a cancelled order whose invoice was never paid, applied to that

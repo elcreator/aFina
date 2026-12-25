@@ -36,6 +36,8 @@ Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWai
 Route::post('/documents/corrections/settle', [ModuleController::class, 'correctionSettle'])->name('afina.manager.correction_settle');
 Route::post('/documents/corrections/record', [ModuleController::class, 'correctionRecord'])->name('afina.manager.correction_record');
 Route::post('/documents/corrections/abandon', [ModuleController::class, 'correctionAbandon'])->name('afina.manager.correction_abandon');
+Route::post('/documents/corrections/move', [ModuleController::class, 'correctionMove'])->name('afina.manager.correction_move');
+Route::post('/documents/corrections/release', [ModuleController::class, 'correctionRelease'])->name('afina.manager.correction_release');
 Route::post('/setup/advice', [ModuleController::class, 'adviceRecord'])->name('afina.manager.advice_record');
 Route::post('/setup/questions/draft', [ModuleController::class, 'questionsDraft'])->name('afina.manager.questions_draft');
 Route::post('/setup/questions/edit', [ModuleController::class, 'questionsEdit'])->name('afina.manager.questions_edit');

@@ -22,6 +22,7 @@ use Elcreator\aFina\Documents\ObservedBy;
 use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Events\Money;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 beforeEach(function () {
@@ -1347,7 +1348,408 @@ it('settles the replacement of a voided credit note by the refund its withdrawn 
         // The replacement holds the refund now: nothing more of it is left.
         ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($third->id, new Settlement(Settlement::REFUND, $refund . '#3', 1, 'EUR'))))->toBe('refund_exhausted')
         ->and(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code], ($this->position)()->duties))
-        ->toBe([[CorrectionDuty::REVIEW, 9840, 'withdrawn_settled'], [CorrectionDuty::SETTLE, 123, null]]);
+        // The corrections that stand use the whole refund: nothing of it is left on the withdrawn one, linked to them or not.
+        ->toBe([[CorrectionDuty::SETTLE, 123, null]]);
+});
+
+/** Kind, amount, code and refund of the duties of the test's invoice. */
+function afinaCorrectionDuties(object $test): array
+{
+    return array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code, $d->refundId], ($test->position)()->duties);
+}
+
+/** Issues the reservation of that key with its credit note. */
+function afinaIssueReserved(object $test, string $key, int $base, int $vat): CorrectionRecord
+{
+    return $test->ledger->record(new Correction($test->invoice, 'efaktura', $key, 'EUR', documentId: afinaCreditNote($test->invoice, $key, $base, $vat)));
+}
+
+it('closes the review of a withdrawn correction as far as the replacement reserved with it is settled by the same refund', function () {
+    // 500 of a refund of 1000 settled a credit of 500; its replacement credits 300 only.
+    $refund = afinaCorrectionRefund($this->payment, 1000);
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 407, 93);
+    $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+    [$withdrawn, $reserved] = $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 244, 56));
+
+    expect($withdrawn->replacedBy)->toBe($reserved->id)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::REVIEW, 500], [CorrectionDuty::ISSUE, 300], [CorrectionDuty::CORRECT, 500]]);
+
+    $replacement = afinaIssueReserved($this, 'ef-cn-2', 244, 56);
+    $settlement = new Settlement(Settlement::REFUND, $refund . '#2', 300, 'EUR');
+    $settled = $this->ledger->settle($replacement->id, $settlement);
+    $held = (new CorrectionQueries())->find($credit->id);
+
+    // The same part, so 200 is still held by the withdrawn one and exactly 500 is open: nothing is unknown.
+    expect(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::REVIEW, 200, 'withdrawn_settled', null], [CorrectionDuty::CORRECT, 500, null, $refund]])
+        ->and([$held->settledMinor(), $held->settlements[0]->freedMinor, $held->settlements[0]->heldMinor()])->toBe([500, 300, 200])
+        // A retry returns the stored settlement and takes nothing over again.
+        ->and($this->ledger->settle($replacement->id, $settlement))->toEqual($settled)
+        ->and((new CorrectionQueries())->find($credit->id)->settlements[0]->freedMinor)->toBe(300)
+        ->and(DB::table('afina_document_correction_moves')->count())->toBe(1);
+});
+
+it('leaves the review open when the replacement is settled by other money', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2500, 575);
+    $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, afinaCorrectionRefund($this->payment, 3075), 3075, 'EUR'));
+    $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 2500, 575));
+    $this->ledger->settle(afinaIssueReserved($this, 'ef-cn-2', 2500, 575)->id, new Settlement(Settlement::APPLIED, $this->invoice, 3075, 'EUR'));
+
+    expect(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::REVIEW, 3075, 'withdrawn_settled', null]]);
+});
+
+it('takes over balances, documents and applied credits of the replaced correction too', function () {
+    afinaCorrectionPaid($this, 0, 'failed');
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 1000, 230);
+    $settlements = [new Settlement(Settlement::RETAINED, 'balance-42', 400, 'EUR'), new Settlement(Settlement::OFFSET, $other, 330, 'EUR'), new Settlement(Settlement::APPLIED, $this->invoice, 500, 'EUR')];
+    $settle = fn (string $id) => array_map(fn (Settlement $s) => $this->ledger->settle($id, $s), $settlements);
+    $settle($credit->id);
+    $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 1000, 230));
+    $replacement = afinaIssueReserved($this, 'ef-cn-2', 1000, 230);
+    expect(($this->duties)())->toBe([[CorrectionDuty::REVIEW, 1230], [CorrectionDuty::SETTLE, 1230]]);
+    $settle($replacement->id);
+
+    expect(($this->duties)())->toBe([]);
+});
+
+it('follows replacements that were reissued, abandoned or withdrawn themselves', function () {
+    $refund = afinaCorrectionRefund($this->payment, 1000);
+    $first = afinaVoidedCredit($this, 'ef-cn-1', 407, 93);
+    $this->ledger->settle($first->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+
+    // The first replacement is given up and another one reserved; that one is issued under another key.
+    [, $given] = $this->ledger->withdrawAndReserve($first->id, 'issuer_voided', ($this->credit)('ef-cn-2', 407, 93));
+    $this->ledger->abandon($given->id, 'issuer_refused');
+    [$withdrawn, $next] = $this->ledger->withdrawAndReserve($first->id, 'issuer_voided', ($this->credit)('ef-cn-3', 407, 93));
+    [, $second] = $this->ledger->reissue($next->id, 'issued_otherwise', new Correction($this->invoice, 'efaktura', 'ef-cn-4', 'EUR', documentId: afinaCreditNote($this->invoice, 'ef-cn-4', 407, 93)));
+    $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+
+    expect($withdrawn->replacedBy)->toBe($next->id)
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 500, null, $refund]]);
+
+    // Voided again: what it took over is its own now, the first one holds nothing.
+    afinaDocRegistry()->transition($second->documentId, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-25T08:00:00.000Z'));
+    $this->ledger->withdrawAndReserve($second->id, 'issuer_voided', ($this->credit)('ef-cn-5', 407, 93));
+    $third = afinaIssueReserved($this, 'ef-cn-5', 407, 93);
+    $review = array_values(array_filter(($this->position)()->duties, static fn (CorrectionDuty $d) => $d->code === 'withdrawn_settled'));
+
+    expect(array_map(static fn (CorrectionDuty $d) => [$d->correctionId, $d->amountMinor], $review))->toBe([[$second->id, 500]]);
+
+    $this->ledger->settle($third->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+
+    expect(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 500, null, $refund]]);
+});
+
+it('keeps the replacement named first while it counts', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2000, 460);
+    [, $first] = $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 1000, 230));
+    [$withdrawn] = $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-3', 1000, 230));
+
+    expect($withdrawn->replacedBy)->toBe($first->id);
+});
+
+it('works as before until the migration of moves has run', function () {
+    Schema::drop('afina_document_correction_moves');
+    Schema::table('afina_document_correction_settlements', static fn ($t) => $t->dropIndex('afina_document_correction_settlements_refund'));
+    Schema::table('afina_document_correction_settlements', static fn ($t) => $t->dropColumn(['refund_uuid', 'refund_minor', 'refund_linked_by']));
+    Schema::table('afina_document_corrections', static fn ($t) => $t->dropColumn('replaced_by_id'));
+    $refund = afinaCorrectionRefund($this->payment, 1000);
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 407, 93);
+    $held = $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+    [$withdrawn] = $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 407, 93));
+    $this->ledger->settle(afinaIssueReserved($this, 'ef-cn-2', 407, 93)->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+
+    expect($withdrawn->replacedBy)->toBeNull()
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::REVIEW, 500, 'withdrawn_settled', null], [CorrectionDuty::REVIEW, null, 'refund_overlap_unknown', $refund]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->identifySettlement($held->id, $refund)))->toBe('not_installed');
+
+    (require afinaPath('database/migrations/2027_01_16_000001_create_afina_document_correction_moves.php'))->up();
+
+    expect((new CorrectionQueries())->find($credit->id)->replacedBy)->toBeNull();
+});
+
+it('holds the refund an external settlement turned out to be, so no correction is due for it', function () {
+    $credit = $this->ledger->record(($this->credit)('fk-1', 3000, 690));
+    $external = $this->ledger->settle($credit->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 3690, 'EUR', '2027-01-20', 'statement 2027-01', 'fakturoid'));
+    $open = fn (): ?int => (new CorrectionQueries())->openMinor(DB::connection(), DB::table('afina_documents')->where('uuid', $this->invoice)->first());
+    afinaCorrectionPaid($this, 12300);
+    $refund = afinaCorrectionRefund($this->payment, 4000);
+    $money = ($this->money)();
+
+    expect(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 4000, null, $refund]])
+        ->and($open())->toBeNull();
+
+    $linked = $this->ledger->identifySettlement($external->id, $refund, 'fakturoid');
+
+    // Kind, ref, evidence and actor stay, so a retry of settle() still finds it; the rest of the refund stays open.
+    expect([$linked->kind, $linked->ref, $linked->evidence, $linked->actor, $linked->identifiedAs, $linked->refundId()])
+        ->toBe([Settlement::EXTERNAL_REFUND, 'bank-1', 'statement 2027-01', 'fakturoid', $refund, $refund])
+        ->and($this->ledger->settle($credit->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 3690, 'EUR', evidence: 'statement 2027-01'))->id)->toBe($external->id)
+        ->and($this->ledger->identifySettlement($external->id, $refund, 'manager:7'))->toEqual($linked)
+        ->and(DB::table('afina_document_correction_settlements')->value('refund_linked_by'))->toBe('fakturoid')
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 310, null, $refund]])
+        // 12300, less 8300 paid net of the refund, less the 3690 of it that settled the credit.
+        ->and($open())->toBe(310)
+        ->and(($this->money)())->toBe($money);
+
+    // What it holds of the refund settles nothing else.
+    $second = $this->ledger->record(($this->credit)('fk-2', 1000, 230));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $refund, 311, 'EUR'))))->toBe('refund_exhausted')
+        ->and($this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $refund, 310, 'EUR'))->status)->toBe(SettlementRecord::SETTLED);
+});
+
+it('refuses to identify a settlement as a refund it cannot be', function () {
+    $credit = $this->ledger->record(($this->credit)('fk-1', 3000, 690));
+    $external = $this->ledger->settle($credit->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 2000, 'EUR', evidence: 'statement 2027-01'));
+    $kept = $this->ledger->settle($credit->id, new Settlement(Settlement::RETAINED, 'balance-42', 100, 'EUR'));
+    $refund = afinaCorrectionRefund($this->payment, 2000);
+    $identify = fn (string $settlement, string $as): string => afinaCorrectionRefused(fn () => $this->ledger->identifySettlement($settlement, $as));
+
+    expect($identify((string) Str::uuid(), $refund))->toBe('settlement_unknown')
+        ->and($identify($kept->id, $refund))->toBe('wrong_settlement')
+        ->and($identify($external->id, (string) Str::uuid()))->toBe('refund_unknown')
+        ->and($identify($external->id, afinaCorrectionRefund($this->payment, 1999)))->toBe('refund_exhausted')
+        ->and($identify($external->id, afinaCorrectionRefund($this->payment, 2000, 'failed')))->toBe('refund_failed')
+        ->and($identify($external->id, afinaCorrectionRefund(afinaCorrectionPayment('43'), 2000)))->toBe('refund_not_related')
+        ->and(fn () => $this->ledger->identifySettlement($external->id, $refund, str_repeat('m', 65)))->toThrow(InvalidArgumentException::class)
+        ->and($identify($external->id, $refund))->toBe('accepted')
+        ->and($identify($external->id, afinaCorrectionRefund($this->payment, 2000)))->toBe('conflict');
+
+    // The refund failed: the money still went back outside aFina, and may be another refund.
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'failed']);
+
+    expect((new CorrectionQueries())->find($credit->id)->settlements[0]->status)->toBe(SettlementRecord::SETTLED)
+        ->and($identify($external->id, afinaCorrectionRefund($this->payment, 2000)))->toBe('accepted');
+});
+
+it('keeps an identified external refund with the replacement that takes it over', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2000, 460);
+    $settlement = new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 2460, 'EUR', evidence: 'statement 2027-01');
+    $external = $this->ledger->settle($credit->id, $settlement);
+    $refund = afinaCorrectionRefund($this->payment, 2460);
+    $this->ledger->identifySettlement($external->id, $refund, str_repeat('m', 64));
+    $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 2000, 460));
+    $taken = $this->ledger->settle(afinaIssueReserved($this, 'ef-cn-2', 2000, 460)->id, $settlement);
+
+    expect($taken->identifiedAs)->toBe($refund)
+        ->and(afinaCorrectionDuties($this))->toBe([]);
+});
+
+/** 500 returned outside aFina for a voided credit, identified as a refund (of that size unless told), and the replacement reserved for it. */
+function afinaIdentifiedAndReplaced(object $test, int $base, int $vat, int $refunded = 500): array
+{
+    $credit = afinaVoidedCredit($test, 'ef-cn-1', 407, 93);
+    $external = $test->ledger->settle($credit->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+    $refund = afinaCorrectionRefund($test->payment, $refunded);
+    $test->ledger->identifySettlement($external->id, $refund, 'fakturoid');
+    $test->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($test->credit)('ef-cn-2', $base, $vat));
+
+    return [$credit, $refund, afinaIssueReserved($test, 'ef-cn-2', $base, $vat)];
+}
+
+it('keeps the refund of an identified part when the replacement is settled by more money outside aFina', function () {
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 569, 131);
+    afinaCorrectionPaid($this, 12300);
+    $settlement = new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 700, 'EUR', evidence: 'statement 2027-01');
+    $taken = $this->ledger->settle($replacement->id, $settlement);
+    $third = $this->ledger->record(($this->credit)('ef-cn-3', 1000, 230));
+
+    // 500 of the 700 is the refund: neither open for a correction nor for another settlement.
+    expect([$taken->amountMinor, $taken->identifiedAs, $taken->identifiedMinor])->toBe([700, $refund, 500])
+        ->and($this->ledger->settle($replacement->id, $settlement))->toEqual($taken)
+        ->and((new CorrectionQueries())->find($old->id)->settlements[0]->heldMinor())->toBe(0)
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::SETTLE, 1230, null, null]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($third->id, new Settlement(Settlement::REFUND, $refund, 1, 'EUR'))))->toBe('refund_exhausted')
+        ->and(DB::table('afina_document_correction_settlements')->where('uuid', $taken->id)->value('refund_linked_by'))->toBe('fakturoid');
+
+    // Voided in turn: a smaller replacement takes the identified part first, and the rest is still told apart.
+    afinaDocRegistry()->transition($replacement->documentId, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-25T08:00:00.000Z'));
+    $this->ledger->withdrawAndReserve($replacement->id, 'issuer_voided', ($this->credit)('ef-cn-4', 244, 56));
+    $last = $this->ledger->settle(afinaIssueReserved($this, 'ef-cn-4', 244, 56)->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 300, 'EUR', evidence: 'statement 2027-01'));
+    $held = (new CorrectionQueries())->find($replacement->id)->settlements[0];
+
+    expect([$last->identifiedAs, $last->identifiedMinor, $held->heldMinor(), $held->heldRefundMinor()])->toBe([$refund, 300, 400, 200])
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::REVIEW, 400, 'withdrawn_settled', null], [CorrectionDuty::SETTLE, 1230, null, null]]);
+});
+
+it('leaves with the withdrawn correction what the replacement cannot take as the identified refund', function () {
+    // Another credit used 200 of the refund meanwhile, so 300 of it is left for a replacement of the same size.
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 407, 93);
+    $other = $this->ledger->record(($this->credit)('ef-cn-3', 163, 37));
+    $this->ledger->settle($other->id, new Settlement(Settlement::REFUND, $refund, 200, 'EUR'));
+    $taken = $this->ledger->settle($replacement->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+    $held = (new CorrectionQueries())->find($old->id)->settlements[0];
+
+    expect([$taken->identifiedAs, $taken->identifiedMinor])->toBe([$refund, 300])
+        ->and([$held->identifiedAs, $held->heldMinor(), $held->heldRefundMinor()])->toBe([$refund, 200, 200])
+        // The corrections that stand use the refund up, once.
+        ->and(afinaCorrectionDuties($this))->toBe([]);
+});
+
+it('leaves an identified settlement standing when other corrections use the refund up', function () {
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 407, 93);
+    $other = $this->ledger->record(($this->credit)('ef-cn-3', 407, 93));
+    $this->ledger->settle($other->id, new Settlement(Settlement::REFUND, $refund, 500, 'EUR'));
+    $taken = $this->ledger->settle($replacement->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+
+    expect($taken->identifiedAs)->toBeNull()
+        ->and((new CorrectionQueries())->find($old->id)->settlements[0]->heldMinor())->toBe(500)
+        ->and(DB::table('afina_document_correction_moves')->count())->toBe(0)
+        ->and(afinaCorrectionDuties($this))->toBe([]);
+});
+
+it('identifies no more of a larger replacement than was identified, also when the refund has more', function () {
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 569, 131, 700);
+    $taken = $this->ledger->settle($replacement->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 700, 'EUR', evidence: 'statement 2027-01'));
+
+    // Only 500 was told to be the refund: the other 200 of each stay apart, and a correction is due for those of the refund.
+    expect([$taken->amountMinor, $taken->identifiedAs, $taken->identifiedMinor])->toBe([700, $refund, 500])
+        ->and((new CorrectionQueries())->find($old->id)->settlements[0]->heldMinor())->toBe(0)
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 200, null, $refund]]);
+});
+
+it('does not count a refund as held once its settlement was taken over while the refund was failed', function () {
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 407, 93);
+    afinaCorrectionPaid($this, 12300);
+    $open = fn (): ?int => (new CorrectionQueries())->openMinor(DB::connection(), DB::table('afina_documents')->where('uuid', $this->invoice)->first());
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'failed']);
+    $taken = $this->ledger->settle($replacement->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'confirmed']);
+
+    // No settlement holds the refund, and it may be the same money: a correction is due, and what is open is not known.
+    expect($taken->identifiedAs)->toBeNull()
+        ->and((new CorrectionQueries())->find($old->id)->settlements[0]->heldMinor())->toBe(0)
+        ->and(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 500, null, $refund]])
+        ->and($open())->toBeNull();
+
+    $this->ledger->identifySettlement($taken->id, $refund);
+
+    expect(afinaCorrectionDuties($this))->toBe([])->and($open())->toBe(0);
+});
+
+/**
+ * What must hold for the identity of a refund, whatever happened:
+ * - a settlement is identified for no more than identifySettlement() told and it took over as that refund, and holds no more
+ *   of it than it holds at all: taking over never creates identity;
+ * - what corrections that stand identified or settled of a refund never exceeds the refund (a withdrawn one holds nothing back);
+ * - a failed refund closes no `withdrawn_settled` review;
+ * - what no correction holds of a confirmed refund is due for a correction, for no less than that or with no amount.
+ * The fifth, that settle() is never refused because of identity, is what the cases below ask of the replacement.
+ */
+function afinaAssertRefundIdentity(object $test, string $refund, string $identified): void
+{
+    $row = DB::table('afina_refunds')->where('uuid', $refund)->first();
+    [$standing, $held, $withdrawn] = [0, 0, 0];
+
+    foreach (($test->position)()->corrections as $c) {
+        foreach ($c->settlements as $s) {
+            $id = DB::table('afina_document_correction_settlements')->where('uuid', $s->id)->value('id');
+            $in = DB::table('afina_document_correction_moves')->where('to_settlement_id', $id);
+            $out = DB::table('afina_document_correction_moves')->where('from_settlement_id', $id);
+
+            if ($s->kind === Settlement::EXTERNAL_REFUND) {
+                expect($s->identifiedMinor)->toBe($s->id === $identified ? $s->amountMinor : (int) $in->sum('refund_minor'));
+            }
+
+            expect((int) $out->sum('amount_minor'))->toBeLessThanOrEqual($s->amountMinor)
+                ->and((int) $out->sum('refund_minor'))->toBeLessThanOrEqual($s->refundMinor())
+                ->and($s->heldRefundMinor())->toBeLessThanOrEqual($s->heldMinor());
+
+            $standing += $c->status !== CorrectionRecord::WITHDRAWN && $s->refundId() === $refund ? $s->refundMinor() : 0;
+            $withdrawn += $c->status === CorrectionRecord::WITHDRAWN ? $s->heldMinor() : 0;
+            $held += $s->refundId() === $refund ? $s->heldRefundMinor() : 0;
+        }
+    }
+
+    $duties = ($test->position)()->duties;
+    $due = array_values(array_filter($duties, static fn (CorrectionDuty $d) => $d->refundId === $refund && $d->kind === CorrectionDuty::CORRECT));
+    $unheld = $row->status === 'confirmed' ? (int) $row->amount_minor - $held : 0;
+
+    expect($standing)->toBeLessThanOrEqual((int) $row->amount_minor);
+
+    if ($unheld > 0) {
+        expect($due)->toHaveCount(1)->and($due[0]->amountMinor ?? $unheld)->toBeGreaterThanOrEqual($unheld);
+    }
+
+    if ($row->status === 'failed') {
+        expect(array_sum(array_map(static fn (CorrectionDuty $d) => $d->code === 'withdrawn_settled' ? $d->amountMinor : 0, $duties)))->toBe($withdrawn);
+    }
+}
+
+it('keeps the identity of a refund within what was identified and is held', function (int $old, int $identified, int $new, int $spare, int $used, array $expected, string $status) {
+    $vat = static fn (int $gross): array => [$gross - (int) round($gross * 23 / 123), (int) round($gross * 23 / 123)];
+    $bank = static fn (int $amount) => new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', $amount, 'EUR', evidence: 'statement 2027-01');
+    $replace = function (CorrectionRecord $credit, string $key, int $gross) use ($vat): CorrectionRecord {
+        $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)($key, ...$vat($gross)));
+
+        return afinaIssueReserved($this, $key, ...$vat($gross));
+    };
+    afinaCorrectionPaid($this, 12300);
+    $refund = afinaCorrectionRefund($this->payment, $identified + $spare);
+    $set = static fn (string $to) => DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => $to]);
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', ...$vat($identified));
+    $first = $this->ledger->settle($credit->id, $bank($identified));
+    $this->ledger->identifySettlement($first->id, $refund);
+
+    if ($old > $identified) {
+        $credit = $replace($credit, 'ef-cn-2', $old);
+        $this->ledger->settle($credit->id, $bank($old));
+        afinaDocRegistry()->transition($credit->documentId, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-25T08:00:00.000Z'));
+    }
+
+    $replacement = $replace($credit, 'ef-cn-3', $new);
+
+    if ($used > 0) {
+        $this->ledger->settle($this->ledger->record(($this->credit)('ef-cn-4', ...$vat($used)))->id, new Settlement(Settlement::REFUND, $refund, $used, 'EUR'));
+    }
+
+    afinaAssertRefundIdentity($this, $refund, $first->id);
+    in_array($status, ['failed before', 'failed for a while'], true) && $set('failed');
+    $taken = $this->ledger->settle($replacement->id, $bank($new));
+    $status === 'failed after' && $set('failed');
+    $status === 'failed for a while' && $set('confirmed');
+    afinaAssertRefundIdentity($this, $refund, $first->id);
+
+    // Settled while the refund was failed, it is money of no refund, taken from all the withdrawn one held.
+    [$part, $left, $leftOfRefund] = in_array($status, ['confirmed', 'failed after'], true) ? $expected : [0, max(0, $old - $new), min($identified, max(0, $old - $new))];
+    $held = (new CorrectionQueries())->find($credit->id)->settlements[0];
+    $usedUp = $used + $part >= $identified + $spare && in_array($status, ['confirmed', 'failed for a while'], true);
+    $review = $left - ($usedUp ? $leftOfRefund : 0);
+
+    expect([$taken->amountMinor, $taken->identifiedMinor, $taken->identifiedAs])->toBe([$new, $part, $part > 0 ? $refund : null])
+        ->and([$held->heldMinor(), $held->heldRefundMinor()])->toBe([$left, $leftOfRefund])
+        ->and(array_values(array_filter(afinaCorrectionDuties($this), static fn (array $d) => $d[2] === 'withdrawn_settled')))
+        ->toBe($review > 0 ? [[CorrectionDuty::REVIEW, $review, 'withdrawn_settled', null]] : []);
+})->with([
+    // withdrawn, of it identified, replacement, refund left beyond that, used by another correction => identified part taken over, still held, of it the refund
+    'same amount' => [500, 500, 500, 0, 0, [500, 0, 0]],
+    'more' => [500, 500, 700, 0, 0, [500, 0, 0]],
+    'more, and the refund has more' => [500, 500, 700, 200, 0, [500, 0, 0]],
+    'less' => [500, 500, 300, 0, 0, [300, 200, 200]],
+    'less, and the refund has more' => [500, 500, 300, 200, 0, [300, 200, 200]],
+    'part identified, same amount' => [700, 500, 700, 0, 0, [500, 0, 0]],
+    'part identified, same amount, and the refund has more' => [700, 500, 700, 200, 0, [500, 0, 0]],
+    'part identified, more, and the refund has more' => [700, 500, 900, 400, 0, [500, 0, 0]],
+    'part identified, a little less' => [700, 500, 600, 0, 0, [500, 100, 0]],
+    'part identified, less than the part' => [700, 500, 300, 0, 0, [300, 400, 200]],
+    'used in part' => [500, 500, 500, 0, 200, [300, 200, 200]],
+    'more, used in part' => [500, 500, 700, 0, 200, [300, 200, 200]],
+    'more, only the rest used' => [500, 500, 700, 200, 200, [500, 0, 0]],
+    'used up' => [500, 500, 500, 0, 500, [0, 500, 500]],
+    'part identified, used up' => [700, 500, 700, 0, 500, [0, 500, 500]],
+    'part identified, used but for a part' => [700, 500, 700, 200, 600, [100, 400, 400]],
+    'part identified, less, used but for a part' => [700, 500, 300, 0, 400, [100, 400, 400]],
+])->with(['confirmed', 'failed before', 'failed after', 'failed for a while']);
+
+it('does not count a refund as held by a settlement identified as another refund since', function () {
+    [$old, $refund, $replacement] = afinaIdentifiedAndReplaced($this, 407, 93);
+    $taken = $this->ledger->settle($replacement->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 500, 'EUR', evidence: 'statement 2027-01'));
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'failed']);
+    $this->ledger->identifySettlement($taken->id, afinaCorrectionRefund($this->payment, 500));
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'confirmed']);
+
+    expect(afinaCorrectionDuties($this))->toBe([[CorrectionDuty::CORRECT, 500, null, $refund]]);
 });
 
 it('counts a refund named by a withdrawn correction and its replacement once against the payments', function () {
