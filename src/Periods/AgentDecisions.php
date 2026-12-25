@@ -142,8 +142,8 @@ final class AgentDecisions implements ResolvesWithNotice
     private function query(): Builder
     {
         return DB::table(PeriodQueries::DECISIONS . ' as d')->join(PeriodQueries::POSTINGS . ' as p', 'p.id', '=', 'd.posting_id')->whereNull('d.closed_at')
-            ->select(['d.id', 'd.action', 'd.code', 'd.route_date', 'd.reference', 'd.actor', 'd.reason', 'd.evidence', 'd.decided_at', 'p.uuid',
-                'p.decision_id', 'p.status', 'p.held_until', 'p.reference as posted_reference']);
+            // d.*: the columns of the e-mail notice come with a later migration
+            ->select(['d.*', 'p.uuid', 'p.decision_id', 'p.status', 'p.held_until', 'p.reference as posted_reference']);
     }
 
     private function item(object $row): ReviewItem
@@ -157,7 +157,7 @@ final class AgentDecisions implements ResolvesWithNotice
         $ledger = $posting->ledger;
         $details = [
             'agent' => $row->actor, 'reason' => $row->reason, 'evidence' => $row->evidence, ($link ? 'linked_entry' : 'adjustment_date') => $link ? $row->reference : $date,
-            'entry_date' => $link ? $date : null, 'held_until' => $until, 'posted_entry' => $state === self::POSTED ? $row->posted_reference : null,
+            'entry_date' => $link ? $date : null, 'held_until' => $until, 'posted_entry' => $state === self::POSTED ? $row->posted_reference : null, 'notice_mail' => $row->notice_state ?? null,
             'original_posting_date' => $posting->dates->posting?->date, 'review' => $row->code,
             'event' => "{$ledger->provider} {$posting->eventKey}", 'ledger' => trim("{$ledger->entity} {$ledger->ledger}"), 'environment' => $ledger->environment,
             'document' => $posting->documentId, 'posting' => $posting->id,

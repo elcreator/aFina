@@ -72,6 +72,25 @@
     @if(!$overview['installed'])
         <p class="af-muted">{{ $ui->t('ui_set_not_installed') }}</p>
     @else
+        @if(($told = $overview['agent_notice'] ?? null) !== null && $preview === null && $detail === null)
+            <section class="af-card">
+                <h2>{{ $ui->t('ui_agent_notice_title') }}</h2>
+                <p class="af-small">{{ $ui->t('ui_agent_notice_hint') }}</p>
+                @if(!$told['valid'])<p class="af-small af-warn">{{ $ui->t('ui_agent_notice_bad') }}</p>@endif
+                @if($told['file'] !== null)
+                    <p>{{ $told['address'] }}</p>
+                    <p class="af-small af-muted">{{ $ui->t('ui_agent_notice_file', ['option' => $told['file']]) }}</p>
+                @else
+                    <form class="af-form" method="post" action="{{ $ui->action('settings/preview') }}">
+                        @include('aFina::manager.partials.form')
+                        <input type="hidden" name="form" value="agent_notice">
+                        <label>{{ $ui->t('ui_agent_notice_address') }}<input type="email" name="value" maxlength="254" value="{{ $old['value'] ?? $told['address'] }}"></label>
+                        <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_set_review') }}</button>
+                    </form>
+                @endif
+            </section>
+        @endif
+
         <h2>{{ $ui->t('ui_set_planned') }}</h2>
         @if($overview['planned'] === [])
             <p class="af-muted">{{ $ui->t('ui_set_planned_none') }}</p>

@@ -245,6 +245,9 @@ return [
         // Hours an adjustment that an agent decided is held before it is sent, so that a person can undo it. A person can
         // release it at once. 0 holds none, 720 is the most. Counted from the decision: a change is for later ones.
         'agent_adjustment_hold_hours' => \Elcreator\aFina\Periods\PeriodRegistry::AGENT_HOLD_HOURS,
+        // One address that gets an e-mail when such an adjustment is held: that it waits, until when and where to look,
+        // nothing else. Empty: set in the manager (Settings tab), where it is checked when saved; without either, none.
+        'agent_adjustment_notice_email' => '',
     ],
 
     // Which service issues the invoices of an order when several packages do (aZoho, aFinaFakturoid,

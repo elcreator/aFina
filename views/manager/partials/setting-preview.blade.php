@@ -51,7 +51,7 @@
                     <input type="hidden" name="{{ $field['name'] }}" value="{{ $field['value'] }}">
                 @endif
             @endforeach
-            <p class="af-small af-muted">{{ $ui->t($later || $revert ? 'ui_set_stores_only' : 'ui_set_wakes_note') }}</p>
+            <p class="af-small af-muted">{{ $ui->t($later || $revert || $preview['form'] === 'agent_notice' ? 'ui_set_stores_only' : 'ui_set_wakes_note') }}</p>
             <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
             <button type="submit" class="af-btn">{{ $ui->t($revert ? 'ui_set_confirm_revert' : ($later ? 'ui_set_confirm_plan' : 'ui_set_confirm')) }}</button>
         </form>
