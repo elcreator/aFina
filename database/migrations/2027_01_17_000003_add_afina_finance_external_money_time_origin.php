@@ -10,7 +10,8 @@ use Illuminate\Support\Facades\Schema;
  * `reported_from` about `reported_occurred_at`; `settled_occurred_at` is a copy of the time shown last and has its origin.
  * Each event has the origin of its own time.
  *
- * Existing rows stay NULL, which is "not known": the time alone does not tell. No day and no time is changed.
+ * Existing rows stay NULL, which is "not known": the time alone does not tell. No day and no time is changed, here or
+ * in afina_transactions, whose times of adopted payments are copies that do not tell their origin.
  *
  * The ledger uses the columns only once all exist. Every step is checked on its own, so a run that stopped halfway
  * continues.
