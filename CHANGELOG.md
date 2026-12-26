@@ -5,7 +5,7 @@
 - Added: payments, refunds and money recorded by hand in the shop keep the time zone they were recorded in: columns
   `day_zone` and `day_zone_from` of `afina_transactions` and `afina_shop_manual_money`. An adopted payment has the zone of its
   movement. No time, booked day, event or hash changes. Migration `2027_01_18_000001_add_afina_finance_money_day_zone` gives
-  earlier rows the website's present zone, marked `assumed`; until it runs, only the zone is not kept. Stop the workers
+  earlier rows the website's present zone, marked `assumed`, and adopted payments the zone recorded with their movement; until it runs, only the zone is not kept. Stop the workers
   during the update: a row an older one writes after the migration has no zone.
 - Added: `Support\EventTime` stores and reads [a moment and its time zone](docs/integration.md#times-and-their-zone) the same way in
   aFina and its packages. `SiteDay::of()` takes the zone to use, and `InternalCapture` a `dayZone` for a source in another zone.

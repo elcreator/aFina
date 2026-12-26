@@ -79,6 +79,16 @@ it('reads the seconds, and the older column in the zone of the row where there a
         ->and($read((object) ['lease_until' => null, 'lease_until_ts' => null], EventTime::LATER))->toBeNull();
 });
 
+it('reads the older column of an event with the zone of its source in the zone it was written in', function () {
+    AfinaTestCore::$config['site_timezone'] = 'America/Los_Angeles';
+    $at = new DateTimeImmutable('2027-01-01T06:30:00Z');
+    $row = (object) (['paid_at' => '2026-12-31 22:30:00', 'paid_at_ts' => $at->getTimestamp()] + EventTime::zone('America/Chicago'));
+
+    expect(EventTime::stale($row, 'paid_at'))->toBeTrue()
+        ->and(EventTime::stale($row, 'paid_at', SiteDay::zone()))->toBeFalse()
+        ->and(afinaEventUtc(EventTime::read($row, 'paid_at', EventTime::EARLIER, SiteDay::zone())))->toBe('2027-01-01 06:30:00');
+});
+
 it('shows seconds an older worker left behind, and takes the side asked for', function () {
     AfinaTestCore::$config['site_timezone'] = 'Europe/Bratislava';
     $ts = (new DateTimeImmutable('2027-01-01T09:00:00Z'))->getTimestamp();

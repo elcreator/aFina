@@ -139,7 +139,7 @@ both the same way, and `Elcreator\aFina\Support\EventTime` writes and reads them
 | --- | --- | --- |
 | `<name>_ts` | `bigInteger`, nullable | The moment: whole seconds since 1970 UTC. |
 | `day_zone` | `string(64)`, nullable | The zone of a real event (a payment, order, document, decision), an IANA name. Not an offset. Leases and retries have none. |
-| `day_zone_from` | `string(8)`, nullable | `recorded` with the event, or `assumed` later for an older row. NULL: not known. |
+| `day_zone_from` | `string(8)`, nullable | `recorded`: kept when the event was recorded. `assumed`: a guess for an older row. NULL: not known. |
 
 ```php
 $table->insert(['happened_ts' => EventTime::seconds($at, EventTime::EARLIER)] + EventTime::zone());
@@ -155,14 +155,15 @@ $day = EventTime::dayOf($row, 'occurred_at');                  // the same of a 
 - `EARLIER` and `LATER` say where a fraction of a second goes, and which moment counts when a row allows more than one.
   Choose the side on which nothing is sent, paid or released twice: a lease is read with `LATER`.
 - A table that already has `<name>` in the website's local time keeps it and still writes it for older readers. Without
-  `<name>_ts`, `read()` takes `<name>` in the zone of the row, else the website's; name another as its fourth argument.
+  `<name>_ts`, `read()` takes `<name>` in the zone of the row, else the website's. Where the row keeps
+  the zone of its source, pass the website's as the fourth argument, as `<name>` was written in that one.
   `stale()` tells that an older worker changed only `<name>`. Stop the workers during such an update.
 - `moments($local, $zone)` gives both moments of the hour the clocks repeat in autumn. The text alone cannot tell them
   apart: list such old rows for a person when you convert them.
 - The zone goes into no event payload and no hash. [Accounting dates](accounting-periods.md) keep a time zone of their own.
 
 aFina keeps the zone with payments and refunds (`afina_transactions`, whose `occurred_at` is UTC) and with money
-recorded by hand in the shop. A payment adopted from an accounting service has the zone of its
+recorded by hand in the shop. The day of money recorded by hand is its `paid_on`, not the day of its `occurred_at`. A payment adopted from an accounting service has the zone of its
 [movement](external-money.md#days-and-time-zones).
 
 ## 3. Connectors and connections

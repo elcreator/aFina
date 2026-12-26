@@ -11,7 +11,7 @@ namespace Elcreator\aFina\Support;
  */
 final class EventTime
 {
-    /** `day_zone_from`: the zone was kept with the event, or filled in later for a row that had none. */
+    /** `day_zone_from`: the zone was kept when the event was recorded, or is a guess for a row that has none. */
     public const RECORDED = 'recorded';
     public const ASSUMED = 'assumed';
 
@@ -72,7 +72,8 @@ final class EventTime
      * than one moment (the hour the clocks repeat in autumn, or a stale() row) $side chooses: take the one with which
      * nothing is sent, paid or released twice.
      *
-     * @param string|null $zone the zone `<name>` was written in, when it is not the one kept with the row
+     * @param string|null $zone the zone `<name>` was written in. Name it when that is not the zone kept with the row, as for
+     *        an event with the zone of its source: else its `<name>` reads as another moment, and the row as stale
      */
     public static function read(object $row, string $name, string $side, ?string $zone = null): ?\DateTimeImmutable
     {
