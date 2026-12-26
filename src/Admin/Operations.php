@@ -920,7 +920,7 @@ final class Operations
         }
 
         $out = $this->deliveryView($row) + ['lease_until' => $row->status === DeliveryStatus::RUNNING ? self::time($row->lease_until) : null];
-        $out['event'] += ['source' => (string) $row->source, 'occurred_at' => (string) $row->occurred_at, 'view' => null];
+        $out['event'] += ['source' => (string) $row->source, 'occurred_at' => self::utc($row->occurred_at), 'view' => null];
 
         try {
             $record = (new EventStore())->find((string) $row->event_id);
@@ -1144,7 +1144,7 @@ final class Operations
                 'failure' => $p->failure_code === null || $p->status !== 'failed' ? null : [
                     'reason' => (string) $p->failure_code,
                     'source' => $p->failure_fact_id === null ? 'create' : 'fact',
-                    'at' => $p->failed_at === null ? null : self::time(Carbon::parse((string) $p->failed_at, 'UTC')), // stored in UTC
+                    'at' => self::utc($p->failed_at),
                 ],
                 'created_at' => self::time($p->created_at),
                 'updated_at' => self::time($p->updated_at),
@@ -1153,7 +1153,7 @@ final class Operations
                     'amount_minor' => (int) $t->amount_minor,
                     'currency' => (string) $t->currency,
                     'effect' => (string) $t->effect_code,
-                    'occurred_at' => (string) $t->occurred_at,
+                    'occurred_at' => self::utc($t->occurred_at),
                     'event_id' => $t->event_id === null ? null : (string) $t->event_id,
                 ])->values()->all(),
                 // requested, pending, unknown and confirmed hold their amount; `source` provider: made in the provider's dashboard.
@@ -3196,6 +3196,12 @@ final class Operations
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /** A column that holds UTC; time() reads one in the website's local time. */
+    private static function utc(mixed $value): ?string
+    {
+        return $value === null || $value === '' ? null : self::time(Carbon::parse((string) $value, 'UTC'));
     }
 
     /** The channel's own gate for changes (the MCP layer refuses writes its eMCP cannot gate). */

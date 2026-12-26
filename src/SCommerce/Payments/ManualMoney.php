@@ -13,6 +13,7 @@ use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -53,6 +54,8 @@ final class ManualMoney
 
     /** Ledger metadata of a receipt recorded in aFina's form. */
     public const PAID_ON = 'paid_on';
+    /** The time zone `paid_on` was told in, an IANA name; a row of an older form has none. */
+    public const PAID_ON_ZONE = 'paid_on_zone';
     public const TRANSACTION_REF = 'transaction_ref';
     public const RECORDED_BY = 'recorded_by';
 
@@ -86,25 +89,49 @@ final class ManualMoney
         return ($metadata['source'] ?? null) === 'manager_bulk_paid';
     }
 
-    /** RFC 3339 time of a payment made on $paidOn: the ledger's time on that day, else noon UTC, which stays that day in any zone of the shop. */
-    public static function occurredAt(?string $paidOn, \DateTimeInterface $capturedAt): string
+    /**
+     * RFC 3339 time of a payment made on $paidOn, always on that day in $zone: the ledger's time when it is on that day,
+     * else noon UTC, else (far east of UTC, where noon UTC is the next day) SiteDay::at().
+     *
+     * @param string|null $zone the time zone the day was told in; null for the website's
+     */
+    public static function occurredAt(?string $paidOn, \DateTimeInterface $capturedAt, ?string $zone = null): string
     {
-        if ($paidOn === null || !self::validDate($paidOn)) {
+        $zone ??= SiteDay::zone();
+
+        if ($paidOn === null || !self::validDate($paidOn, $zone)) {
             return Timestamp::format($capturedAt);
         }
 
-        $at = Carbon::instance($capturedAt)->utc();
-        $time = $at->format('Y-m-d') === $paidOn ? $at : Carbon::parse($paidOn . ' 12:00:00', 'UTC');
+        $time = Carbon::instance($capturedAt);
 
-        // Never ahead of now: the shop's day may already have begun while UTC is still on the day before.
+        if (SiteDay::of($time, $zone) !== $paidOn) {
+            // Noon UTC is that day in most zones, so books kept in another zone than the website's get the same day.
+            $noon = Carbon::parse($paidOn . ' 12:00:00', 'UTC');
+            $time = SiteDay::of($noon, $zone) === $paidOn ? $noon : Carbon::instance(SiteDay::at($paidOn, $zone));
+        }
+
+        // Never ahead of now: the day may have begun in the zone while it is not noon UTC yet.
         return Timestamp::format($time->min(Carbon::now()));
     }
 
-    /** YYYY-MM-DD of a real day, not after today. */
-    public static function validDate(string $value): bool
+    /**
+     * The time zone the day of a ledger row was told in: the one kept with it, else the website's.
+     *
+     * @param array<string, mixed> $metadata of the ledger row
+     */
+    public static function zoneTold(array $metadata): string
+    {
+        $zone = $metadata[self::PAID_ON_ZONE] ?? null;
+
+        return is_string($zone) && EventTime::isZone($zone) ? $zone : SiteDay::zone();
+    }
+
+    /** YYYY-MM-DD of a real day, not after today in $zone (null for the website's). */
+    public static function validDate(string $value, ?string $zone = null): bool
     {
         return preg_match('/\A(\d{4})-(\d{2})-(\d{2})\z/', $value, $m) === 1 && checkdate((int) $m[2], (int) $m[3], (int) $m[1])
-            && $value >= '2000-01-01' && $value <= Carbon::now()->format('Y-m-d');
+            && $value >= '2000-01-01' && $value <= SiteDay::of(Carbon::now(), $zone);
     }
 
     /** A bank or terminal reference: up to 191 bytes, no control characters. */
@@ -186,8 +213,8 @@ final class ManualMoney
         }
 
         $ref = is_string($metadata[self::TRANSACTION_REF] ?? null) ? $metadata[self::TRANSACTION_REF] : '';
-        $paidOn = is_string($metadata[self::PAID_ON] ?? null) && self::validDate($metadata[self::PAID_ON]) ? $metadata[self::PAID_ON] : null;
-        DB::table(self::TABLE)->insertOrIgnore($this->base($row, $order, $environment) + [
+        $paidOn = is_string($metadata[self::PAID_ON] ?? null) && self::validDate($metadata[self::PAID_ON], self::zoneTold($metadata)) ? $metadata[self::PAID_ON] : null;
+        DB::table(self::TABLE)->insertOrIgnore($this->zone(self::zoneTold($metadata)) + $this->base($row, $order, $environment) + [
             'basis' => self::RECORDED,
             'method_code' => $method,
             'transaction_ref' => $ref !== '' && self::validRef($ref) ? $ref : null,
@@ -298,6 +325,51 @@ final class ManualMoney
         return ['rows' => $found, 'next' => $more ? $last : null];
     }
 
+    /**
+     * Money recorded by hand whose Finance time is on another day than the person told, in the time zone kept with it:
+     * oldest first, read-only, for a person to correct. Reads at most 500 entries a call.
+     *
+     * @return array{rows: list<array{payment: string, order: string, environment: string, ledger_row: int, amount: string, method: string, paid_on: string, counted_on: string, occurred_at: string, zone: string, zone_from: string|null, event: string|null}>, next: int|null}
+     *         next: the cursor of the following page, null at the end
+     */
+    public function misdated(int $limit = 50, int $after = 0): array
+    {
+        if (!$this->installed()) {
+            return ['rows' => [], 'next' => null];
+        }
+
+        $limit = max(1, min(200, $limit));
+        $told = static fn (int $after) => DB::table(self::TABLE)->where('id', '>', $after)->where('state', self::CAPTURED)->where('kind', '!=', self::REFUND)
+            ->whereNotNull('paid_on')->whereNotNull('payment_uuid');
+        $entries = $told($after)->orderBy('id')->limit(500)->get();
+        $captures = DB::table('afina_transactions as t')->join('afina_payments as p', 'p.id', '=', 't.payment_id')->where('t.type', FactKind::CAPTURE->value)
+            ->whereIn('p.uuid', $entries->pluck('payment_uuid')->all())->get(['p.uuid as payment', 't.occurred_at', 't.event_id'])->keyBy('payment');
+        $found = [];
+        $last = null;
+
+        foreach ($entries as $entry) {
+            $last = (int) $entry->id;
+            $capture = $captures->get($entry->payment_uuid);
+            $zone = EventTime::zoneOf($entry);
+            $at = $capture === null ? null : new \DateTimeImmutable((string) $capture->occurred_at, new \DateTimeZone('UTC'));
+            $paidOn = substr((string) $entry->paid_on, 0, 10);
+
+            if ($at !== null && SiteDay::of($at, $zone) !== $paidOn) {
+                $found[] = ['payment' => (string) $entry->payment_uuid, 'order' => (string) $entry->order_local_id, 'environment' => (string) $entry->environment,
+                    'ledger_row' => (int) $entry->ledger_row_id, 'amount' => self::amount($entry), 'method' => (string) $entry->method_code, 'paid_on' => $paidOn,
+                    'counted_on' => SiteDay::of($at, $zone), 'occurred_at' => Timestamp::format($at), 'zone' => $zone,
+                    'zone_from' => ($entry->day_zone_from ?? null) === null ? null : (string) $entry->day_zone_from,
+                    'event' => $capture->event_id === null ? null : (string) $capture->event_id];
+            }
+
+            if (count($found) === $limit) {
+                break;
+            }
+        }
+
+        return ['rows' => $found, 'next' => $last !== null && $told($last)->exists() ? $last : null];
+    }
+
     /** The manager's actor id written by the receipt form. */
     public static function recordedBy(object $row): ?string
     {
@@ -382,13 +454,15 @@ final class ManualMoney
 
             $method = is_string($inputs['method'] ?? null) ? trim($inputs['method']) : '';
             $paidOn = is_string($inputs['paid_on'] ?? null) ? trim($inputs['paid_on']) : '';
+            // The person tells the day now, so in the website's zone of now, whatever it was when the review opened.
+            $zone = SiteDay::zone();
             $ref = is_string($inputs['transaction_ref'] ?? null) ? trim($inputs['transaction_ref']) : '';
 
             if (!in_array($method, $this->methodsOf($entry), true)) {
                 throw new ReviewException('Choose how it was paid.');
             }
 
-            if (!self::validDate($paidOn)) {
+            if (!self::validDate($paidOn, $zone)) {
                 throw new ReviewException('Enter the day the money was received, not after today.');
             }
 
@@ -408,7 +482,8 @@ final class ManualMoney
             if ($counted + (int) $entry->amount_minor > $total) {
                 throw new ReviewException('aFina counts other money for this order since the review opened, and this would be more than it costs. Check the order\'s payments; if this is the same money, choose No money.');
             }
-            $capturedAt = $row->captured_at === null ? Carbon::now() : Carbon::parse($row->captured_at)->min(Carbon::now());
+            // The shop wrote it in the website's zone of then, which the review kept.
+            $capturedAt = $row->captured_at === null ? Carbon::now() : Carbon::parse($row->captured_at, EventTime::zoneOf($entry))->min(Carbon::now());
             $capture = $this->payments->capture(new InternalCapture(
                 source: ShopPayments::SOURCE,
                 reference: 'ledger:' . $row->id,
@@ -418,12 +493,13 @@ final class ManualMoney
                 commerceSource: OrderMapper::SOURCE,
                 orderLocalId: (string) $order->getKey(),
                 methodCode: $method,
-                occurredAt: self::occurredAt($paidOn, $capturedAt),
+                occurredAt: self::occurredAt($paidOn, $capturedAt, $zone),
                 actorId: substr($actor, 0, 64),
                 shopRecorded: true,
+                dayZone: $zone,
             ));
             DB::table(self::TABLE)->where('id', $id)->update(['state' => self::CAPTURED, 'method_code' => $method, 'paid_on' => $paidOn,
-                'transaction_ref' => $ref === '' ? null : $ref, 'payment_uuid' => $capture->paymentId] + $this->zone() + $closed);
+                'transaction_ref' => $ref === '' ? null : $ref, 'payment_uuid' => $capture->paymentId] + $this->zone($zone) + $closed);
 
             // Refunds the shop recorded of it while it waited, with the capture or not at all: the scan may be past them.
             try {
@@ -457,12 +533,12 @@ final class ManualMoney
         ] + $this->zone();
     }
 
-    /** @return array<string, string> the website's time zone, in which a person tells the day; nothing before migration 2027_01_18_000001 ran */
-    private function zone(): array
+    /** @return array<string, string> the zone a person told the day in, null for the website's; nothing before migration 2027_01_18_000001 ran */
+    private function zone(?string $zone = null): array
     {
         $this->zoned = $this->zoned || Schema::hasColumns(self::TABLE, ['day_zone', 'day_zone_from']);
 
-        return $this->zoned ? EventTime::zone() : [];
+        return $this->zoned ? EventTime::zone($zone) : [];
     }
 
     private static function flagActor(object $row): ?string

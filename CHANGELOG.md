@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: money recorded by hand in the shop is counted on [the day the person entered](docs/scommerce-adapter.md#a-paid-status), taken in
+  the website's time zone and no longer in UTC: 31 December entered at 00:30 on 1 January was counted on 1 January. The receipt
+  form keeps the zone with the day (`paid_on_zone` in the metadata of the ledger row). Payments already counted do not change.
+- Added: `php artisan afina:scommerce:manual-days [--json]` lists money recorded by hand that is counted on another day than the one entered. Read-only.
+- Fixed: the time of an aFina payment in the sCommerce ledger (`captured_at`) is in the website's local time, as sCommerce writes and
+  shows its own; it was UTC. Rows already written do not change.
+- Fixed: times of payment facts and of a delivery's event in the manager and the agent tools were shown early or late by the website's
+  UTC offset. `occurred_at` there is now RFC 3339 UTC (`2026-12-31T23:30:00.000Z`), as the other times.
 - Added: payments, refunds and money recorded by hand in the shop keep the time zone they were recorded in: columns
   `day_zone` and `day_zone_from` of `afina_transactions` and `afina_shop_manual_money`. An adopted payment has the zone of its
   movement. No time, booked day, event or hash changes. Migration `2027_01_18_000001_add_afina_finance_money_day_zone` gives
