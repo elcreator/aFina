@@ -610,8 +610,8 @@ with the bank. It changes nothing.
 Earlier versions compared the day with the UTC day of the recording: money of 31 December entered at 00:30 on 1 January in
 Bratislava was counted on 1 January. `php artisan afina:scommerce:manual-days` lists money recorded by hand that is counted
 on another day than the one entered (`--limit`, `--after`; `--json` prints `rows` and `next`), in the time zone kept with it;
-`zone_from` is `assumed` where that zone is the website's of the update. It changes nothing: the event is published and may be
-booked, so a person corrects it.
+`zone_from` is `assumed` where that zone is a guess: the website's at the update, or, for a receipt of an earlier form
+counted later, at the counting. It changes nothing: the event is published and may be booked, so a person corrects it.
 
 ### Refunds of shop payments
 
