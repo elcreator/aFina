@@ -3021,6 +3021,24 @@ it('takes the day of a confirmed paid status in the zone of the person who confi
     });
 });
 
+it('marks the zone of a receipt that keeps none as a guess', function (?string $kept) {
+    afinaInSiteZone('Europe/Bratislava', function () use ($kept) {
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        afinaShopMethod('cash');
+        afinaShopScan();
+        Carbon::setTestNow(Carbon::parse('2026-12-31 09:00:00', 'UTC'));
+        $row = afinaReceiptOn('2026-12-30');
+        $metadata = json_decode((string) DB::table('s_order_payments')->where('id', $row)->value('metadata'), true);
+        unset($metadata['paid_on_zone']);
+        DB::table('s_order_payments')->where('id', $row)->update(['metadata' => json_encode($metadata + ($kept === null ? [] : ['paid_on_zone' => $kept]))]);
+        afinaReportRow($row);
+        $guess = ['day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'assumed'];
+
+        expect((array) DB::table(ManualMoney::TABLE)->first(['day_zone', 'day_zone_from']))->toBe($guess)
+            ->and((array) DB::table('afina_transactions')->first(['day_zone', 'day_zone_from']))->toBe($guess);
+    });
+})->with(['an older form' => [null], 'no zone name' => ['+02:00']]);
+
 it('keeps the day told for books in another time zone than the website', function () {
     Carbon::setTestNow(Carbon::parse('2026-12-31 09:00:00', 'UTC'));
     $at = new DateTimeImmutable(ManualMoney::occurredAt('2026-12-30', Carbon::parse('2026-12-31 09:00:00', 'UTC'), 'Europe/Bratislava'));

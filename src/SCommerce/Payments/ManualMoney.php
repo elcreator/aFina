@@ -127,6 +127,16 @@ final class ManualMoney
         return is_string($zone) && EventTime::isZone($zone) ? $zone : SiteDay::zone();
     }
 
+    /**
+     * Whether a receipt keeps no time zone, as one of an earlier form: what zoneTold() says of it is a guess.
+     *
+     * @param array<string, mixed> $metadata of the ledger row
+     */
+    public static function zoneAssumed(array $metadata): bool
+    {
+        return isset($metadata[ManualReceipts::METHOD]) && ($metadata[self::PAID_ON_ZONE] ?? null) !== self::zoneTold($metadata);
+    }
+
     /** YYYY-MM-DD of a real day, not after today in $zone (null for the website's). */
     public static function validDate(string $value, ?string $zone = null): bool
     {
@@ -214,7 +224,7 @@ final class ManualMoney
 
         $ref = is_string($metadata[self::TRANSACTION_REF] ?? null) ? $metadata[self::TRANSACTION_REF] : '';
         $paidOn = is_string($metadata[self::PAID_ON] ?? null) && self::validDate($metadata[self::PAID_ON], self::zoneTold($metadata)) ? $metadata[self::PAID_ON] : null;
-        DB::table(self::TABLE)->insertOrIgnore($this->zone(self::zoneTold($metadata)) + $this->base($row, $order, $environment) + [
+        DB::table(self::TABLE)->insertOrIgnore($this->zone(self::zoneTold($metadata), self::zoneAssumed($metadata) ? EventTime::ASSUMED : EventTime::RECORDED) + $this->base($row, $order, $environment) + [
             'basis' => self::RECORDED,
             'method_code' => $method,
             'transaction_ref' => $ref !== '' && self::validRef($ref) ? $ref : null,
@@ -534,11 +544,11 @@ final class ManualMoney
     }
 
     /** @return array<string, string> the zone a person told the day in, null for the website's; nothing before migration 2027_01_18_000001 ran */
-    private function zone(?string $zone = null): array
+    private function zone(?string $zone = null, string $from = EventTime::RECORDED): array
     {
         $this->zoned = $this->zoned || Schema::hasColumns(self::TABLE, ['day_zone', 'day_zone_from']);
 
-        return $this->zoned ? EventTime::zone($zone) : [];
+        return $this->zoned ? EventTime::zone($zone, $from) : [];
     }
 
     private static function flagActor(object $row): ?string
