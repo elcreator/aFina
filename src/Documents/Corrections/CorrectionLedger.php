@@ -249,7 +249,8 @@ final class CorrectionLedger
 
     /**
      * What a withdrawn correction still holds of a settlement belongs to no correction: an aFina refund is then money
-     * returned without a correction again (`correction_due`). A person's decision, as moveSettlement().
+     * returned without a correction again (`correction_due`), and other money is followed no further, which confirms
+     * nothing about it. A person's decision, as moveSettlement().
      *
      * @param int|null $amountMinor less than it holds when corrections that stand use up the refund part of it: that part stays
      * @internal for CorrectionDecisions

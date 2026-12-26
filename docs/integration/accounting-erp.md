@@ -783,8 +783,10 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   the same call again returns both as stored. A reservation no longer pending is `not_pending`, a key already recorded
   for another correction is `conflict`, and the reservation's own key is refused (`InvalidArgumentException`).
 - **A person may decide first.** On the Documents tab a manager can settle an issued credit, issue your reservation by the
-  external route, release one you blocked, or move the money of a withdrawn correction to one that stands
-  ([decisions by hand](../legal-documents.md#decisions-by-hand)); no event says so.
+  external route, release one you blocked, move the money of a withdrawn correction to one that stands, or
+  release it ([decisions by hand](../legal-documents.md#decisions-by-hand)); no event says so. Released money that is no
+  aFina refund is handed over to external settlement (`SettlementRecord::$handedOverMinor`): its `withdrawn_settled` duty
+  closes, which never means that the money was returned, so do not record a refund or a payment because of it.
   Your later call then meets it as any other worker's: `record()` with another document is `conflict`, a released key is
   `not_pending`, and `settle()` of a refund the person named with another amount is `conflict`. Read the correction again
   with `CorrectionQueries` and follow what it says; do not issue or settle past it.

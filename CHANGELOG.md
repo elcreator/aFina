@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Changed: releasing money that is no aFina refund from a withdrawn correction is now a
+  [hand-over to external settlement](docs/legal-documents.md#decisions-by-hand), never a confirmation that it was returned:
+  in the stored decision, `CorrectionDecisions::history()`, `SettlementRecord::$handedOverMinor` and the Documents tab. It needs a
+  reason: `CorrectionDecisions::release()` without a note is refused with `reason_required`. When the duty closes, and the
+  release of an aFina refund, do not change.
+- Added: `CorrectionDecisions::history()` tells the settlement decided about (`settlement`: id, kind and ref),
+  `handed_over_minor` and whether the reason was recorded (`reason`). Migration
+  `2027_01_17_000002_add_afina_correction_hand_overs` (column `handed_over_minor` of
+  `afina_document_correction_decisions`) fills earlier releases only where what was stored proves the amount; one with a part of an aFina refund in it stays
+  unknown (null, and said so on the page). Those handed over show "reason not recorded".
 - Changed: only a person decides a [voucher treatment](docs/payment-events.md#a-treatment-decided-later), as it cannot be changed
   later. `afina.review.act` refuses the four actions, and `TreatmentDecisions::decide()` and `InternalPayments::decideTreatment()`
   refuse an actor `mcp:<id>` with `TreatmentNeedsPerson`.
