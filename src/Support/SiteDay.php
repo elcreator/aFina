@@ -45,11 +45,13 @@ final class SiteDay
      * there. It is midnight UTC where that is so, else the first moment of the day at the website. A day that has not
      * begun gives a time ahead.
      *
+     * @param string|null $zone an IANA name to take the day in instead of the website's zone of today, such as the one
+     *        kept with a movement
      * @throws \InvalidArgumentException
      */
-    public static function at(string $day): \DateTimeImmutable
+    public static function at(string $day, ?string $zone = null): \DateTimeImmutable
     {
-        $start = self::start($day);
+        $start = self::start($day, $zone);
         // West of UTC, midnight UTC is still the day before; east of it, it may be hours ahead while the day has begun.
         $midnight = new \DateTimeImmutable($day . ' 00:00:00', new \DateTimeZone('UTC'));
 
@@ -62,13 +64,13 @@ final class SiteDay
         return preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $day, $m) === 1 && checkdate((int) $m[2], (int) $m[3], (int) $m[1]);
     }
 
-    private static function start(string $day): \DateTimeImmutable
+    private static function start(string $day, ?string $zone = null): \DateTimeImmutable
     {
         if (!self::isDay($day)) {
             throw new \InvalidArgumentException('A day is written as 2027-01-31.');
         }
 
         // Where the clocks skip midnight the day starts at the first moment that exists.
-        return (new \DateTimeImmutable($day . ' 00:00:00', new \DateTimeZone(self::zone())))->setTimezone(new \DateTimeZone('UTC'));
+        return (new \DateTimeImmutable($day . ' 00:00:00', new \DateTimeZone($zone ?? self::zone())))->setTimezone(new \DateTimeZone('UTC'));
     }
 }
