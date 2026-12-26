@@ -15,6 +15,9 @@ final class JobTable
     public const TABLE = 'afina_jobs';
     public const BACKEND = 'fallback';
 
+    /** The lease columns of a job nobody runs. */
+    public const NO_LEASE = ['lease_token' => null, 'lease_until' => null, 'lease_until_ts' => null];
+
     /** Hash of the complete deduplication scope; unique while the job is active. */
     public static function activeKey(JobRequest $request): ?string
     {
@@ -46,7 +49,7 @@ final class JobTable
      */
     public static function settle(object $row, string $status, array $values, Carbon $now): array
     {
-        $values += ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now];
+        $values += self::NO_LEASE + ['updated_at' => $now];
 
         if (!self::hasPending($row)) {
             return ['status' => $status, 'active_key' => null] + $values;

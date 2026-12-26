@@ -145,6 +145,10 @@ it('gives earlier rows their seconds in the present zone, lists those of the rep
     [$plain, $twice] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
     $insert($plain, '2027-01-01 00:30:00', '2027-01-01 00:31:00', '2027-01-01 00:36:00');
     $insert($twice, '2026-10-25 01:59:00', '2026-10-25 02:30:00', null);
+    DB::table('afina_deliveries')->insert(['id' => $plain, 'event_id' => $plain, 'consumer_id' => 'erp', 'status' => 'parked', 'created_at' => '2027-01-01 00:30:00',
+        'parked_at' => '2027-01-01 00:30:00', 'parked_until' => '2027-04-01 00:30:00']);
+    DB::table('afina_jobs')->insert(['id' => $plain, 'job_type' => 'test', 'schema_version' => 1, 'payload' => '{}', 'context' => '{}', 'retry_policy' => '{}',
+        'principal' => '', 'backend' => 'fallback', 'status' => 'running', 'max_attempts' => 3, 'lease_until' => '2027-01-01 00:36:00', 'created_at' => '2027-01-01 00:30:00']);
     $migration = require afinaPath(AFINA_ZONE_MIGRATION);
     $migration->down();
     // A run that stopped after its first column.
@@ -162,6 +166,9 @@ it('gives earlier rows their seconds in the present zone, lists those of the rep
     expect($first)->toBe([['2026-12-31 23:30:00', '2026-12-31 23:31:00', '2026-12-31 23:36:00'], ['2026-10-24 23:59:00', null, null]])
         ->and($listed)->toBe([['zone' => 'Europe/Bratislava', 'ids' => [$twice]]])
         ->and($read())->toBe($first)
+        ->and(DB::table('afina_deliveries')->get(['parked_ts', 'parked_until_ts', 'lease_until_ts'])->map(static fn (object $r) => array_map(
+            static fn ($v) => $v === null ? null : gmdate('Y-m-d H:i', (int) $v), array_values((array) $r)))->all())->toBe([['2026-12-31 23:30', '2027-03-31 22:30', null]])
+        ->and(gmdate('Y-m-d H:i', (int) DB::table('afina_jobs')->value('lease_until_ts')))->toBe('2026-12-31 23:36')
         ->and(gmdate('Y-m-d H:i:s', (int) $row->last_dispatched_ts))->toBe('2026-12-31 23:31:00')
         // The later of the two moments of 02:30.
         ->and(OperationTimes::lastDispatchedAt(DB::table('afina_operations')->where('id', $twice)->first())->getTimestamp())

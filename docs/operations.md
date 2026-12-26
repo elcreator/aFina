@@ -55,6 +55,8 @@ flight stays `unknown`, and no second one can be made. `created_at`, `last_dispa
 stay beside them in the website's local time for packages that read them; aFina itself reads the seconds
 (`Operations\OperationTimes`).
 
+Deliveries and background jobs keep `lease_until_ts` the same way, and parked deliveries `parked_ts` and `parked_until_ts`.
+
 - **The two disagree** after a change of the zone, or when a worker of an older version wrote only the older column. The later
   moment counts for a lease and a dispatch, so nothing is sent twice. After a move to the west an open operation
   may therefore wait longer, by the difference of the zones at most.

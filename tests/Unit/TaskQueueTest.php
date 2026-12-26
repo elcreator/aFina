@@ -75,9 +75,7 @@ beforeEach(function () {
     $this->worker = fn () => new JobWorker($this->registry, new Heartbeat(), 60, 50, static fn (int $min, int $max) => $max);
 });
 
-afterEach(function () {
-    Carbon::setTestNow();
-});
+afterEach(fn () => afinaSiteZone(null));
 
 it('runs a queued job once and releases its active key', function () {
     $id = $this->queue->enqueue(afinaJob());
@@ -298,6 +296,26 @@ it('re-runs a job once after its worker was killed, never alongside a live lease
         ->and($again->claimed)->toBe(0)
         ->and($this->queue->status($id)->attempts)->toBe(2)
         ->and($this->queue->status($id)->state)->toBe(JobStatus::SUCCEEDED);
+});
+
+it('gives a running job to no second worker when the website moves east, also after a heartbeat', function () {
+    afinaSiteZone('Europe/Bratislava');
+    $this->queue->enqueue(afinaJob());
+    $lease = ($this->worker)()->claimNext();
+    $runtime = new Elcreator\aFina\Jobs\FencedJobRuntime($lease, 60);
+    afinaAdvance(30);
+    $beat = $runtime->heartbeat();
+
+    afinaSiteZone('Asia/Tokyo');
+    afinaAdvance(59);
+    $live = ($this->worker)()->claimNext();
+    afinaAdvance(2);
+    $next = ($this->worker)()->claimNext();
+
+    expect([$beat, $live])->toBe([true, null])
+        ->and($next?->id->value)->toBe($lease->id->value)
+        ->and(($this->worker)()->complete($next, JobOutcome::succeeded()))->toBe(JobStatus::SUCCEEDED)
+        ->and(afinaJobRow($lease->id))->toMatchObject(['lease_until' => null, 'lease_until_ts' => null]);
 });
 
 it('keeps a lease whose heartbeat repeats within the same second', function () {

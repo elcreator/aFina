@@ -26,6 +26,14 @@ return new class extends Migration {
             'last_dispatched_at' => ['last_dispatched_ts', EventTime::LATER],
             'lease_until' => ['lease_until_ts', EventTime::LATER],
         ],
+        'afina_deliveries' => [
+            'lease_until' => ['lease_until_ts', EventTime::LATER],
+            'parked_at' => ['parked_ts', EventTime::LATER],
+            'parked_until' => ['parked_until_ts', EventTime::LATER],
+        ],
+        'afina_jobs' => [
+            'lease_until' => ['lease_until_ts', EventTime::LATER],
+        ],
     ];
 
     public function up(): void

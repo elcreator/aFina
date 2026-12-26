@@ -12,6 +12,7 @@ use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Query\Builder;
@@ -743,14 +744,13 @@ final class DeliveryWorker
                 'park_code' => $outcome->code,
                 'park_reason' => SecretMask::redact($outcome->error, 500),
                 'wake_on' => self::wakeOnJson($outcome),
-                'parked_at' => $lease->parkedAt === null ? $now : Carbon::instance($lease->parkedAt),
-            ])) !== null) {
+            ] + EventTime::columns('parked_at', $lease->parkedAt ?? $now, EventTime::LATER))) !== null) {
             return $released;
         }
 
         $free ??= $this->freeWait($lease, $outcome, $now);
         // Only a dead-on-arrival or parked outcome keeps a remedy; any other outcome replaces the last one.
-        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome),
+        $values = Lease::NONE + ['updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome),
             'wake_pending_at' => null, 'wake_held_at' => null];
         $values += self::counted($outcome) ? ['waits' => $lease->waits + 1, 'first_wait_at' => $lease->firstWaitAt ?? $now] : [];
         $code = $outcome->code;
@@ -955,16 +955,16 @@ final class DeliveryWorker
         // Never later than the deadline of an earlier park, so a subscriber that parks again with a later $until cannot move it.
         $deadline = $this->parking->deadline($lease->consumerId, $parkedAt, $outcome->until);
         $deadline = $lease->parkedUntil !== null && $deadline->greaterThan($lease->parkedUntil) ? Carbon::instance($lease->parkedUntil) : $deadline;
+        // Columns in local time take their text as it is, and the consumer may have named the time in another zone.
+        $deadline = $deadline->copy()->setTimezone($now->getTimezone());
         $reason = SecretMask::redact($outcome->error, 500);
         $park = [
             'attempts' => max(0, $lease->attempts - 1),
             'park_code' => $outcome->code,
             'park_reason' => $reason,
             'wake_on' => self::wakeOnJson($outcome),
-            'parked_at' => $parkedAt,
-            'parked_until' => $deadline,
             'park_release' => $outcome->release === null ? null : json_encode($outcome->release->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-        ];
+        ] + EventTime::columns('parked_at', $parkedAt, EventTime::LATER) + EventTime::columns('parked_until', $deadline, EventTime::LATER);
 
         if ($expires && $deadline->lessThanOrEqualTo($now)) {
             return [DeliveryStatus::DEAD, [
@@ -977,7 +977,7 @@ final class DeliveryWorker
         }
 
         // A wake time replaces the safety recheck; a past one would run the delivery again at once, so it is ignored.
-        $wakeAt = $outcome->wakeAt !== null && $outcome->wakeAt > $now ? Carbon::instance($outcome->wakeAt) : null;
+        $wakeAt = $outcome->wakeAt !== null && $outcome->wakeAt > $now ? Carbon::instance($outcome->wakeAt)->setTimezone($now->getTimezone()) : null;
         $recheck = $wakeAt ?? $now->copy()->addSeconds($this->parking->recheckSeconds($lease->parkChecks));
 
         return [DeliveryStatus::PARKED, $park + [
@@ -1116,9 +1116,7 @@ final class DeliveryWorker
      */
     private function releaseValues(Lease $lease, ParkRelease $release, object $event, array $park, Carbon $now): array
     {
-        return [
-            'lease_token' => null,
-            'lease_until' => null,
+        return Lease::NONE + [
             'updated_at' => $now,
             'completed_at' => $now,
             'attempts' => max(0, $lease->attempts - 1),
@@ -1211,7 +1209,7 @@ final class DeliveryWorker
      */
     private function settleCancelled(Lease $lease, string $status, array $values): void
     {
-        $keep = ['answer', 'last_error', 'error_code', 'lease_token', 'lease_until', 'updated_at'];
+        $keep = ['answer', 'last_error', 'error_code', ...array_keys(Lease::NONE), 'updated_at'];
 
         if ($status === DeliveryStatus::SUCCEEDED) {
             array_push($keep, 'remote_receipt', 'ledger_index', 'entry_hash');
@@ -1261,7 +1259,7 @@ final class DeliveryWorker
                     ->where(static fn (Builder $q) => $q->whereNull('d.next_at')->orWhere('d.next_at', '<=', $now)))
                 ->orWhere(static fn (Builder $q) => $q
                     ->where('d.status', DeliveryStatus::RUNNING)
-                    ->where(static fn (Builder $q) => $q->whereNull('d.lease_until')->orWhere('d.lease_until', '<', $now))));
+                    ->where(static fn (Builder $q) => EventTime::maybePassed($q, 'd.lease_until', $now))));
 
         if ($lane === DeliveryLane::LIVE) {
             $query->whereNotExists(static fn (Builder $q) => $q
@@ -1325,10 +1323,8 @@ final class DeliveryWorker
 
         // The last attempt lost its lease, most likely by killing the worker: do not run it again.
         if ($row->status === DeliveryStatus::RUNNING && $this->backoff->exhausted($attempts)) {
-            $updated = $guard->update([
+            $updated = $guard->update(Lease::NONE + [
                 'status' => DeliveryStatus::DEAD,
-                'lease_token' => null,
-                'lease_until' => null,
                 'completed_at' => $now,
                 'last_error' => "The lease expired during attempt {$attempts} of {$this->backoff->maxAttempts}; the subscriber may have stopped the worker.",
                 'remedy' => null,
@@ -1362,10 +1358,9 @@ final class DeliveryWorker
         $until = $now->copy()->addSeconds($this->leaseSeconds);
         $streamSeq = $db->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->value('value');
         $signalSeq = $db->table('afina_sequences')->where('name', Parking::SIGNALS)->value('value');
-        $updated = $guard->update([
+        $updated = $guard->update(EventTime::columns('lease_until', $until, EventTime::LATER) + [
             'status' => DeliveryStatus::RUNNING,
             'lease_token' => $token,
-            'lease_until' => $until,
             'attempts' => $attempts + 1,
             'sends' => $db->raw('sends + 1'),
             'answer' => DeliveryAnswer::UNKNOWN,
@@ -1378,7 +1373,7 @@ final class DeliveryWorker
         return $updated === 1
             ? new Lease($id, (string) $row->event_id, (string) $row->consumer_id, $token, $attempts + 1, $until, $lane, (int) $row->waits,
                 $row->first_wait_at === null ? null : Carbon::parse($row->first_wait_at),
-                $row->parked_at === null ? null : Carbon::parse($row->parked_at), $row->parked_until === null ? null : Carbon::parse($row->parked_until),
+                self::local($row, 'parked_at'), self::local($row, 'parked_until'),
                 (int) $row->park_checks, $streamSeq === null ? null : (int) $streamSeq, ParkRelease::fromStored($row->park_release ?? null),
                 $signalSeq === null ? null : (int) $signalSeq, $now)
             : null;
@@ -1390,8 +1385,17 @@ final class DeliveryWorker
             return $row->next_at === null || Carbon::parse($row->next_at)->lessThanOrEqualTo($now);
         }
 
-        return $row->status === DeliveryStatus::RUNNING
-            && ($row->lease_until === null || Carbon::parse($row->lease_until)->lessThan($now));
+        $until = EventTime::read($row, 'lease_until', EventTime::LATER);
+
+        return $row->status === DeliveryStatus::RUNNING && ($until === null || $until < $now);
+    }
+
+    /** A moment kept in both columns, in the application's time zone. */
+    private static function local(object $row, string $column): ?Carbon
+    {
+        $at = EventTime::read($row, $column, EventTime::LATER);
+
+        return $at === null ? null : Carbon::instance($at)->setTimezone(date_default_timezone_get());
     }
 
     /**

@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
@@ -22,7 +23,7 @@ final class DeliveryQueries
 
     private const COLUMNS = ['d.id', 'd.consumer_id', 'd.event_id', 'd.status', 'd.attempts', 'd.next_at', 'd.last_error', 'd.remedy', 'd.error_code',
         'd.remote_receipt', 'd.created_at', 'd.updated_at', 'd.completed_at', 'd.park_code', 'd.park_reason', 'd.wake_on', 'd.parked_at',
-        'd.parked_until', 'd.park_checks', 'e.event_type', 'e.source', 'e.source_entity_type', 'e.source_entity_id'];
+        'd.parked_ts', 'd.parked_until', 'd.parked_until_ts', 'd.park_checks', 'e.event_type', 'e.source', 'e.source_entity_type', 'e.source_entity_id'];
 
     /** What EventStore::hydrate() reads, for the payload. */
     private const EVENT_COLUMNS = ['e.canonical_bytes', 'e.stream_seq', 'e.aggregate_key', 'e.aggregate_seq', 'e.payload_hash', 'e.residency', 'e.redactions'];
@@ -191,8 +192,8 @@ final class DeliveryQueries
             (string) $row->park_code,
             SecretMask::redact((string) $row->park_reason),
             Parking::subjectsOf($row->wake_on),
-            self::time($row->parked_at),
-            self::time($row->parked_until),
+            EventTime::read($row, 'parked_at', EventTime::LATER),
+            EventTime::read($row, 'parked_until', EventTime::LATER),
             (int) $row->park_checks,
         );
     }

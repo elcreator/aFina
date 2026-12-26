@@ -5,6 +5,9 @@ namespace Elcreator\aFina\Delivery;
 /** One claim of a delivery. Only the holder of the current token can complete it. */
 final readonly class Lease
 {
+    /** The lease columns of a delivery nobody runs. */
+    public const NONE = ['lease_token' => null, 'lease_until' => null, 'lease_until_ts' => null];
+
     public function __construct(
         public string $deliveryId,
         public string $eventId,

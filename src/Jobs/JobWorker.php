@@ -8,6 +8,7 @@ use Elcreator\aFina\Delivery\PermanentIntegrationException;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Query\Builder;
@@ -163,7 +164,7 @@ final class JobWorker
                     $values['available_at'] = $wanted->min($values['available_at']);
                 }
                 $values = $status === JobStatus::RETRY
-                    ? $values + ['status' => JobStatus::RETRY, 'lease_token' => null, 'lease_until' => null, 'updated_at' => $now]
+                    ? $values + ['status' => JobStatus::RETRY, 'updated_at' => $now] + JobTable::NO_LEASE
                     : JobTable::settle($row, $status, $values, $now);
 
                 // A hint or a cancel that landed after the read forces another round.
@@ -266,7 +267,7 @@ final class JobWorker
                     ->where(static fn (Builder $q) => $q->whereNull('available_at')->orWhere('available_at', '<=', $now)))
                 ->orWhere(static fn (Builder $q) => $q
                     ->where('status', JobStatus::RUNNING)
-                    ->where(static fn (Builder $q) => $q->whereNull('lease_until')->orWhere('lease_until', '<', $now))));
+                    ->where(static fn (Builder $q) => EventTime::maybePassed($q, 'lease_until', $now))));
 
         if ($exclude !== []) {
             $query->whereNotIn('id', $exclude);
@@ -353,12 +354,11 @@ final class JobWorker
         $updated = $guard()->update([
             'status' => JobStatus::RUNNING,
             'lease_token' => $token,
-            'lease_until' => $until,
             'attempts' => $attempts + 1,
             // This run sees what an earlier wish was about.
             'bring_forward_at' => null,
             'updated_at' => $now,
-        ]);
+        ] + EventTime::columns('lease_until', $until, EventTime::LATER));
 
         return $updated === 1 ? new JobLease(new JobId((string) $row->id), $token, $attempts + 1, (int) $row->generation, $until, $request) : null;
     }
@@ -369,8 +369,9 @@ final class JobWorker
             return $row->available_at === null || Carbon::parse($row->available_at)->lessThanOrEqualTo($now);
         }
 
-        return $row->status === JobStatus::RUNNING
-            && ($row->lease_until === null || Carbon::parse($row->lease_until)->lessThan($now));
+        $until = EventTime::read($row, 'lease_until', EventTime::LATER);
+
+        return $row->status === JobStatus::RUNNING && ($until === null || $until < $now);
     }
 
     /** Masked and capped at 1000 bytes. */
