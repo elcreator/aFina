@@ -127,6 +127,16 @@ final class ManualMoney
         return is_string($zone) && EventTime::isZone($zone) ? $zone : SiteDay::zone();
     }
 
+    /**
+     * Whether a receipt keeps no time zone, as one of an earlier form: what zoneTold() says of it is a guess.
+     *
+     * @param array<string, mixed> $metadata of the ledger row
+     */
+    public static function zoneAssumed(array $metadata): bool
+    {
+        return isset($metadata[ManualReceipts::METHOD]) && ($metadata[self::PAID_ON_ZONE] ?? null) !== self::zoneTold($metadata);
+    }
+
     /** YYYY-MM-DD of a real day, not after today in $zone (null for the website's). */
     public static function validDate(string $value, ?string $zone = null): bool
     {
@@ -161,6 +171,7 @@ final class ManualMoney
 
         $now = Carbon::now();
         // Marked paid again after the shop took the status back: a new question.
+        // The zone stays: sCommerce sets `captured_at` once, so the row still shows the time of the zone kept here.
         DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', (int) $row->id)->where('state', self::WITHDRAWN)
             ->update(['state' => self::HELD, 'code' => self::CODE_PAID_FLAG, 'revision' => DB::raw('revision + 1'), 'opened_at' => $now,
                 'amount_minor' => SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency))->amount_minor, 'method_code' => $method,
@@ -214,7 +225,7 @@ final class ManualMoney
 
         $ref = is_string($metadata[self::TRANSACTION_REF] ?? null) ? $metadata[self::TRANSACTION_REF] : '';
         $paidOn = is_string($metadata[self::PAID_ON] ?? null) && self::validDate($metadata[self::PAID_ON], self::zoneTold($metadata)) ? $metadata[self::PAID_ON] : null;
-        DB::table(self::TABLE)->insertOrIgnore($this->zone(self::zoneTold($metadata)) + $this->base($row, $order, $environment) + [
+        DB::table(self::TABLE)->insertOrIgnore($this->zone(self::zoneTold($metadata), self::zoneAssumed($metadata) ? EventTime::ASSUMED : EventTime::RECORDED) + $this->base($row, $order, $environment) + [
             'basis' => self::RECORDED,
             'method_code' => $method,
             'transaction_ref' => $ref !== '' && self::validRef($ref) ? $ref : null,
@@ -534,11 +545,11 @@ final class ManualMoney
     }
 
     /** @return array<string, string> the zone a person told the day in, null for the website's; nothing before migration 2027_01_18_000001 ran */
-    private function zone(?string $zone = null): array
+    private function zone(?string $zone = null, string $from = EventTime::RECORDED): array
     {
         $this->zoned = $this->zoned || Schema::hasColumns(self::TABLE, ['day_zone', 'day_zone_from']);
 
-        return $this->zoned ? EventTime::zone($zone) : [];
+        return $this->zoned ? EventTime::zone($zone, $from) : [];
     }
 
     private static function flagActor(object $row): ?string

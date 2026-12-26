@@ -17,7 +17,8 @@
   `Operations\OperationTimes` reads the times of an operation.
 - Fixed: money recorded by hand in the shop is counted on [the day the person entered](docs/scommerce-adapter.md#a-paid-status), taken in
   the website's time zone and no longer in UTC: 31 December entered at 00:30 on 1 January was counted on 1 January. The receipt
-  form keeps the zone with the day (`paid_on_zone` in the metadata of the ledger row). Payments already counted do not change.
+  form keeps the zone with the day (`paid_on_zone` in the metadata of the ledger row). A receipt of an earlier form has none, so the zone kept with its money is marked `assumed`. Payments already
+  counted do not change.
 - Added: `php artisan afina:scommerce:manual-days [--json]` lists money recorded by hand that is counted on another day than the one entered. Read-only.
 - Fixed: the time of an aFina payment in the sCommerce ledger (`captured_at`) is in the website's local time, as sCommerce writes and
   shows its own; it was UTC. Rows already written do not change.

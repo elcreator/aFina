@@ -120,7 +120,7 @@ it('fills old rows once: an adopted payment from its movement, any other with th
     $migration->up();
 
     expect($gone)->toBeFalse()
-        ->and($filled)->toBe([['Pacific/Auckland', 'recorded'], ['UTC', 'assumed'], ['Europe/Bratislava', 'assumed'], ['Europe/Bratislava', 'assumed']])
+        ->and($filled)->toBe([['Pacific/Auckland', 'recorded'], ['Europe/Bratislava', 'assumed'], ['Europe/Bratislava', 'assumed'], ['Europe/Bratislava', 'assumed']])
         ->and(afinaZones())->toBe($filled)
         ->and($times())->toBe($before);
 });

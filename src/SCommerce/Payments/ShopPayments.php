@@ -224,6 +224,7 @@ final class ShopPayments
                 actorId: ManualMoney::recordedBy($row),
                 shopRecorded: true,
                 dayZone: $zone,
+                dayZoneAssumed: ManualMoney::zoneAssumed($metadata),
             );
         } catch (FinanceException|MoneyException $e) {
             // The row itself is wrong, so repeating would not help. What capture() refuses may be the setup: that is retried.

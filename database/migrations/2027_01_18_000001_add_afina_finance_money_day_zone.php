@@ -10,8 +10,8 @@ use Illuminate\Support\Facades\Schema;
  * The time zone a payment or refund was recorded in (Support\EventTime): `day_zone`, an IANA name, and `day_zone_from`,
  * `recorded` or `assumed`. No time and no day is changed: `occurred_at` of afina_transactions is UTC and stays so.
  *
- * Existing rows: a payment adopted from an accounting service gets the zone kept with its movement, or UTC (`assumed`) when
- * the movement has none, as its day was counted in UTC. Every other row gets the website's present zone, `assumed`.
+ * Existing rows: a payment adopted from an accounting service gets the zone kept with its movement. Every other row, also
+ * one whose movement has no zone, gets the website's present zone, `assumed`.
  *
  * Every step is checked on its own and only rows without a zone are filled, so a run that stopped halfway continues.
  */
@@ -70,9 +70,9 @@ return new class extends Migration {
                 $zones = DB::table(self::MOVEMENTS)->whereIn('uuid', $movements->unique()->values()->all())->pluck('day_zone', 'uuid')->all();
 
                 foreach ($movements as $id => $uuid) {
-                    if (array_key_exists($uuid, $zones)) {
+                    if (isset($zones[$uuid])) {
                         DB::table(self::LEDGER)->where('id', $id)->whereNull('day_zone')
-                            ->update($zones[$uuid] === null ? EventTime::zone('UTC', EventTime::ASSUMED) : EventTime::zone((string) $zones[$uuid]));
+                            ->update(EventTime::zone((string) $zones[$uuid]));
                     }
                 }
             });
