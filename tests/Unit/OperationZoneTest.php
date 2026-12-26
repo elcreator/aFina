@@ -11,6 +11,7 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFina\Support\EventTime;
 use Illuminate\Container\Container;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
@@ -111,6 +112,18 @@ describe('the runner', function () {
             ->and(Carbon::parse($row->lease_until)->getTimestamp())->toBe($now + 300)
             ->and([(int) $row->created_ts, (int) $row->last_dispatched_ts, (int) $row->lease_until_ts])->toBe([$now, $now, $now + 300]);
     })->with(['Europe/Bratislava', 'America/New_York', 'Pacific/Auckland']);
+
+    it('sends nothing before the migration ran', function () {
+        (require afinaPath(AFINA_ZONE_MIGRATION))->down();
+
+        try {
+            expect(fn () => afinaZoneRun($this->runner, $this->log))->toThrow(QueryException::class)
+                ->and($this->log)->toBe([])
+                ->and(DB::table('afina_operations')->count())->toBe(0);
+        } finally {
+            (require afinaPath(AFINA_ZONE_MIGRATION))->up();
+        }
+    });
 
     it('takes the later time when an older worker changed only the older column', function () {
         Carbon::setTestNow('2027-01-01T10:00:00Z');

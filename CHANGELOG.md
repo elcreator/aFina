@@ -7,7 +7,7 @@
   (`created_ts`, `last_dispatched_ts`, `lease_until_ts` of `afina_operations`); see
   [A change of the website's time zone](docs/operations.md#a-change-of-the-websites-time-zone). The older columns keep their type and
   meaning. **Upgrade:** stop the workers, run migration `2027_01_18_000002_add_afina_lease_and_dispatch_seconds`, start them; until it ran,
-  nothing is sent. Earlier rows are read in the website's present zone; those in the hour the clocks repeat are named in the log.
+  operations, deliveries and jobs fail before anything is sent, and the manager cannot list deliveries. Earlier rows are read in the website's present zone; those in the hour the clocks repeat are named in the log.
 - Fixed: a change of the website's time zone could give a delivery or background job that was still running to a second worker, or let an
   order go to another document service meanwhile. Their leases are kept as UTC seconds too (`lease_until_ts` of `afina_deliveries` and
   `afina_jobs`, same migration).

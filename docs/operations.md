@@ -47,6 +47,9 @@ unknown.
   such a row may have been sent shortly before the upgrade, long after it was recorded, so its window starts at the
   upgrade, not at `createdAt`.
 
+The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
+slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
+
 ### A change of the website's time zone
 
 `afina_operations` keeps three moments as whole seconds since 1970 UTC, so a change of `site_timezone` or the hour the
@@ -61,14 +64,12 @@ Deliveries and background jobs keep `lease_until_ts` the same way, and parked de
   moment counts for a lease and a dispatch, so nothing is sent twice. After a move to the west an open operation
   may therefore wait longer, by the difference of the zones at most.
 - **Upgrade.** Stop the workers, update, run the migrations, start the workers. Until the migration
-  `2027_01_18_000002_add_afina_lease_and_dispatch_seconds` ran, operations are refused before anything is sent. It reads earlier rows in
+  `2027_01_18_000002_add_afina_lease_and_dispatch_seconds` ran, operations, deliveries and jobs fail before anything is sent, and the
+  manager cannot list deliveries. The migration reads earlier rows in
   the website's present zone. If that was changed while operations were open, settle those first.
 - **Rows it cannot tell.** A local time in the repeated hour has two moments. The seconds of such a row stay empty, the row is
   named in the log, and the safe moment of the two counts. To list them later:
   `SELECT id, state, created_at, last_dispatched_at FROM afina_operations WHERE created_ts IS NULL OR (last_dispatched_at IS NOT NULL AND last_dispatched_ts IS NULL)`.
-
-The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
-slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
 
 ## Background jobs
 

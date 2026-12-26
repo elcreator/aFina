@@ -192,8 +192,8 @@ final class DeliveryQueries
             (string) $row->park_code,
             SecretMask::redact((string) $row->park_reason),
             Parking::subjectsOf($row->wake_on),
-            EventTime::read($row, 'parked_at', EventTime::LATER),
-            EventTime::read($row, 'parked_until', EventTime::LATER),
+            self::kept($row, 'parked_at'),
+            self::kept($row, 'parked_until'),
             (int) $row->park_checks,
         );
     }
@@ -222,6 +222,14 @@ final class DeliveryQueries
     private static function time(mixed $value): ?\DateTimeImmutable
     {
         return $value === null || $value === '' ? null : Carbon::parse((string) $value)->utc()->toImmutable();
+    }
+
+    /** A moment kept in both columns (EventTime). */
+    private static function kept(object $row, string $column): ?\DateTimeImmutable
+    {
+        $at = EventTime::read($row, $column, EventTime::LATER);
+
+        return $at === null ? null : Carbon::instance($at)->toImmutable();
     }
 
     private function db(): DbConnection
