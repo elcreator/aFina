@@ -2985,8 +2985,22 @@ it('keeps the day of a receipt in the zone it was told in when the website moves
             ->toBe(['paid_on' => '2027-01-01', 'day_zone' => 'Pacific/Auckland', 'day_zone_from' => 'recorded'])
             ->and(DB::table('afina_transactions')->value('day_zone'))->toBe('Pacific/Auckland')
             ->and(afinaMisdatedCommand()['rows'])->toBe([]);
+
+        // An earlier day: its made-up time is on that day in Auckland, where noon UTC would be the next one.
+        $move('Pacific/Auckland');
+        $row = afinaReceiptOn('2026-12-30', str_repeat('b', 32));
+        $move('America/New_York');
+        afinaReportRow($row);
+
+        expect(afinaShopCaptures()[1]['captured_at'])->toBe('2026-12-30T00:00:00.000Z');
     });
 });
+
+it('keeps both passes of the hour repeated in autumn on the day told', function (string $at) {
+    Carbon::setTestNow(Carbon::parse('2027-11-02 09:00:00', 'UTC'));
+
+    expect(ManualMoney::occurredAt('2027-10-31', Carbon::parse($at), 'Europe/Bratislava'))->toBe($at);
+})->with(['2027-10-31T00:30:00.000Z', '2027-10-31T01:30:00.000Z']);
 
 it('takes the day of a confirmed paid status in the zone of the person who confirms it', function () {
     afinaInSiteZone('America/New_York', function (callable $move) {
