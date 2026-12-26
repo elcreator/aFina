@@ -295,6 +295,8 @@ it('keeps the times a consumer names in another zone, and its deadline when the 
 })->with([
     'east' => ['Europe/Bratislava', 'Asia/Tokyo'],
     'further east' => ['America/New_York', 'Pacific/Auckland'],
+    'west' => ['Asia/Tokyo', 'Europe/Bratislava'],
+    'further west' => ['Pacific/Auckland', 'America/New_York'],
 ]);
 
 it('gives a running delivery to no second worker when the website moves east, and gives it on once its lease ended', function () {

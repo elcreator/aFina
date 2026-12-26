@@ -1390,10 +1390,10 @@ final class DeliveryWorker
         return $row->status === DeliveryStatus::RUNNING && ($until === null || $until < $now);
     }
 
-    /** A moment kept in both columns, in the application's time zone. */
+    /** The start or deadline of a park, in the application's time zone. */
     private static function local(object $row, string $column): ?Carbon
     {
-        $at = EventTime::read($row, $column, EventTime::LATER);
+        $at = EventTime::fixed($row, $column, EventTime::LATER);
 
         return $at === null ? null : Carbon::instance($at)->setTimezone(date_default_timezone_get());
     }

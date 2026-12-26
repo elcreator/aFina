@@ -903,8 +903,8 @@ final class Operations
                 static fn (array $s) => ($s['source'] ?? '') . '/' . ($s['entity_type'] ?? '') . '/' . ($s['entity_id'] ?? ''),
                 array_filter(is_array($wakeOn) ? $wakeOn : [], 'is_array'),
             )),
-            'since' => self::time(EventTime::read($row, 'parked_at', EventTime::LATER)),
-            'until' => self::time(EventTime::read($row, 'parked_until', EventTime::LATER)),
+            'since' => self::time(EventTime::fixed($row, 'parked_at', EventTime::LATER)),
+            'until' => self::time(EventTime::fixed($row, 'parked_until', EventTime::LATER)),
             'rechecks' => (int) $row->park_checks,
         ];
     }

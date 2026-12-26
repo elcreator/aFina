@@ -127,6 +127,19 @@ final class EventTime
     }
 
     /**
+     * The moment (UTC) of `<name>_ts` alone, whatever `<name>` reads as in the website's zone of now; read() for a row
+     * without seconds. For a deadline that is written back: with read() each change of the zone could move it.
+     *
+     * @param string $side see read()
+     */
+    public static function fixed(object $row, string $name, string $side): ?\DateTimeImmutable
+    {
+        $seconds = self::secondsOf($row, $name);
+
+        return $seconds === null ? self::read($row, $name, $side) : (new \DateTimeImmutable('@' . (int) $seconds))->setTimezone(new \DateTimeZone('UTC'));
+    }
+
+    /**
      * Whether `<name>` was changed without `<name>_ts`, as a worker of an older version does. A `<name>` it emptied is
      * stale too; read() still gives the moment of `<name>_ts` then.
      *

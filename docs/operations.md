@@ -62,7 +62,8 @@ Deliveries and background jobs keep `lease_until_ts` the same way, and parked de
 
 - **The two disagree** after a change of the zone, or when a worker of an older version wrote only the older column. The later
   moment counts for a lease and a dispatch, so nothing is sent twice. After a move to the west an open operation
-  may therefore wait longer, by the difference of the zones at most.
+  may therefore wait longer, by the difference of the zones at most. The start and deadline of a park are read by the
+  seconds alone, so they do not move.
 - **Upgrade.** Stop the workers, update, run the migrations, start the workers. Until the migration
   `2027_01_18_000002_add_afina_lease_and_dispatch_seconds` ran, operations, deliveries and jobs fail before anything is sent, and the
   manager cannot list deliveries. The migration reads earlier rows in

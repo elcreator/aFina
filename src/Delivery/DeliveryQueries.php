@@ -224,10 +224,10 @@ final class DeliveryQueries
         return $value === null || $value === '' ? null : Carbon::parse((string) $value)->utc()->toImmutable();
     }
 
-    /** A moment kept in both columns (EventTime). */
+    /** The start or deadline of a park. */
     private static function kept(object $row, string $column): ?\DateTimeImmutable
     {
-        $at = EventTime::read($row, $column, EventTime::LATER);
+        $at = EventTime::fixed($row, $column, EventTime::LATER);
 
         return $at === null ? null : Carbon::instance($at)->toImmutable();
     }

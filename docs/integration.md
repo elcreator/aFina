@@ -162,6 +162,8 @@ $day = EventTime::dayOf($row, 'occurred_at');                  // the same of a 
   the zone of its source, pass the website's as the fourth argument, as `<name>` was written in that one.
   `stale()` tells that an older worker changed only `<name>`. It cannot tell a change of a second or less from rounding,
   so `read()` then takes both moments and `$side` chooses. Stop the workers during such an update.
+- `fixed($row, $name, $side)` reads `<name>_ts` alone where the row has it. Use it for a deadline you write back: with `read()`
+  a change of the website's zone could move it.
 - `moments($local, $zone)` gives both moments of the hour the clocks repeat in autumn. The text alone cannot tell them
   apart: list such old rows for a person when you convert them.
 - The zone goes into no event payload and no hash. [Accounting dates](accounting-periods.md) keep a time zone of their own.
