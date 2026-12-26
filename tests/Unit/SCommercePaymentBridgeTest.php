@@ -3039,6 +3039,30 @@ it('marks the zone of a receipt that keeps none as a guess', function (?string $
     });
 })->with(['an older form' => [null], 'no zone name' => ['+02:00']]);
 
+it('reads the time of an order marked paid again in the zone the shop wrote it in', function () {
+    afinaInSiteZone('America/New_York', function (callable $move) {
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        afinaShopMethod('cash');
+        afinaShopScan();
+        // 20:30 on 31 December in New York.
+        Carbon::setTestNow(Carbon::parse('2027-01-01 01:30:00', 'UTC'));
+        $row = afinaPaidFlagRow(afinaBridgeOrder());
+        $mark = function (string $status) use ($row): void {
+            // As sCommerce does it: `captured_at` is set once and stays when the status changes.
+            DB::table('s_order_payments')->where('id', $row)->update(['status' => $status]);
+            $this->app->make('events')->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => $row]]);
+        };
+        $mark('pending');
+        $move('Europe/Bratislava');
+        Carbon::setTestNow(Carbon::parse('2027-01-02 09:00:00', 'UTC'));
+        $mark('captured');
+        $reviews = afinaPaidFlags();
+        $reviews->resolveWithInputs($reviews->open(1)[0]->id, 'received', 'manager:1', '', ['method' => 'cash', 'paid_on' => '2027-01-01', 'transaction_ref' => '']);
+
+        expect(afinaShopCaptures()[0]['captured_at'])->toBe('2027-01-01T01:30:00.000Z');
+    });
+});
+
 it('keeps the day told for books in another time zone than the website', function () {
     Carbon::setTestNow(Carbon::parse('2026-12-31 09:00:00', 'UTC'));
     $at = new DateTimeImmutable(ManualMoney::occurredAt('2026-12-30', Carbon::parse('2026-12-31 09:00:00', 'UTC'), 'Europe/Bratislava'));

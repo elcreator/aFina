@@ -171,6 +171,7 @@ final class ManualMoney
 
         $now = Carbon::now();
         // Marked paid again after the shop took the status back: a new question.
+        // The zone stays: sCommerce sets `captured_at` once, so the row still shows the time of the zone kept here.
         DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', (int) $row->id)->where('state', self::WITHDRAWN)
             ->update(['state' => self::HELD, 'code' => self::CODE_PAID_FLAG, 'revision' => DB::raw('revision + 1'), 'opened_at' => $now,
                 'amount_minor' => SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency))->amount_minor, 'method_code' => $method,
