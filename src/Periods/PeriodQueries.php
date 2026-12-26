@@ -19,6 +19,8 @@ final class PeriodQueries
     public const REVIEWS = 'afina_posting_reviews';
     /** What agents decided and a person has to confirm or undo. */
     public const DECISIONS = 'afina_posting_decisions';
+    /** The outcome of a decision that a person undid. It outlasts what people decide afterwards. */
+    public const UNDONE = 'undone';
 
     private const MAX_HOLD_HOURS = 720;
 
@@ -140,8 +142,26 @@ final class PeriodQueries
         return $refused || $stale ? $answer(Period::UNKNOWN, $refused ? PeriodCheck::REFUSED_SINCE : PeriodCheck::STALE, $period) : $answer(Period::OPEN, null, $period);
     }
 
-    /** @internal */
-    public function hydrate(object $row, object $ledger): PostingRecord
+    /**
+     * @internal the postings on which a person undid an agent's decision, whoever decided since: only people decide about these
+     * @param list<object> $rows
+     * @param bool $lock a locking read, as for check()
+     * @return list<int> their ids
+     */
+    public static function undone(DbConnection $db, array $rows, bool $lock = false): array
+    {
+        // Without the column the migration has not run, and there is no table to ask.
+        $ids = array_column(array_filter($rows, static fn (object $row) => property_exists($row, 'decision_id')), 'id');
+
+        return $ids === [] ? [] : array_map(intval(...), $db->table(self::DECISIONS)->whereIn('posting_id', $ids)->where('outcome', self::UNDONE)
+            ->when($lock, static fn ($q) => $q->sharedLock())->pluck('posting_id')->all());
+    }
+
+    /**
+     * @internal
+     * @param bool $undone whether undone() has the posting
+     */
+    public function hydrate(object $row, object $ledger, bool $undone): PostingRecord
     {
         $dates = AccountingDates::fromArray(self::decode($row->dates));
         $period = self::decode($row->period);
@@ -157,6 +177,7 @@ final class PeriodQueries
             array_map(DocumentDeadline::fromArray(...), self::decode($row->deadlines)),
             (bool) $row->adjustable, $row->document_id, Subject::list(self::decode($row->orders)),
             self::held($row) ? (string) $row->held_until : null, isset($row->decision_id) ? (int) $row->decision_id : null,
+            $undone,
         );
     }
 
@@ -228,8 +249,9 @@ final class PeriodQueries
         $scope($query);
         $rows = $query->orderBy('id')->get()->all();
         $ledgers = $this->db()->table(self::LEDGERS)->whereIn('id', array_unique(array_column($rows, 'ledger_id')))->get()->keyBy('id');
+        $undone = self::undone($this->db(), $rows);
 
-        return array_map(fn (object $row) => $this->hydrate($row, $ledgers[$row->ledger_id]), $rows);
+        return array_map(fn (object $row) => $this->hydrate($row, $ledgers[$row->ledger_id], in_array((int) $row->id, $undone, true)), $rows);
     }
 
     private function db(): DbConnection

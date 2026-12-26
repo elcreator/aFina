@@ -355,6 +355,13 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.periods', []),
         ));
         $this->app->singleton(Periods\PeriodRegistry::class, static fn ($app) => new Periods\PeriodRegistry($app->make(Periods\PeriodQueries::class)));
+        $this->app->bind(Periods\AgentHoldNotices::class, static fn ($app) => new Periods\AgentHoldNotices(
+            $app->make(Periods\AgentNoticeSetting::class),
+            $app->make(Review\DigestMailer::class),
+            self::logger($app),
+            $app->bound('translator') ? $app->make('translator') : null,
+            ($base = Manager\OAuthCallback::moduleBase()) === '' ? '' : $base . '?' . http_build_query(['tab' => 'reviews', 'source' => Periods\AgentDecisions::KEY]),
+        ));
         $this->app->singleton(Fx\FxQueries::class);
         $this->app->singleton(Fx\FxRegistry::class, static fn ($app) => Fx\FxRegistry::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
@@ -432,6 +439,7 @@ class aFinaServiceProvider extends ServiceProvider
             $kinds->add(new Settings\Kinds\ConnectionSettingKind($app));
             $kinds->add(new Settings\Kinds\MappingSettingKind($app, $app->make(MappingRepository::class)));
             $kinds->add($app->make(IssuerRuleSetting::class));
+            $kinds->add($app->make(Periods\AgentNoticeSetting::class));
 
             return $kinds;
         });
@@ -506,10 +514,11 @@ class aFinaServiceProvider extends ServiceProvider
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
             DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class, Console\ServicePeriodsExportCommand::class,
-            Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
+            Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\AgentHoldNoticesCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
             Console\SettingsActivateCommand::class, Console\GuidanceReportCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::everyMinute($this->app, 'afina:settings:activate');
+        Schedules::everyMinute($this->app, 'afina:periods:notices');
         Schedules::every($this->app, 'afina:documents:deadlines',
             (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
         Schedules::everyMinute($this->app, 'afina:documents:issuers');

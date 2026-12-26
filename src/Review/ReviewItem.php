@@ -24,6 +24,8 @@ final readonly class ReviewItem
      * @param string $pending what was decided already and waits
      * @param bool $pagedDetails the review may have more than LIST_DETAILS details: lists show the first ones and the page of
      *        the review all of them. Needs ShowsReviewCase or ResolvesWithAction. Without it the rest is dropped
+     * @param list<string> $written names of the details that hold what people or agents wrote (a reason, evidence): their
+     *        values are shown only to accounts with afina_manage
      */
     public const MAX_ID_BYTES = 1024;
     public const MAX_ACTIONS = 10;
@@ -52,6 +54,7 @@ final readonly class ReviewItem
         public string $consequence = '',
         public string $pending = '',
         public bool $pagedDetails = false,
+        public array $written = [],
     ) {
         if ($pagedDetails && count($details) > self::MAX_DETAILS) {
             throw new \InvalidArgumentException('A review has at most ' . self::MAX_DETAILS . ' details.');
@@ -104,6 +107,21 @@ final readonly class ReviewItem
         if ($deadline !== null && (preg_match('/^(\d{4})-(\d\d)-(\d\d)$/D', $deadline, $m) !== 1 || !checkdate((int) $m[2], (int) $m[3], (int) $m[1]))) {
             throw new \InvalidArgumentException('The deadline of a review is a real date as YYYY-MM-DD.');
         }
+    }
+
+    /** @internal the same review for somebody who may not read what people wrote: $shown stands in place of each such value */
+    public function withoutWritten(string $shown): self
+    {
+        $details = $this->details;
+
+        foreach ($this->written as $name) {
+            if (($details[$name] ?? '') !== '') {
+                $details[$name] = $shown;
+            }
+        }
+
+        return new self($this->id, $this->code, $this->subject, $this->createdAt, $this->title, $this->remedy, $details, $this->actions, $this->closableBy,
+            $this->links, $this->deadline, $this->consequence, $this->pending, $this->pagedDetails, $this->written);
     }
 
     public function action(string $key): ?ReviewAction

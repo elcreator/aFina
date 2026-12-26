@@ -57,6 +57,12 @@ final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotic
         };
     }
 
+    /** Whether an agent may not take this action: posting into the original period, and anything once a person undid an agent's decision on the posting. */
+    public static function peopleOnly(string $action, bool $undone): bool
+    {
+        return $undone || $action === self::POST_ORIGINAL;
+    }
+
     public function key(): string
     {
         return self::KEY;
@@ -161,7 +167,7 @@ final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotic
             $this->text('review_' . strtolower($code), ['event' => $posting->eventKey, 'date' => $posting->postingDate->date ?? '-', 'missing' => (string) ($findings['missing'] ?? '')]),
             $this->text('review_' . strtolower($code) . '_remedy'),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
-            array_map($this->action(...), self::actionsOf($code, $posting->adjustable)),
+            array_map(fn (string $action) => $this->action($action, self::peopleOnly($action, $posting->undone)), self::actionsOf($code, $posting->adjustable)),
             ReviewItem::CLOSABLE_ACTIONS_ONLY,
         );
     }
@@ -185,7 +191,7 @@ final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotic
         return $out;
     }
 
-    private function action(string $action): ReviewAction
+    private function action(string $action, bool $peopleOnly): ReviewAction
     {
         $label = static fn (string $key): string => 'aFina::global.review_periods_' . $key;
         $evidence = new ReviewActionInput('evidence', 'text', $label('input_evidence'), true, help: $label('input_evidence_help'), maxLength: 500);
@@ -197,7 +203,7 @@ final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotic
                 new ReviewActionInput('reference', 'text', $label('input_reference'), true, help: $label('input_reference_help'), maxLength: 191),
                 new ReviewActionInput('date', 'date', $label('input_external_date')),
             ],
-        });
+        }, peopleOnly: $peopleOnly);
     }
 
     /** @param array<string, string> $replace */

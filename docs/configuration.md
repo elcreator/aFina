@@ -11,9 +11,9 @@ collects them and says where each one is set.
 | **Environment** | The encryption key and its rotation (`AFINA_SECRET`, `AFINA_SECRET_PREVIOUS`), and any variable you name in a connection's `credentials_env`. |
 | **Key file** `core/custom/afina.secret` | The encryption key, when `AFINA_SECRET` is not set. |
 | **Manager module** (Modules, aFina) | Data, not options: connections (settings and credentials), mappings, consumer pauses and resumes, review and document decisions, refund request decisions, the sCommerce backfill. |
-| **Manager roles** | The permissions `afina_view`, `afina_manage`, `afina_documents_view`, `afina_refund`, `afina_capture` (see [Permissions](permissions.md)). |
+| **Manager roles** | The permissions `afina_view`, `afina_manage`, `afina_documents_view`, `afina_refund`, `afina_capture`, `afina_advice_answer`, `afina_release` (see [Permissions](permissions.md)). |
 
-No option from the config file has a screen in the manager. The package defaults are in `config/aFina.php` of the
+Only `periods.agent_adjustment_notice_email` and `document_issuers.rules` can be set in the manager instead of the config file. The package defaults are in `config/aFina.php` of the
 package; you never edit that file. Do not put secrets in either file, except through `credentials_env`, which names
 an environment variable.
 
@@ -178,6 +178,7 @@ See [Accounting periods](accounting-periods.md).
 | --- | --- | --- | --- |
 | `periods.open_valid_minutes` | config file | `60` | How long an `open` answer of the accounting system is relied on. Later the period is unknown until the package asks again. Locked stays locked. |
 | `periods.agent_adjustment_hold_hours` | config file | `24` | How many hours an adjustment that an agent decided is held before it is sent, so that a person can [undo it](accounting-periods.md#decided-by-agents). `0` holds none, `720` is the most. A change is for later decisions. |
+| `periods.agent_adjustment_notice_email` | config file, or manager (Settings tab) | empty | One address that gets an e-mail when such an adjustment is held. While the file sets it, the manager shows it and cannot change it. The manager checks it when it is saved; a wrong one in the file gets no mail and is shown on Overview. |
 
 ## Document issuers
 

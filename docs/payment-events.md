@@ -102,7 +102,10 @@ from the capture the refund names.
 
 A capture with the role `review` opens one question per payment in the Reviews tab (source `voucher_treatment`, code
 `VOUCHER_TREATMENT_UNKNOWN`), for all connectors together, so a package opens no review of its own. A person chooses one of the
-four treatments; the review cannot be resolved or dismissed without one. When the payment source learns the treatment first, it
+four treatments; the review cannot be resolved or dismissed without one. The choice cannot be changed later, so an agent
+never makes it: an actor `mcp:<id>` is refused on every way into the kernel (`TreatmentNeedsPerson`). An agent may propose a
+treatment with `afina.review.propose`. The review shows the latest proposal with its reason and who made it; nothing is
+published or booked, and the question stays open. When the payment source learns the treatment first, it
 answers the question in the transaction that stores it:
 
 ```php
@@ -112,6 +115,25 @@ app(InternalPayments::class)->decideTreatment('giftcard', $redemption->uuid, 'mu
 The first decision stays, as a consumer may have booked the payment by it: the same treatment again returns a duplicate, another
 one throws `TreatmentAlreadyDecided`, which names the one in force. The role follows from the treatment: `discount` for
 `promotional`, `payment` for the others. The shop's ledger row keeps what the capture said.
+
+#### Handing over an earlier decision
+
+A connector that asked its own question before may hold a person's answer in its own mapping. It hands that over, so nobody
+is asked again:
+
+```php
+app(TreatmentDecisions::class)->handOver($paymentId, 'multi_purpose', actor: 'manager:5', from: 'aexample voucher_treatment:813', reason: $reason);
+```
+
+- The same treatment again is a duplicate; another one in force throws `TreatmentAlreadyDecided`. Nothing changes in either
+  case, so of two connectors that disagree the first counts. Show the refusal to a person.
+- `actor` is the person who decided then, and `from` where (no customer data). aFina keeps both; `decided_at` is the time of the
+  handover. A decision of an agent, or of somebody nobody knows, is refused with `TreatmentNeedsPerson`: the question stays for
+  a person.
+- Hand over only a value that matches one of the four treatments without doubt.
+- It publishes `PaymentTreatmentDecided` like any decision of a person, to the connector that handed it over too. **A connector
+  that has booked the payment by its own mapping must not book it again on that event.** Check your own record of the booking
+  first, and finish the delivery without a write when there is one.
 
 A decision publishes `PaymentTreatmentDecided` (v1), source `afina`, entity type `payment_treatment`, entity id the payment's
 id, no connection:
@@ -140,7 +162,8 @@ What a consumer does:
       ['source' => PaymentTreatmentDecided::SOURCE, 'entity_type' => PaymentTreatmentDecided::ENTITY, 'entity_id' => $paymentId]);
   ```
 
-- **Subscribes to `PaymentTreatmentDecided`** when it finished the capture without booking it. The event is an entity of its own,
+- **Subscribes to `PaymentTreatmentDecided`** when it finished the capture without booking it, and books nothing for a payment
+  it has booked already. The event is an entity of its own,
   because events of one entity wait for each other and it would never pass a parked capture. So it may also come before the
   capture is handled: then there is nothing to do, as the capture finds the decision in the payment.
 
