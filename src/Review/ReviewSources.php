@@ -15,7 +15,7 @@ final class ReviewSources
      *
      *     defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true)
      */
-    public const FEATURES = ['preview', 'table', 'paged_details', 'number_input', 'notice', 'people_only', 'proposals'];
+    public const FEATURES = ['preview', 'table', 'paged_details', 'number_input', 'notice', 'people_only', 'proposals', 'written_details'];
 
     /** @var array<string, ReviewSource> */
     private array $sources = [];

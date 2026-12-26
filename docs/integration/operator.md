@@ -170,7 +170,7 @@ named argument:
 $peopleOnly = defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true);
 ```
 
-The features are `preview`, `table`, `paged_details`, `number_input`, `notice`, `people_only` and `proposals`.
+The features are `preview`, `table`, `paged_details`, `number_input`, `notice`, `people_only`, `proposals` and `written_details`.
 
 **Preview.** `new ReviewAction(..., preview: true)` is shown before it runs. Implement `Review\PreviewsReviewAction`:
 
@@ -205,6 +205,9 @@ confirmed. An agent can preview it only if it also has `preview: true`. The mana
 (`afina.review.propose`; the review then has `takes_proposals: true`). `propose()` keeps it beside the open review, in place of the
 one before, and your source shows it in the item's `details`. It must not close the review, publish an event or change anything
 booked.
+
+**Written details.** `new ReviewItem(..., written: ['reason', 'evidence'])` names the details that hold what people or agents
+wrote. Their values need `afina_manage`; an account with `afina_view` alone, or its agent, sees only that they exist.
 
 **Number.** `new ReviewActionInput('amount', 'number', 'aExample::global.amount', true, scale: 2, min: '0.01', max: '99.90')`.
 The value reaches you as a decimal string with exactly `scale` decimals (`12.5` becomes `12.50`); without a scale it takes up

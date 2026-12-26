@@ -13,6 +13,23 @@
   The mapping and settings tools refuse an agent such a mapping (`SettingException::PEOPLE_ONLY`), however its domain is spelled; the manager works as before.
 - Added: `TreatmentDecisions::handOver()` takes over a treatment a person
   [decided earlier in a connector](docs/payment-events.md#handing-over-an-earlier-decision), with who decided and where.
+- Changed: *Confirm and release now* on an adjustment that an agent decided needs the new permission `afina_release` besides
+  `afina_manage`. No role gets it, Administrator included: grant it to the roles that may shorten the hold. Undo, and the
+  confirmation of a decision that is not held, stay with `afina_manage`; agents stay refused. See
+  [Decided by agents](docs/accounting-periods.md#decided-by-agents).
+- Added: *Overview* shows how many adjustments of agents are held and when the first hold ends. With an address in the
+  *Settings* tab (or `periods.agent_adjustment_notice_email`; empty by default), one e-mail per decision goes there as well,
+  with nothing about the order or the reasons. A failed mail is tried five times at most and shown on *Overview*; it changes
+  nothing about the hold. Only people change the address. New command `afina:periods:notices`, run by the scheduler. Migration
+  `2027_01_17_000004_add_afina_agent_hold_release_and_notices` registers the permission and adds `notice_state`, `notice_tries`
+  and `notice_at` to `afina_posting_decisions`; until it runs, no mail is sent. The early release needs the
+  permission from the first request on this version, so run the migration and grant it right after the update.
+- Changed: only a person decides to post on the original day (`post_original` of the `periods` review), and after a person
+  undid an agent's decision only people decide about that posting from then on, also in reviews opened later.
+  `afina.review.list` marks these actions `people_only`, and `PeriodRegistry` refuses an agent itself.
+  See [who may decide](docs/accounting-periods.md#who-may-decide).
+- Changed: the reason and evidence in the `agent_decisions` review need `afina_manage`; `afina_view` alone sees that they
+  exist. A package marks such details of its own with `ReviewItem::$written` (feature `written_details`).
 - Added: the money a withdrawn correction was settled by [can be moved or released](docs/legal-documents.md#decisions-by-hand)
   on the Documents tab (permission `afina_refund`): to a correction of the same document that stands, up to what it owes, or
   to none, which makes an aFina refund `correction_due` again. Both are kept as decisions with who took them.

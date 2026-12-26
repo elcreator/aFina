@@ -9,6 +9,7 @@ use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Documents\Issuers\IssuerRules;
+use Elcreator\aFina\Periods\AgentNoticeSetting;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
@@ -59,7 +60,7 @@ final class ModuleController
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
         'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'correction_moved', 'correction_released', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
-        'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'setting_applied', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
@@ -487,6 +488,12 @@ final class ModuleController
                 return $this->settingDone($request, 'setting_planned');
             }
 
+            if ($form === 'agent_notice') {
+                $admin->apply($args, false);
+
+                return $this->settingDone($request, 'setting_applied');
+            }
+
             $admin->verify($args);
             self::noMask($in);
         } catch (AdminFailure $e) {
@@ -577,6 +584,8 @@ final class ModuleController
                 'config' => is_array($in['config'] ?? null) ? self::pick($in['config'], array_map('strval', array_keys($in['config']))) : []]]],
             'mapping' => ['settings' => [$mapping + self::pick($in, ['value', 'json'])]],
             'mapping_delete' => ['settings' => [$mapping + ['remove' => true]]],
+            'agent_notice' => ['settings' => [['kind' => AgentNoticeSetting::KIND, 'id' => AgentNoticeSetting::ID]
+                + (($address = trim(self::scalar($in['value'] ?? ''))) === '' ? ['remove' => true] : ['value' => $address])]],
             'revert' => ['revert' => self::scalar($in['change'] ?? '')],
             default => throw AdminFailure::invalid('form', 'There is nothing to preview.'),
         };

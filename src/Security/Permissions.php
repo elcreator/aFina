@@ -20,6 +20,8 @@ final class Permissions
     public const DOCUMENTS = 'afina_documents_view';
     /** Answering the questions an owner shared with this account, and nothing else of aFina. */
     public const ADVICE_ANSWER = 'afina_advice_answer';
+    /** Sending an adjustment that an agent decided before its hold ends. For people only, besides MANAGE. */
+    public const RELEASE = 'afina_release';
 
     /** @var array<string, array{name: string, lang_key: string}> */
     public const ALL = [
@@ -29,8 +31,9 @@ final class Permissions
         self::CAPTURE => ['name' => 'Capture payments through aFina', 'lang_key' => 'aFina::global.permission_capture'],
         self::DOCUMENTS => ['name' => 'Download legal documents in aFina', 'lang_key' => 'aFina::global.permission_documents'],
         self::ADVICE_ANSWER => ['name' => 'Answer questions shared by the owner in aFina', 'lang_key' => 'aFina::global.permission_advice_answer'],
+        self::RELEASE => ['name' => 'Release held adjustments of agents in aFina', 'lang_key' => 'aFina::global.permission_release'],
     ];
 
-    /** What the Administrator role gets on install; financial keys stay an explicit grant. */
+    /** What the Administrator role gets on install; financial keys and the release of a hold stay an explicit grant. */
     public const ADMINISTRATOR_DEFAULTS = [self::VIEW, self::MANAGE, self::DOCUMENTS];
 }

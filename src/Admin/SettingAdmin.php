@@ -6,6 +6,7 @@ use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Periods\AgentNoticeSetting;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
@@ -21,6 +22,7 @@ use Elcreator\aFina\Settings\SettingKinds;
 use Elcreator\aFina\Settings\SettingPreview;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingRevision;
+use Elcreator\aFina\Settings\SettingState;
 use Illuminate\Container\Container;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -214,7 +216,16 @@ final class SettingAdmin
         $page = $this->history(['limit' => self::PAGE] + array_intersect_key($a, ['before' => true]));
 
         return ['installed' => true, 'planned' => array_map(fn (SettingChange $c) => $this->summary($c, false), $history->open()),
-            'changes' => $page['changes'], 'next_before' => $page['next_before']];
+            'changes' => $page['changes'], 'next_before' => $page['next_before'], 'agent_notice' => $this->agentNotice()];
+    }
+
+    /** @return array{address: string, valid: bool, file: ?string} who is told about held adjustments of agents; file: the option that sets it */
+    private function agentNotice(): array
+    {
+        $state = $this->app->make(AgentNoticeSetting::class)->read(AgentNoticeSetting::key());
+
+        return ['address' => is_string($state->value) ? $state->value : '', 'valid' => $state->value === null || AgentNoticeSetting::valid($state->value),
+            'file' => $state->managedBy === SettingState::FILE ? $state->where : null];
     }
 
     // ---------------------------------------------------------------- the change

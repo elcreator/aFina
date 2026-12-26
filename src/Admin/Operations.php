@@ -84,6 +84,8 @@ use Elcreator\aFina\Obligations\ObligationException;
 use Elcreator\aFina\Obligations\ObligationScope;
 use Elcreator\aFina\Obligations\ObligationState;
 use Elcreator\aFina\Obligations\Obligations;
+use Elcreator\aFina\Periods\AgentHoldNotices;
+use Elcreator\aFina\Periods\AgentNoticeSetting;
 use Elcreator\aFina\Review\PreviewsReviewAction;
 use Elcreator\aFina\Review\ReviewCase;
 use Elcreator\aFina\Review\ReviewDecision;
@@ -289,6 +291,19 @@ final class Operations
     }
 
     /**
+     * Adjustments of agents that are held now, and how the e-mails about them went ({@see AgentHoldNotices::summary()}).
+     * Needs afina_view.
+     *
+     * @return array{held: int, until: ?string, failed: int, unknown: int, bad_address: bool}
+     */
+    public function agentHolds(): array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        return AgentHoldNotices::summary($this->app->make(AgentNoticeSetting::class));
+    }
+
+    /**
      * The open reviews of every source, or of one (`source`) or one code (`code`), a page each (`page`, from 1).
      * What a source reports is cut and scrubbed (ReviewItem); a failing source is shown as failed.
      *
@@ -322,7 +337,7 @@ final class Operations
 
                 if ($only === '' || $only === $key) {
                     $items = array_slice($source->open($page, $code === '' ? [] : ['code' => $code]), 0, ReviewSource::PAGE_SIZE);
-                    $entry['items'] = array_map(fn ($item) => $this->reviewRow($source, $item), $items);
+                    $entry['items'] = array_map(fn ($item) => $this->reviewRow($source, $this->readable($item)), $items);
                     $entry['has_more'] = count($items) >= ReviewSource::PAGE_SIZE;
                 }
             } catch (\Throwable $e) {
@@ -399,6 +414,13 @@ final class Operations
     public function confirmAllReviewActions(): bool
     {
         return filter_var($this->app['config']->get('cms.settings.' . aFinaServiceProvider::NAME . '.reviews.confirm_all_actions', true), FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /** What people or agents wrote needs afina_manage; anybody else sees only that it exists. */
+    private function readable(ReviewItem $item): ReviewItem
+    {
+        return $item->written === [] || $this->access->can(Permissions::MANAGE) ? $item
+            : $item->withoutWritten($this->translated('aFina::global.ui_review_detail_hidden', [], '(hidden)'));
     }
 
     /** Actions and actions_only count only for a source that can run them; for any other the item closes as before. */
@@ -479,12 +501,13 @@ final class Operations
         }
 
         $written = $this->access->can(Permissions::MANAGE);
+        $item = $this->readable($case->item);
         $history = array_map(static fn (array $one) => $written ? $one : array_replace($one, ['reason' => null, 'evidence' => null, 'inputs' => []]), $case->history);
 
         return [
             'source' => $key,
             'label' => $this->reviewLabel($key, $source),
-            'item' => $this->reviewRow($source, $case->item),
+            'item' => $this->reviewRow($source, $item),
             'fields' => self::redactLeaves($case->fields, 300),
             'history' => self::redactLeaves($history, 500),
             'written' => $written,
@@ -492,7 +515,7 @@ final class Operations
             'can_reveal' => $case->hasPersonal && $this->access->can(Permissions::DOCUMENTS),
             'confirm_all_actions' => $this->confirmAllReviewActions(),
         ] + ($case->table === null ? [] : ['table' => $case->table->toArray()])
-            + ($case->item->pagedDetails ? ['details' => $case->item->detailsPage($page)] : []);
+            + ($item->pagedDetails ? ['details' => $item->detailsPage($page)] : []);
     }
 
     /**

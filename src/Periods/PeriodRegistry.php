@@ -31,7 +31,8 @@ use Illuminate\Support\Str;
  * report that says open. aFina never opens a period, and never moves a posting to another day by itself.
  *
  * An adjustment or a linked entry that an agent decided stays listed (AgentDecisions) until a person confirms or undoes it,
- * and such an adjustment is held for a while before begin() hands it out.
+ * and such an adjustment is held for a while before begin() hands it out. An agent never posts on the original day, and
+ * decides nothing more about a posting once a person undid an agent's decision there, whatever people decided since.
  *
  * Locks go from the ledger to the posting to its review or the agent's decision; the ledger's keeps the last two apart.
  */
@@ -53,7 +54,7 @@ final class PeriodRegistry
     /** How long an agent's adjustment is held unless `periods.agent_adjustment_hold_hours` says otherwise. The only place of this default. */
     public const AGENT_HOLD_HOURS = 24;
 
-    private const OUTCOMES = [AgentDecisions::CONFIRM => 'confirmed', AgentDecisions::UNDO => 'undone'];
+    private const OUTCOMES = [AgentDecisions::CONFIRM => 'confirmed', AgentDecisions::UNDO => PeriodQueries::UNDONE];
 
     private const NO_DECISION = ['route' => null, 'route_date' => null, 'actor' => null, 'reason' => null, 'evidence' => null, 'held_until' => null, 'decision_id' => null];
 
@@ -145,7 +146,7 @@ final class PeriodRegistry
                 ]));
                 $this->log($db, $row, 'planned', ['dates' => $plan->dates->toArray()]);
 
-                return $this->queries->hydrate($this->evaluate($db, $ledger, $row), $ledger);
+                return $this->record($db, $ledger, $this->evaluate($db, $ledger, $row));
             }
 
             $dates = AccountingDates::fromArray(PeriodQueries::decode($row->dates));
@@ -174,7 +175,7 @@ final class PeriodRegistry
             // What is on its way or settled was decided by the options it had then.
             $row = $this->update($db, $row, $update + (in_array($row->status, [PostingRecord::READY, PostingRecord::WAITING], true) ? $options : []));
 
-            return $this->queries->hydrate($this->evaluate($db, $ledger, $row), $ledger);
+            return $this->record($db, $ledger, $this->evaluate($db, $ledger, $row));
         });
     }
 
@@ -297,7 +298,7 @@ final class PeriodRegistry
      *
      * @param string $action one of PeriodReviews' actions for the review
      * @param array<string, string|bool> $inputs `date`, `reference` and `evidence`, as the action asks for
-     * @throws ReviewException the review is not open any more, or the decision does not fit it
+     * @throws ReviewException the review is not open any more, the decision does not fit it, or an agent takes one for people only
      * @internal for PeriodReviews, behind the admin layer's permission check
      */
     public function decide(int $reviewId, string $action, string $actor, string $reason, array $inputs): PostingRecord
@@ -311,6 +312,13 @@ final class PeriodRegistry
 
             if (!in_array($action, PeriodReviews::actionsOf((string) $review->code, (bool) $row->adjustable), true)) {
                 throw new ReviewException('This decision does not fit the review.');
+            }
+
+            $agent = self::agent($actor);
+
+            if ($agent && PeriodReviews::peopleOnly($action, PeriodQueries::undone($db, [$row], true) !== [])) {
+                throw new ReviewException($action === PeriodReviews::POST_ORIGINAL ? 'Only a person decides to post on the original day.'
+                    : 'A person undid what an agent decided about this posting, so only a person decides about it now.');
             }
 
             $reason = trim(SecretMask::redact($reason, 500));
@@ -336,7 +344,7 @@ final class PeriodRegistry
             $this->log($db, $row, 'decided', ['action' => $action, 'code' => $review->code, 'date' => $date?->toArray(), 'evidence' => $evidence]
                 + ($action === PeriodReviews::LINK_EXTERNAL ? ['reference' => $reference] : []), $who['actor'], $who['reason']);
             $db->table(PeriodQueries::REVIEWS)->where('id', $review->id)->update(['closed_at' => Carbon::now(), 'action' => $action] + $who);
-            $byAgent = $action !== PeriodReviews::POST_ORIGINAL && self::agent($actor) && self::tracks($row);
+            $byAgent = $agent && self::tracks($row);
             $decision = !$byAgent ? null : $db->table(PeriodQueries::DECISIONS)->insertGetId(['posting_id' => $row->id, 'action' => $action, 'code' => $review->code,
                 'rejection_open' => (bool) $row->rejection_open, 'route_date' => $date === null ? null : self::json($date->toArray()),
                 'reference' => $action === PeriodReviews::LINK_EXTERNAL ? $reference : null, 'evidence' => $evidence, 'decided_at' => Carbon::now()] + $who);
@@ -526,7 +534,7 @@ final class PeriodRegistry
             $known = $db->table(PeriodQueries::POSTINGS)->where('uuid', $id)->first(['id', 'ledger_id']) ?? throw new PeriodException(PeriodException::UNKNOWN, "No posting {$id}.");
             $ledger = $db->table(PeriodQueries::LEDGERS)->where('id', $known->ledger_id)->lockForUpdate()->first();
 
-            return $this->queries->hydrate($change($db, $ledger, $this->row($db, (int) $known->id)), $ledger);
+            return $this->record($db, $ledger, $change($db, $ledger, $this->row($db, (int) $known->id)));
         });
     }
 
@@ -565,6 +573,11 @@ final class PeriodRegistry
     private function row(DbConnection $db, int $id): object
     {
         return $db->table(PeriodQueries::POSTINGS)->where('id', $id)->lockForUpdate()->first();
+    }
+
+    private function record(DbConnection $db, object $ledger, object $row): PostingRecord
+    {
+        return $this->queries->hydrate($row, $ledger, PeriodQueries::undone($db, [$row], true) !== []);
     }
 
     /** @param array<string, mixed> $columns */
