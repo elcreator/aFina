@@ -467,6 +467,8 @@ DB::transaction(function () use ($redemption, $order) {
 - The capture is a captured payment, a journal row and a `PaymentCaptured`, written through the outbox in the
   caller's transaction. A rollback leaves none of them. Without an open transaction, or with an outbox on another
   database connection, the call is refused.
+- `dayZone` names the time zone the source tells its days in, when it is not the website's
+  ([Times and their zone](integration.md#times-and-their-zone)). It is kept with the money and not published.
 - One capture per source and reference. A repeat with the same arguments returns the first capture
   (`duplicate`). A repeat with another amount, currency, environment, kind, order or method throws.
 - The event has the gateway shape: `provider` is the source id, `provider_ref` the reference, `provider_account` is

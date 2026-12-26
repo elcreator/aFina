@@ -12,6 +12,7 @@ use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -56,6 +57,8 @@ final class ManualMoney
     public const RECORDED_BY = 'recorded_by';
 
     public const MAX_REF = 191;
+
+    private bool $zoned = false;
 
     /** @param (\Closure(int): void)|null $counted called with the ledger row id in the transaction that counts a paid status as received */
     public function __construct(
@@ -170,7 +173,7 @@ final class ManualMoney
             'basis' => self::REFUND,
             'method_code' => (string) $payment->method_code,
             'created_at' => $now,
-        ]);
+        ] + $this->zone());
     }
 
     /** A receipt entered with its details, after its capture: kept so an accounting service's copy of it can be matched. */
@@ -420,7 +423,7 @@ final class ManualMoney
                 shopRecorded: true,
             ));
             DB::table(self::TABLE)->where('id', $id)->update(['state' => self::CAPTURED, 'method_code' => $method, 'paid_on' => $paidOn,
-                'transaction_ref' => $ref === '' ? null : $ref, 'payment_uuid' => $capture->paymentId] + $closed);
+                'transaction_ref' => $ref === '' ? null : $ref, 'payment_uuid' => $capture->paymentId] + $this->zone() + $closed);
 
             // Refunds the shop recorded of it while it waited, with the capture or not at all: the scan may be past them.
             try {
@@ -451,7 +454,15 @@ final class ManualMoney
             'amount_minor' => SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency))->amount_minor,
             'created_at' => $now,
             'updated_at' => $now,
-        ];
+        ] + $this->zone();
+    }
+
+    /** @return array<string, string> the website's time zone, in which a person tells the day; nothing before migration 2027_01_18_000001 ran */
+    private function zone(): array
+    {
+        $this->zoned = $this->zoned || Schema::hasColumns(self::TABLE, ['day_zone', 'day_zone_from']);
+
+        return $this->zoned ? EventTime::zone() : [];
     }
 
     private static function flagActor(object $row): ?string

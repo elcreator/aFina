@@ -6,6 +6,7 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Support\EventTime;
 
 /**
  * Money an internal payment source (a gift card, store credit) took for an order, without a
@@ -24,6 +25,9 @@ final readonly class InternalCapture
      *        it takes no lock on the order's money (PaymentQueries::onItsWay())
      * @param CaptureTreatment|null $treatment how the source treats this money, published as `PaymentCaptured.treatment`;
      *        null publishes the capture as before treatments existed
+     * @param string|null $dayZone the time zone the source tells its days in, an IANA name, kept with the money (EventTime);
+     *        null for the website's. It is not published, and a repeat with another one is still the same capture
+     * @param bool $dayZoneAssumed the source did not keep $dayZone when the money moved
      */
     public function __construct(
         public string $source,
@@ -41,6 +45,8 @@ final readonly class InternalCapture
         public ?string $causationId = null,
         public bool $shopRecorded = false,
         public ?CaptureTreatment $treatment = null,
+        public ?string $dayZone = null,
+        public bool $dayZoneAssumed = false,
     ) {
         if ($reference === '' || strlen($reference) > 191) {
             throw new FinanceException('An internal capture reference is 1 to 191 bytes.');
@@ -70,6 +76,10 @@ final readonly class InternalCapture
 
         if ($occurredAt !== null && Timestamp::parse($occurredAt) === null) {
             throw new FinanceException('An internal capture time is RFC 3339 UTC with milliseconds.');
+        }
+
+        if ($dayZone !== null && !EventTime::isZone($dayZone)) {
+            throw new FinanceException('The time zone of an internal capture is an IANA name such as Europe/Bratislava.');
         }
     }
 }

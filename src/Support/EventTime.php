@@ -1,0 +1,158 @@
+<?php
+
+namespace Elcreator\aFina\Support;
+
+/**
+ * How a row keeps when something happened: the moment as whole seconds since 1970 UTC in `<name>_ts` (or in a column
+ * that holds UTC), and the time zone it is told in as `day_zone`, an IANA name. The calendar day of the moment is taken
+ * in that kept zone, never in the website's zone of today. See docs/integration.md, "Times and their zone".
+ *
+ * An older column `<name>` in the website's local time stays beside `<name>_ts` and is still written for older readers.
+ */
+final class EventTime
+{
+    /** `day_zone_from`: the zone was kept with the event, or filled in later for a row that had none. */
+    public const RECORDED = 'recorded';
+    public const ASSUMED = 'assumed';
+
+    /** Which way whole seconds round, and which time counts when a row allows more than one. */
+    public const EARLIER = 'earlier';
+    public const LATER = 'later';
+
+    /** Whether the text is an IANA zone name. An offset such as `+02:00` fixes a moment but names no zone. */
+    public static function isZone(string $zone): bool
+    {
+        return in_array($zone, \DateTimeZone::listIdentifiers(\DateTimeZone::ALL_WITH_BC), true);
+    }
+
+    /**
+     * The zone columns of an event recorded now.
+     *
+     * @param string|null $zone the zone the source of the event works in; null for the website's
+     * @return array{day_zone: string, day_zone_from: string}
+     * @throws \InvalidArgumentException when it is no IANA name
+     */
+    public static function zone(?string $zone = null, string $from = self::RECORDED): array
+    {
+        if ($zone !== null && !self::isZone($zone)) {
+            throw new \InvalidArgumentException('A time zone is an IANA name such as Europe/Bratislava.');
+        }
+
+        return ['day_zone' => $zone ?? SiteDay::zone(), 'day_zone_from' => $from];
+    }
+
+    /** The zone kept with the row; the website's when it has none, or one this PHP does not know. */
+    public static function zoneOf(object $row): string
+    {
+        $zone = (string) ($row->day_zone ?? '');
+
+        return self::isZone($zone) ? $zone : SiteDay::zone();
+    }
+
+    /** The calendar day of a column that holds UTC, in the zone kept with the row; null without a time. */
+    public static function dayOf(object $row, string $utcColumn): ?string
+    {
+        $time = $row->{$utcColumn} ?? null;
+
+        return $time === null ? null : SiteDay::of(new \DateTimeImmutable((string) $time, new \DateTimeZone('UTC')), self::zoneOf($row));
+    }
+
+    /**
+     * The value of `<name>_ts`.
+     *
+     * @param string $side where a fraction goes: LATER for a time until which something is held, so it never ends early
+     */
+    public static function seconds(\DateTimeInterface $at, string $side): int
+    {
+        return $at->getTimestamp() + (self::isLater($side) && (int) $at->format('u') > 0 ? 1 : 0);
+    }
+
+    /**
+     * The moment (UTC) of `<name>_ts`; without one, of the older local-time column `<name>`. Where the row allows more
+     * than one moment (the hour the clocks repeat in autumn, or a stale() row) $side chooses: take the one with which
+     * nothing is sent, paid or released twice.
+     *
+     * @param string|null $zone the zone `<name>` was written in, when it is not the one kept with the row
+     */
+    public static function read(object $row, string $name, string $side, ?string $zone = null): ?\DateTimeImmutable
+    {
+        $later = self::isLater($side);
+        $seconds = $row->{$name . '_ts'} ?? null;
+        $moments = $seconds === null || self::stale($row, $name, $zone) ? self::older($row, $name, $zone) : [];
+
+        if ($seconds !== null) {
+            $moments[] = new \DateTimeImmutable('@' . (int) $seconds);
+        }
+
+        return $moments === [] ? null : ($later ? max($moments) : min($moments))->setTimezone(new \DateTimeZone('UTC'));
+    }
+
+    /**
+     * Whether `<name>` was changed without `<name>_ts`, as a worker of an older version does. A `<name>` it emptied is
+     * stale too; read() still gives the moment of `<name>_ts` then.
+     *
+     * @param string|null $zone see read()
+     */
+    public static function stale(object $row, string $name, ?string $zone = null): bool
+    {
+        $seconds = $row->{$name . '_ts'} ?? null;
+
+        if ($seconds === null || !property_exists($row, $name)) {
+            return false;
+        }
+
+        foreach (self::older($row, $name, $zone) as $moment) {
+            // Either column may be rounded to a whole second, up or down.
+            if (abs((float) $moment->format('U.u') - (int) $seconds) <= 1) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The moments (UTC) at which the clocks of a zone show a local time, earliest first: two in the hour repeated in autumn,
+     * which the text alone cannot tell apart. A time skipped in spring gives the one moment PHP makes of it.
+     *
+     * @return non-empty-list<\DateTimeImmutable>
+     */
+    public static function moments(string $local, string $zone): array
+    {
+        $utc = new \DateTimeZone('UTC');
+        $named = new \DateTimeZone($zone);
+        $clock = new \DateTimeImmutable($local, $utc);
+        $found = [];
+
+        // The offsets of the day before and the day after are all that can apply.
+        foreach (['-1 day', '+1 day'] as $near) {
+            $offset = $named->getOffset($clock->modify($near));
+            $moment = $clock->modify(sprintf('%+d seconds', -$offset));
+
+            if ($named->getOffset($moment) === $offset) {
+                $found[$moment->getTimestamp()] = $moment;
+            }
+        }
+
+        ksort($found);
+
+        return $found === [] ? [(new \DateTimeImmutable($local, $named))->setTimezone($utc)] : array_values($found);
+    }
+
+    /** @return list<\DateTimeImmutable> */
+    private static function older(object $row, string $name, ?string $zone): array
+    {
+        $local = $row->{$name} ?? null;
+
+        return $local === null ? [] : self::moments((string) $local, $zone ?? self::zoneOf($row));
+    }
+
+    private static function isLater(string $side): bool
+    {
+        return match ($side) {
+            self::LATER => true,
+            self::EARLIER => false,
+            default => throw new \InvalidArgumentException('A side is earlier or later.'),
+        };
+    }
+}

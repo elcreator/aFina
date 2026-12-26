@@ -359,6 +359,8 @@ The accounting date of outside money is fixed once:
 5. The very time the service told before is never a change.
 6. Any other difference opens the review; nothing is close enough.
 7. A new time zone of the website applies only to movements recorded after it.
+8. The payment in Finance keeps the time zone of its movement (`afina_transactions.day_zone`), so both name the same day;
+   UTC, marked `assumed`, for a movement without one.
 
 Money that still waits for its order is not counted yet: it follows the day the service shows, in the zone it was recorded
 in, until it is.

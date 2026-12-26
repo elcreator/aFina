@@ -2182,6 +2182,29 @@ it('holds an order marked paid until a person says how and when the money came',
             'reason' => 'cash in the till', 'payment_uuid' => $payment->uuid]);
 })->with(['status', 'turned', 'bulk']);
 
+it('keeps the time zone in which a person told the day of the money', function () {
+    afinaShopMethod('cash');
+    afinaShopScan();
+
+    try {
+        AfinaTestCore::$config['site_timezone'] = 'America/New_York';
+        afinaPaidFlagRow(afinaBridgeOrder());
+        afinaShopScan();
+        $zones = static fn (string $table): array => (array) DB::table($table)->first(['day_zone', 'day_zone_from']);
+        $held = $zones(ManualMoney::TABLE);
+        // The day is told after the website moved, so in the new zone.
+        AfinaTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+        $reviews = afinaPaidFlags();
+        $reviews->resolveWithInputs($reviews->open(1)[0]->id, 'received', 'manager:1', '', ['method' => 'cash', 'paid_on' => afinaDaysAgo(3), 'transaction_ref' => '']);
+
+        expect($held)->toBe(['day_zone' => 'America/New_York', 'day_zone_from' => 'recorded'])
+            ->and($zones(ManualMoney::TABLE))->toBe(['day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'recorded'])
+            ->and($zones('afina_transactions'))->toBe($zones(ManualMoney::TABLE));
+    } finally {
+        unset(AfinaTestCore::$config['site_timezone']);
+    }
+});
+
 it('keeps a paid status declined as no money out for good', function () {
     afinaShopScan();
     $order = afinaBridgeOrder();

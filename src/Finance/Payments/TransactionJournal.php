@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance\Payments;
 
 use Elcreator\aFina\Finance\Data\FactKind;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -39,8 +40,9 @@ final class TransactionJournal
      * Journals a row of $payment in its provider account.
      *
      * @param array<string, mixed> $row the columns the payment does not give, provider_fact_id included
+     * @param array{day_zone: string, day_zone_from: string}|null $zone of EventTime::zone(); null for the website's now
      */
-    public static function insert(object $payment, string $connectionId, FactKind $type, array $row): void
+    public static function insert(object $payment, string $connectionId, FactKind $type, array $row, ?array $zone = null): void
     {
         DB::table(self::TABLE)->insert([
             'payment_id' => $payment->id,
@@ -49,6 +51,12 @@ final class TransactionJournal
             'account_key' => $payment->account_key,
             'environment' => $payment->environment,
             'type' => $type->value,
-        ] + $row);
+        ] + $row + (self::zoned() ? $zone ?? EventTime::zone() : []));
+    }
+
+    /** Whether migration 2027_01_18_000001 ran; until then money is journaled without its zone. */
+    private static function zoned(): bool
+    {
+        return DB::getSchemaBuilder()->hasColumns(self::TABLE, ['day_zone', 'day_zone_from']);
     }
 }
