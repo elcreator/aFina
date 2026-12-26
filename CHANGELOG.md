@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: `SettlementEntry::$conversionNumber` (`ConversionNumber`) keeps [the number a provider gave for a conversion](docs/settlements.md#movements)
+  as it wrote it, also when it does not name the currency. It is no rate and never calculated with. Settlement reviews show it
+  apart from a rate. Movements without it keep their content hash, and no migration is needed.
 - Changed: [the accounting date of outside money is fixed once](docs/external-money.md#days-and-time-zones).
   `ExternalMoneyLedger` turns a reported time into a day only in the time zone kept with the movement, UTC for one without
   it, and no longer also in the website's zone of today, which could hide a changed day. The very time told before is

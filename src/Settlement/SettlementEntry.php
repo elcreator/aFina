@@ -71,7 +71,7 @@ final readonly class SettlementEntry
      * @param Money|null $original the signed amount the customer paid or got, when its currency is another one
      * @param ExchangeRate|null $rate what the provider converted $original with, as quoted; without $original one side of
      *        its pair is the currency of the balance. A number whose other currency the provider did not name is no rate:
-     *        leave it null, the movement is kept without it
+     *        leave it null and give the number as $conversionNumber
      * @param string|Unavailable|null $payout id of the payout that carried it to the bank, null when the provider says none
      *        did yet; for a PAYOUT its own id; for a PAYOUT_REVERSAL the later payout, not the failed one
      * @param bool|null $itemized for a PAYOUT: true when every movement it carried is reported with its id
@@ -79,6 +79,8 @@ final readonly class SettlementEntry
      * @param string|null $reverses sourceId of the movement it takes back, fully or in part
      * @param array<string, string> $references ids by what they name, such as `charge`, `refund`, `dispute`, `payment`; never names or addresses
      * @param string|null $providerType the provider's own code of the movement
+     * @param ConversionNumber|null $conversionNumber the number the provider gave for the conversion, as it wrote it, with or
+     *        without $rate and $original; it is kept and shown, never calculated with
      */
     public function __construct(
         public string $sourceId,
@@ -98,6 +100,7 @@ final readonly class SettlementEntry
         public ?string $reverses = null,
         public array $references = [],
         public ?string $providerType = null,
+        public ?ConversionNumber $conversionNumber = null,
     ) {
         $this->postedAt = $postedAt instanceof \DateTimeInterface ? Timestamp::format($postedAt) : $postedAt;
         $currency = $amount->currency;
@@ -183,7 +186,8 @@ final readonly class SettlementEntry
         return DocumentChange::normalise(['kind' => $this->kind, 'amount' => $this->amount->toArray(), 'posted_at' => $this->postedAt, 'fees' => $fees, 'net' => $this->net?->toArray(),
             'balance' => $this->balance, 'date' => $this->date, 'available_on' => $this->availableOn, 'original' => $this->original?->toArray(), 'rate' => $this->rate?->toArray(),
             'payout' => $this->payout instanceof Unavailable ? null : (string) $this->payout, 'itemized' => $this->itemized, 'transfer' => $this->transfer,
-            'reverses' => $this->reverses, 'references' => $this->references === [] ? null : $this->references, 'provider_type' => $this->providerType]);
+            'reverses' => $this->reverses, 'references' => $this->references === [] ? null : $this->references, 'provider_type' => $this->providerType,
+            'conversion_number' => $this->conversionNumber?->toArray()]);
     }
 
     /** @internal @param array<string, mixed> $data content() output */
@@ -195,6 +199,7 @@ final readonly class SettlementEntry
             isset($data['fees']) ? array_map(PaymentFee::fromArray(...), $data['fees']) : new Unavailable(), $money('net'), $data['balance'], $data['date'] ?? null, $data['available_on'] ?? null,
             $money('original'), isset($data['rate']) ? ExchangeRate::fromArray($data['rate']) : null,
             isset($data['payout']) ? ($data['payout'] === '' ? null : $data['payout']) : new Unavailable(), $data['itemized'] ?? null, $data['transfer'] ?? null,
-            $data['reverses'] ?? null, $data['references'] ?? [], $data['provider_type'] ?? null);
+            $data['reverses'] ?? null, $data['references'] ?? [], $data['provider_type'] ?? null,
+            isset($data['conversion_number']) ? ConversionNumber::fromArray($data['conversion_number']) : null);
     }
 }

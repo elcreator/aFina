@@ -23,6 +23,8 @@ final class SettlementLedger
 {
     /** Members of one sum: a new report that contradicts one of them replaces all. */
     private const MONEY = ['amount', 'fees', 'net', 'original', 'rate'];
+    /** Goes with the sum too, but is calculated with nowhere: another number contradicts nothing. */
+    private const NUMBER = 'conversion_number';
     private const EVIDENCE = [...self::MONEY, 'kind', 'balance', 'posted_at', 'payout', 'transfer', 'reverses'];
 
     /** A decision and a page being stored may block each other; the database then ends one of them. */
@@ -324,7 +326,7 @@ final class SettlementLedger
             }
         }
 
-        $base = array_intersect($contradicted, self::MONEY) === [] ? $known : array_diff_key($known, array_flip(self::MONEY));
+        $base = array_intersect($contradicted, self::MONEY) === [] ? $known : array_diff_key($known, array_flip([...self::MONEY, self::NUMBER]));
 
         if ($new['kind'] !== $known['kind']) {
             unset($base['itemized']);
@@ -334,6 +336,11 @@ final class SettlementLedger
 
         if (isset($known['references'], $new['references'])) {
             $merged['references'] = $new['references'] + $known['references'];
+        }
+
+        // The same number again without its unit does not make the unit unknown.
+        if (isset($base[self::NUMBER], $new[self::NUMBER]) && $base[self::NUMBER]['number'] === $new[self::NUMBER]['number']) {
+            $merged[self::NUMBER] = $new[self::NUMBER] + $base[self::NUMBER];
         }
 
         return [$merged, $contradicted !== []];
@@ -447,6 +454,20 @@ final class SettlementLedger
         $open = $reviews->whereNull('closed_at')->first();
 
         if ($open !== null && $findings !== [] && $open->findings_hash === $hash) {
+            // The movements a finding names are no part of its hash, and a review opened before they were named has none.
+            $stored = SettlementQueries::decode($open->findings);
+            $named = $stored;
+
+            foreach ($findings as $code => $finding) {
+                if (isset($finding['movements'])) {
+                    $named[$code]['movements'] = $finding['movements'];
+                }
+            }
+
+            if ($named !== $stored) {
+                $db->table(SettlementQueries::REVIEWS)->where('id', $open->id)->update(['findings' => json_encode($named, JSON_THROW_ON_ERROR)]);
+            }
+
             return;
         }
 

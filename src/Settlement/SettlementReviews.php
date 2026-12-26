@@ -131,6 +131,7 @@ final class SettlementReviews implements ResolvesWithAction
             $details = array_slice($details, 0, 6, true) + ['also' => implode(', ', array_slice(array_keys($findings), 1))] + $details;
         }
 
+        $details += $this->conversionNumbers($row, $findings);
         $key = 'review_' . strtolower($code);
         $reason = $findings[$code]['numbers']['reason'] ?? null;
         // A partial reading whose source said why is named by that reason.
@@ -148,7 +149,38 @@ final class SettlementReviews implements ResolvesWithAction
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
             array_map($this->action(...), self::actionsOf(array_keys($findings))),
             ReviewItem::CLOSABLE_ACTIONS_ONLY,
+            pagedDetails: count($details) > ReviewItem::LIST_DETAILS,
         );
+    }
+
+    /**
+     * The numbers providers gave for the conversion of the movements in question, in words that cannot be read as a rate.
+     *
+     * @param array<string, array<string, mixed>> $findings
+     * @return array<string, string>
+     */
+    private function conversionNumbers(object $row, array $findings): array
+    {
+        $ids = array_values(array_unique(array_merge(...array_values(array_map(static fn (array $f): array => $f['movements'] ?? [], $findings)))));
+        $out = [];
+
+        foreach ((new SettlementQueries())->named(SettlementScope::ofRow($row), $ids) as $record) {
+            $entry = $record->entry;
+            $given = $entry->conversionNumber;
+
+            if ($given === null) {
+                continue;
+            }
+
+            $text = match (true) {
+                $entry->rate !== null => $this->text('settlement_number_with_rate', ['number' => $given->number, 'rate' => $entry->rate->text()]),
+                $entry->original !== null => $this->text('settlement_number_no_rate', ['number' => $given->number]),
+                default => $this->text('settlement_number_no_currency', ['number' => $given->number]),
+            };
+            $out['conversion_number.' . (count($out) + 1)] = implode('; ', array_filter([$text, $given->unit === null ? '' : $this->text("settlement_number_{$given->unit}"), $entry->sourceId]));
+        }
+
+        return $out;
     }
 
     private function action(string $action): ReviewAction
