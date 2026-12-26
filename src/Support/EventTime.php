@@ -69,8 +69,9 @@ final class EventTime
 
     /**
      * The moment (UTC) of `<name>_ts`; without one, of the older local-time column `<name>`. Where the row allows more
-     * than one moment (the hour the clocks repeat in autumn, or a stale() row) $side chooses: take the one with which
-     * nothing is sent, paid or released twice.
+     * than one moment (the hour the clocks repeat in autumn, a stale() row, or columns up to a second apart, which may be
+     * rounding or the change of an older worker) $side chooses: take the one with which nothing is sent, paid or
+     * released twice.
      *
      * @param string|null $zone the zone `<name>` was written in. Name it when that is not the zone kept with the row, as for
      *        an event with the zone of its source: else its `<name>` reads as another moment, and the row as stale
@@ -79,7 +80,12 @@ final class EventTime
     {
         $later = self::isLater($side);
         $seconds = $row->{$name . '_ts'} ?? null;
-        $moments = $seconds === null || self::stale($row, $name, $zone) ? self::older($row, $name, $zone) : [];
+        $moments = self::older($row, $name, $zone);
+
+        if ($seconds !== null && !self::stale($row, $name, $zone)) {
+            // In the repeated hour the seconds tell which of the two was meant.
+            $moments = array_filter($moments, static fn (\DateTimeImmutable $moment) => self::near($moment, (int) $seconds));
+        }
 
         if ($seconds !== null) {
             $moments[] = new \DateTimeImmutable('@' . (int) $seconds);
@@ -103,8 +109,7 @@ final class EventTime
         }
 
         foreach (self::older($row, $name, $zone) as $moment) {
-            // Either column may be rounded to a whole second, up or down.
-            if (abs((float) $moment->format('U.u') - (int) $seconds) <= 1) {
+            if (self::near($moment, (int) $seconds)) {
                 return false;
             }
         }
@@ -146,6 +151,12 @@ final class EventTime
         $local = $row->{$name} ?? null;
 
         return $local === null ? [] : self::moments((string) $local, $zone ?? self::zoneOf($row));
+    }
+
+    /** Either column may be rounded to a whole second, up or down. */
+    private static function near(\DateTimeImmutable $moment, int $seconds): bool
+    {
+        return abs((float) $moment->format('U.u') - $seconds) <= 1;
     }
 
     private static function isLater(string $side): bool
