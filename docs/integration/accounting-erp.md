@@ -145,6 +145,26 @@ write to it, and answers `MappingCheck::valid()`, `MappingCheck::normalized($val
 `MappingCheckFailed` with the reason `unavailable`, `permission_denied` or `failed`, and nothing is saved. aDolibarr
 looks values up in Dolibarr this way. See [Manager module](../manager.md#manager-module).
 
+## Mappings only people decide
+
+Some mappings are accounting decisions, such as how a voucher is treated. If your connector class also implements
+`Connectors\DeclaresDecisionDomains`, an agent cannot change the domains it names:
+
+```php
+public static function decisionDomains(): array
+{
+    return ['voucher_treatment'];
+}
+```
+
+`afina.mapping.save`, `afina.mapping.delete` and the `afina.setting.*` tools that apply, plan, take back or withdraw a change
+refuse such a mapping (`refused`, 403), whatever is confirmed. The manager works as before, and an agent still reads the
+mappings. Other spellings of a declared name are refused too, as the database may take them for the same mapping: case and
+spaces do not count, and an agent cannot use a domain with characters outside printable ASCII at such a connector. Without the
+interface nothing changes. The interface came after aFina 0.1.87, and a class that names a missing
+interface does not load, so require a version that has it. A tool of your own must go through `Admin\Operations` to get the same
+check: `MappingRepository` itself does not ask.
+
 
 ## Event subscribers
 
@@ -763,8 +783,10 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   the same call again returns both as stored. A reservation no longer pending is `not_pending`, a key already recorded
   for another correction is `conflict`, and the reservation's own key is refused (`InvalidArgumentException`).
 - **A person may decide first.** On the Documents tab a manager can settle an issued credit, issue your reservation by the
-  external route, release one you blocked, or move the money of a withdrawn correction to one that stands
-  ([decisions by hand](../legal-documents.md#decisions-by-hand)); no event says so.
+  external route, release one you blocked, move the money of a withdrawn correction to one that stands, or
+  release it ([decisions by hand](../legal-documents.md#decisions-by-hand)); no event says so. Released money that is no
+  aFina refund is handed over to external settlement (`SettlementRecord::$handedOverMinor`): its `withdrawn_settled` duty
+  closes, which never means that the money was returned, so do not record a refund or a payment because of it.
   Your later call then meets it as any other worker's: `record()` with another document is `conflict`, a released key is
   `not_pending`, and `settle()` of a refund the person named with another amount is `conflict`. Read the correction again
   with `CorrectionQueries` and follow what it says; do not issue or settle past it.

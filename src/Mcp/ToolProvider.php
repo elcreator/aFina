@@ -22,7 +22,7 @@ final class ToolProvider implements Contract
         Tools\OperationRunTool::class, Tools\IgnoreTool::class, Tools\MappingDeleteTool::class,
         Tools\RetryTool::class, Tools\RetryCodeTool::class, Tools\WakeTool::class,
         Tools\ConnectionSaveTool::class, Tools\ConnectionTestTool::class, Tools\ConnectionChoicesTool::class,
-        Tools\RefundRequestApproveTool::class, Tools\RefundRequestRejectTool::class, Tools\ReviewActTool::class, Tools\PaymentCancelTool::class, Tools\ExternalMoneyReportTool::class,
+        Tools\RefundRequestApproveTool::class, Tools\RefundRequestRejectTool::class, Tools\ReviewActTool::class, Tools\ReviewProposeTool::class, Tools\PaymentCancelTool::class, Tools\ExternalMoneyReportTool::class,
         Tools\ObligationsTool::class, Tools\ObligationFulfilTool::class, Tools\ObligationReopenTool::class,
         Tools\SetupTool::class, Tools\AdviceRecordTool::class, Tools\AdviceAskTool::class, Tools\AdviceAnswersTool::class, Tools\AdviceReviewTool::class,
         Tools\SettingPreviewTool::class, Tools\SettingApplyTool::class, Tools\SettingPlanTool::class, Tools\SettingCancelTool::class, Tools\SettingRevertTool::class, Tools\SettingHistoryTool::class,

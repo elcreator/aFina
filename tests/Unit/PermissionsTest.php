@@ -53,7 +53,7 @@ it('registers the aFina permissions once and gives administrators view, manage a
     expect(DB::table('permissions_groups')->count())->toBe(1)
         ->and($group->lang_key)->toBe('aFina::global.permissions_group')
         ->and(DB::table('permissions')->where('group_id', $group->id)->orderBy('key')->pluck('key')->all())
-        ->toBe(['afina_advice_answer', 'afina_capture', 'afina_documents_view', 'afina_manage', 'afina_refund', 'afina_view'])
+        ->toBe(['afina_advice_answer', 'afina_capture', 'afina_documents_view', 'afina_manage', 'afina_refund', 'afina_release', 'afina_view'])
         ->and(DB::table('role_permissions')->where('role_id', 1)->orderBy('permission')->pluck('permission')->all())
         ->toBe([Permissions::DOCUMENTS, Permissions::MANAGE, Permissions::VIEW]);
 });
@@ -109,4 +109,20 @@ it('registers the answer permission without granting it to any role', function (
     expect(DB::table('permissions')->where('key', Permissions::ADVICE_ANSWER)->count())->toBe(1)
         ->and(DB::table('role_permissions')->where('permission', Permissions::ADVICE_ANSWER)->count())->toBe(0)
         ->and(Permissions::ADMINISTRATOR_DEFAULTS)->not->toContain(Permissions::ADVICE_ANSWER);
+});
+
+it('registers the permission to release a hold without granting it to any role', function () {
+    afinaCorePermissionTables();
+    (require afinaPath('database/migrations/2026_12_06_000013_add_afina_permissions.php'))->up();
+    DB::table('permissions')->where('key', Permissions::RELEASE)->delete();
+    $migration = require afinaPath('database/migrations/2027_01_17_000004_add_afina_agent_hold_release_and_notices.php');
+    $migration->up();
+    $migration->up();
+
+    expect(DB::table('permissions')->where('key', Permissions::RELEASE)->count())->toBe(1)
+        ->and(DB::table('role_permissions')->where('permission', Permissions::RELEASE)->count())->toBe(0)
+        ->and(Permissions::ADMINISTRATOR_DEFAULTS)->not->toContain(Permissions::RELEASE);
+
+    $migration->down();
+    expect(DB::table('permissions')->where('key', Permissions::RELEASE)->exists())->toBeFalse();
 });

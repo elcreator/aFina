@@ -36,6 +36,7 @@ final readonly class PostingRecord
      * @param list<Subject> $orders
      * @param string|null $heldUntil RFC 3339 UTC; until then an adjustment decided by an agent is not sent
      * @param int|null $agentDecision id of the agent's decision in effect, see AgentDecisions
+     * @param bool $undone a person undid an agent's decision here: only people decide from then on, also after a person has decided
      */
     public function __construct(
         public string $id,
@@ -61,6 +62,7 @@ final readonly class PostingRecord
         public array $orders,
         public ?string $heldUntil = null,
         public ?int $agentDecision = null,
+        public bool $undone = false,
     ) {
     }
 

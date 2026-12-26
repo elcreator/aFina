@@ -44,13 +44,14 @@ final readonly class ExternalMovement
      * @param bool $partialAllowed a payment below what is open is adopted by itself (customers pay in parts there);
      *        otherwise a person decides
      * @param string|null $occurredAt RFC 3339 UTC with milliseconds; null means unknown and the time of adoption is used.
-     *        Another day at the website in a later report of an adopted payment opens a review. Of a service that tells
-     *        only a day, report $occurredOn instead
+     *        In a later report of an adopted payment, another day in the time zone kept with the movement opens a review.
+     *        Only a time the service told: of a service that tells only a day, report $occurredOn instead
      * @param string|null $evidence where the proof is, such as a bank statement line; needed for the evidence basis
      * @param string|null $reference the payer's or bank's reference the service shows, such as a statement line or a
      *        variable symbol: it recognises a payment a person already recorded in the shop with the same reference
      * @param string|null $occurredOn the day (Y-m-d) the service shows when it tells no time; then $occurredAt is null. It is
-     *        compared as it is, whatever the time zones, and SiteDay::at() gives the time of the payment in Finance
+     *        compared as it is, whatever the time zones, and SiteDay::at() gives the time of the payment in
+     *        Finance, in the time zone kept with the movement
      */
     public function __construct(
         public string $source,

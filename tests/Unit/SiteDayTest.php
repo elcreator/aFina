@@ -48,6 +48,18 @@ it('takes the zone of the setting on every call, and the one of the server witho
     expect($set)->toBe('Pacific/Auckland')->and(SiteDay::zone())->toBe(date_default_timezone_get());
 });
 
+it('gives a time on the day in the zone asked for, whatever the website has', function (string $site, string $zone, string $now, string $at) {
+    AfinaTestCore::$config['site_timezone'] = $site;
+    Carbon::setTestNow($now);
+
+    expect(SiteDay::at('2026-12-06', $zone)->format('Y-m-d H:i'))->toBe($at);
+})->with([
+    'west of the website' => ['Europe/Prague', 'America/Los_Angeles', '2026-12-09 10:00:00', '2026-12-06 08:00'],
+    'east of the website' => ['America/Los_Angeles', 'Pacific/Auckland', '2026-12-09 10:00:00', '2026-12-06 00:00'],
+    'east, before midnight UTC' => ['America/Los_Angeles', 'Pacific/Auckland', '2026-12-05 20:00:00', '2026-12-05 11:00'],
+    'not begun there yet' => ['Europe/Prague', 'America/Los_Angeles', '2026-12-06 01:00:00', '2026-12-06 08:00'],
+]);
+
 it('refuses what is no calendar day', function (string $day) {
     expect(SiteDay::isDay($day))->toBeFalse()
         ->and(fn () => SiteDay::at($day))->toThrow(InvalidArgumentException::class)

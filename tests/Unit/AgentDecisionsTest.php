@@ -11,6 +11,7 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Mcp\Tools\ReviewActTool;
+use Elcreator\aFina\Mcp\Tools\ReviewsTool;
 use Elcreator\aFina\Periods\AccountingDate;
 use Elcreator\aFina\Periods\AccountingDates;
 use Elcreator\aFina\Periods\AgentDecisions;
@@ -23,6 +24,7 @@ use Elcreator\aFina\Periods\PostingPlan;
 use Elcreator\aFina\Periods\PostingRecord;
 use Elcreator\aFina\Review\ReviewDecision;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -308,6 +310,179 @@ it('shows the decision to people, tells the agent, and refuses an agent to settl
         ->and($periods->begin($posting->id)->waiting())->toBeTrue();
 });
 
+/** The one posting of a manager site, waiting under PERIOD_UNKNOWN; the agent's tools run as this user. */
+function afinaDecisionsSite(object $test): PeriodRegistry
+{
+    $test->app = afinaManagerBoot();
+    Carbon::setTestNow('2027-01-20 10:00:00');
+    (new aFinaServiceProvider($test->app))->register();
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $periods = $test->app->make(PeriodRegistry::class);
+    $periods->plan($test->plan);
+
+    return $periods;
+}
+
+/** @return array<string, mixed> the first open review as the agent's tool lists it */
+function afinaListed(string $source): array
+{
+    return afinaMcpCall(ReviewsTool::class, ['source' => $source])['data']['sources'][0]['items'][0];
+}
+
+/** @return array<string, bool> the actions of a listed review: whether each is for people only */
+function afinaPeopleOnly(array $item): array
+{
+    return array_map(static fn ($action) => $action['people_only'] ?? false, array_column($item['actions'], null, 'key'));
+}
+
+/** @return array<string, array<string, mixed>> valid arguments of afina.review.act, by action */
+function afinaActArguments(string $id): array
+{
+    $base = ['source' => PeriodReviews::KEY, 'id' => $id, 'confirm' => true];
+
+    return [
+        PeriodReviews::POST_ORIGINAL => $base + ['action' => PeriodReviews::POST_ORIGINAL, 'inputs' => ['evidence' => 'mail']],
+        PeriodReviews::POST_ADJUSTMENT => $base + ['action' => PeriodReviews::POST_ADJUSTMENT, 'inputs' => ['date' => '2027-02-03', 'evidence' => 'mail']],
+        PeriodReviews::LINK_EXTERNAL => $base + ['action' => PeriodReviews::LINK_EXTERNAL, 'inputs' => ['reference' => 'JE-8']],
+    ];
+}
+
+it('refuses an agent to post on the original day, in the tool and in the registry', function () {
+    $periods = afinaDecisionsSite($this);
+    $item = afinaListed(PeriodReviews::KEY);
+    $answer = afinaMcpCall(ReviewActTool::class, afinaActArguments($item['id'])[PeriodReviews::POST_ORIGINAL]);
+
+    expect($item['code'])->toBe(PeriodRegistry::UNKNOWN)
+        ->and(afinaPeopleOnly($item))->toBe([PeriodReviews::POST_ORIGINAL => true, PeriodReviews::POST_ADJUSTMENT => false, PeriodReviews::LINK_EXTERNAL => false])
+        ->and($answer['ok'])->toBeFalse()->and($answer['data']['message'])->toContain('Only a person')
+        ->and(fn () => $periods->decide((int) $item['id'], PeriodReviews::POST_ORIGINAL, 'mcp:5', '', ['evidence' => 'mail']))->toThrow(ReviewException::class, 'Only a person')
+        ->and(DB::table('afina_posting_log')->where('event', 'decided')->count())->toBe(0);
+
+    expect($periods->decide((int) $item['id'], PeriodReviews::POST_ORIGINAL, 'manager:7', 'open', ['evidence' => 'mail'])->ready())->toBeTrue();
+});
+
+it('lets only a person decide after an undo, whatever code the review has', function (string $code) {
+    $periods = afinaDecisionsSite($this);
+
+    $report = fn (?string $through) => $periods->report($this->ledger, Period::lockedThrough($through), 'Europe/Bratislava', 'zoho_transaction_lock');
+
+    if (in_array($code, [PeriodRegistry::LOCKED, PeriodRegistry::UNDONE], true)) {
+        $report('2026-12-31');
+    } elseif ($code === PeriodRegistry::REFUSED) {
+        $report(null);
+        $sent = $periods->begin($periods->plan($this->plan)->id);
+        $periods->rejected($sent->id, $sent->key, 'transaction_locked');
+    }
+
+    expect(afinaMcpCall(ReviewActTool::class, afinaActArguments(afinaListed(PeriodReviews::KEY)['id'])[PeriodReviews::LINK_EXTERNAL])['ok'])->toBeTrue();
+
+    if ($code === PeriodRegistry::UNDONE) {
+        $report(null); // the period opens, so only the undo stands against the posting
+    }
+
+    $periods->settle((int) afinaListed(AgentDecisions::KEY)['id'], AgentDecisions::UNDO, 'manager:7', 'wrong');
+
+    $item = afinaListed(PeriodReviews::KEY);
+    $offered = afinaPeopleOnly($item);
+    expect($item['code'])->toBe($code)->and($offered)->not->toBe([])->not->toContain(false);
+
+    foreach (array_intersect_key(afinaActArguments($item['id']), $offered) as $action => $arguments) {
+        $answer = afinaMcpCall(ReviewActTool::class, $arguments);
+        expect($answer['ok'])->toBeFalse()->and($answer['data']['message'])->toContain('Only a person')
+            ->and(fn () => $periods->decide((int) $item['id'], $action, 'mcp:5', '', $arguments['inputs']))->toThrow(ReviewException::class, 'nly a person');
+    }
+
+    $posting = $periods->decide((int) $item['id'], PeriodReviews::LINK_EXTERNAL, 'manager:7', 'checked', ['reference' => 'JE-8']);
+    expect($posting->status)->toBe(PostingRecord::EXTERNAL)->and($posting->undone)->toBeTrue();
+})->with([PeriodRegistry::LOCKED, PeriodRegistry::REFUSED, PeriodRegistry::UNKNOWN, PeriodRegistry::UNDONE]);
+
+it('leaves a posting to people for good once a person undid an agent there', function (string $code) {
+    $periods = afinaDecisionsSite($this);
+    $report = fn (string $through) => $periods->report($this->ledger, Period::lockedThrough($through), 'Europe/Bratislava', 'zoho_transaction_lock');
+    $act = fn (string $action) => afinaMcpCall(ReviewActTool::class, afinaActArguments(afinaListed(PeriodReviews::KEY)['id'])[$action]);
+    $report('2026-12-31');
+    $act(PeriodReviews::LINK_EXTERNAL);
+    $periods->settle((int) afinaListed(AgentDecisions::KEY)['id'], AgentDecisions::UNDO, 'manager:7', 'wrong');
+    $other = $periods->plan(new PostingPlan(ledger: $this->ledger, eventKey: 'credit_note:refund:18', purpose: 'credit_note', dates: $this->plan->dates, adjustable: true));
+    $id = $periods->plan($this->plan)->id;
+    $review = fn (): int => (int) DB::table('afina_posting_reviews as r')->join('afina_postings as p', 'p.id', '=', 'r.posting_id')->where('p.uuid', $id)->whereNull('r.closed_at')->value('r.id');
+    $adjust = fn (string $day, string $actor) => $periods->decide($review(), PeriodReviews::POST_ADJUSTMENT, $actor, 'checked', ['date' => $day, 'evidence' => 'mail']);
+    $decided = $adjust('2027-01-20', 'manager:7');
+
+    // The person's decision is followed as any other, and does not hand the posting back to agents.
+    expect($decided->ready())->toBeTrue()->and($decided->heldUntil)->toBeNull()->and($decided->agentDecision)->toBeNull()->and($decided->undone)->toBeTrue();
+
+    if ($code === PeriodRegistry::REFUSED) {
+        $sent = $periods->begin($id);
+        expect($sent->sending())->toBeTrue();
+        $periods->rejected($id, $sent->key, 'transaction_locked');
+    } else {
+        $report('2027-01-31');
+        expect($periods->begin($id)->waiting())->toBeTrue();
+    }
+
+    $items = array_column(afinaMcpCall(ReviewsTool::class, ['source' => PeriodReviews::KEY])['data']['sources'][0]['items'], null, 'id');
+    $item = $items[$review()];
+    $offered = afinaPeopleOnly($item);
+    expect($item['code'])->toBe($code)->and($offered)->toHaveKeys([PeriodReviews::POST_ADJUSTMENT, PeriodReviews::LINK_EXTERNAL])->not->toContain(false);
+
+    foreach (array_intersect_key(afinaActArguments((string) $item['id']), $offered) as $action => $arguments) {
+        $answer = afinaMcpCall(ReviewActTool::class, $arguments);
+        expect($answer['ok'])->toBeFalse()->and($answer['data']['message'])->toContain('Only a person')
+            ->and(fn () => $periods->decide((int) $item['id'], $action, 'mcp:5', '', $arguments['inputs']))->toThrow(ReviewException::class, 'nly a person');
+    }
+
+    // The other posting of the ledger stays open to agents.
+    unset($items[$item['id']]);
+    expect(afinaPeopleOnly(array_values($items)[0])[PeriodReviews::LINK_EXTERNAL])->toBeFalse()
+        ->and($this->app->make(PeriodQueries::class)->find($other->id)->undone)->toBeFalse()
+        ->and($adjust('2027-02-03', 'manager:7')->undone)->toBeTrue()->and($this->app->make(PeriodQueries::class)->find($id)->undone)->toBeTrue();
+})->with([PeriodRegistry::REFUSED, PeriodRegistry::LOCKED]);
+
+it('lets an agent decide again after a person confirmed its decision', function () {
+    $posting = afinaDecided($this, PeriodReviews::POST_ADJUSTMENT);
+    $this->decisions->resolveWith($this->decisions->open(1)[0]->id, AgentDecisions::CONFIRM, 'manager:7', 'fine');
+    $sent = $this->periods->begin($posting->id);
+    $this->periods->rejected($sent->id, $sent->key, 'transaction_locked');
+    afinaDecideOpen($this, PeriodReviews::LINK_EXTERNAL);
+
+    expect($this->queries->find($posting->id)->status)->toBe(PostingRecord::EXTERNAL)->and($this->queries->find($posting->id)->undone)->toBeFalse();
+});
+
+it('reads with a lock whether a person undid an agent when an agent decides', function () {
+    afinaBooks($this, '2026-12-31');
+    $this->periods->plan($this->plan);
+    $review = (int) $this->reviews->open(1)[0]->id;
+    $grammar = afinaUnlockedReads();
+    $this->periods->decide($review, PeriodReviews::LINK_EXTERNAL, 'mcp:5', '', ['reference' => 'JE-7']);
+
+    expect(implode(' ', $grammar->unlocked))->not->toContain('afina_posting_decisions');
+});
+
+it('shows the reason and evidence of a decision only to accounts that manage', function () {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'the owner said so', ['date' => '2027-01-20', 'evidence' => 'mail of 2027-01-19']);
+    $page = fn () => (string) afinaManagerGet(['tab' => 'reviews', 'source' => AgentDecisions::KEY])->getContent();
+
+    expect(afinaListed(AgentDecisions::KEY)['details'])->toMatchArray(['reason' => 'the owner said so', 'evidence' => 'mail of 2027-01-19'])
+        ->and($page())->toContain('the owner said so')->toContain('mail of 2027-01-19');
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+    $seen = afinaMcpCall(ReviewsTool::class, ['source' => AgentDecisions::KEY]);
+    $details = $seen['data']['sources'][0]['items'][0]['details'];
+
+    expect($seen['json'])->not->toContain('the owner said so')->not->toContain('mail of 2027-01-19')
+        ->and($details)->toHaveKeys(['reason', 'evidence'])->and($details['adjustment_date'])->toBe('2027-01-20')
+        ->and($page())->toContain('An agent decided to post')->not->toContain('the owner said so')->not->toContain('mail of 2027-01-19');
+});
+
+it('replaces only the written details that have a value', function () {
+    $item = new ReviewItem('1', 'A', 'order:1', Carbon::now(), 'T', details: ['reason' => 'why', 'evidence' => null, 'day' => 'd'], pagedDetails: true, written: ['reason', 'evidence', 'other']);
+
+    expect($item->withoutWritten('-')->details)->toBe(['reason' => '-', 'evidence' => null, 'day' => 'd'])
+        ->and(json_encode($item->withoutWritten('-')->detailsPage()))->not->toContain('why')->and($item->details['reason'])->toBe('why');
+});
+
 it('has a text for every state and action', function () {
     $lang = require dirname(__DIR__, 2) . '/lang/en/global.php';
 
@@ -318,4 +493,66 @@ it('has a text for every state and action', function () {
     foreach (['confirm', 'release', 'undo'] as $action) {
         expect($lang)->toHaveKeys(['review_agent_' . $action, 'review_agent_' . $action . '_confirm']);
     }
+});
+
+it('releases a held adjustment only for a person with the permission for it', function () {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    $id = afinaListed(AgentDecisions::KEY)['id'];
+    $release = ['source' => AgentDecisions::KEY, 'id' => $id, 'action' => AgentDecisions::CONFIRM, 'reason' => 'right', 'confirm' => '1'];
+    $page = fn () => (string) afinaManagerGet(['tab' => 'reviews', 'source' => AgentDecisions::KEY])->getContent();
+    $button = '<summary>Confirm and release now</summary>';
+    $posting = fn () => $this->app->make(PeriodQueries::class)->findByEvent($this->ledger, 'credit_note:refund:17');
+
+    // Also an administrator: the role has manage by default, not this.
+    $_SESSION['mgrRole'] = 1;
+    expect(fn () => (new Operations($this->app, Access::current(Access::MANAGER)))->reviewAct($release))->toThrow(AdminFailure::class, Permissions::RELEASE)
+        ->and($page())->not->toContain($button)->toContain('Confirm and release now: needs the permission afina_release.')->toContain('it is sent after 2027-01-21')
+        ->toContain('<summary>Undo</summary>')->and($posting()->heldUntil)->not->toBeNull();
+    unset($_SESSION['mgrRole']);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::RELEASE]);
+    $agent = afinaMcpCall(ReviewActTool::class, ['confirm' => true] + $release);
+    expect($agent['ok'])->toBeFalse()->and($agent['json'])->toContain('Only a person')->and($posting()->heldUntil)->not->toBeNull()
+        ->and($page())->toContain($button);
+
+    afinaManagerPost('reviewAct', $release);
+    expect($posting()->ready())->toBeTrue()->and($posting()->heldUntil)->toBeNull();
+});
+
+it('needs only manage to undo a held adjustment, and to confirm one that is not held any more', function (string $action, string $at) {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    Carbon::setTestNow($at);
+    $operations = new Operations($this->app, Access::current(Access::MANAGER));
+    $operations->reviewAct(['source' => AgentDecisions::KEY, 'id' => afinaListed(AgentDecisions::KEY)['id'], 'action' => $action, 'reason' => 'seen', 'confirm' => '1']);
+
+    expect($operations->reviewCounts()[AgentDecisions::KEY])->toBe(0);
+})->with([[AgentDecisions::UNDO, '2027-01-20 11:00:00'], [AgentDecisions::CONFIRM, '2027-01-21 10:00:00']]);
+
+it('lets a person who may only manage undo a held adjustment and decide it, and no agent', function () {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    $_SESSION['mgrRole'] = 1; // the role has manage by default, not the release
+    $operations = fn () => new Operations($this->app, Access::current(Access::MANAGER));
+    $operations()->reviewAct(['source' => AgentDecisions::KEY, 'id' => afinaListed(AgentDecisions::KEY)['id'], 'action' => AgentDecisions::UNDO, 'reason' => 'wrong', 'confirm' => '1']);
+
+    // The permission to release does not give an agent the posting back.
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::RELEASE]);
+    $item = afinaListed(PeriodReviews::KEY);
+    $offered = afinaPeopleOnly($item);
+    expect($offered)->not->toBe([])->not->toContain(false);
+
+    foreach (array_intersect_key(afinaActArguments($item['id']), $offered) as $arguments) {
+        $answer = afinaMcpCall(ReviewActTool::class, $arguments);
+        expect($answer['ok'])->toBeFalse()->and($answer['data']['message'])->toContain('Only a person');
+    }
+
+    afinaMcpAs(7, [], 1); // the person again, without what the agent's session had
+    expect(Access::current(Access::MANAGER)->can(Permissions::RELEASE))->toBeFalse();
+    $operations()->reviewAct(['source' => PeriodReviews::KEY, 'id' => $item['id'], 'action' => PeriodReviews::POST_ADJUSTMENT, 'inputs' => ['date' => '2027-01-20', 'evidence' => 'mail'], 'reason' => 'checked', 'confirm' => '1']);
+    $posting = $this->app->make(PeriodQueries::class)->findByEvent($this->ledger, 'credit_note:refund:17');
+    unset($_SESSION['mgrRole']);
+
+    expect($posting->ready())->toBeTrue()->and($posting->heldUntil)->toBeNull()->and($posting->undone)->toBeTrue();
 });

@@ -4,9 +4,10 @@ Which tax code a rate maps to, which service issues the invoices, how a connecti
 setting affects orders that wait, orders of tomorrow and the explanation of old ones. aFina keeps a version of every
 change and lets a package preview, date, apply and take back changes.
 
-Three kinds of settings are covered by the kernel: the public settings of a **connection** (`connection`), a
-**mapping** (`mapping`) and the rules for who issues invoices (`document_issuers`, see
-[One invoicing service per order](document-issuers.md#preview-plan-and-take-back)). Packages add their own, see [A setting of your own](#a-setting-of-your-own). Credentials, the
+Four kinds of settings are covered by the kernel: the public settings of a **connection** (`connection`), a
+**mapping** (`mapping`), the rules for who issues invoices (`document_issuers`, see
+[One invoicing service per order](document-issuers.md#preview-plan-and-take-back)) and the address for
+[held adjustments of agents](accounting-periods.md#decided-by-agents) (`agent_notice`, changed by people only). Packages add their own, see [A setting of your own](#a-setting-of-your-own). Credentials, the
 status of a connection and its sync mode are not settings in this sense.
 
 ## What is recorded
@@ -264,6 +265,10 @@ The write tools follow the rule of the other agent tools: they need `confirm: tr
 owner agreed to exactly this or told it to skip asking, and `reason` is the owner's own words or **absent**: when the
 owner skips it, none is recorded and no filler is made up. The page always asks for a reason. The tools wake nothing: to
 save one mapping and let its stopped deliveries run again, use `afina.mapping.save`.
+
+A mapping its connector declares an
+[accounting decision](integration/accounting-erp.md#mappings-only-people-decide) is refused to an agent (`setting_error:
+people_only`): it can preview the change, and a person applies it, plans it, takes it back or withdraws its plan.
 
 The audit log has one line per call (`aFina settings change`: actor, action, change, kinds, outcome), never a value.
 
