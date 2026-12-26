@@ -105,3 +105,15 @@ it('shows seconds an older worker left behind, and takes the side asked for', fu
         ->and(EventTime::stale($row(null), 'lease_until'))->toBeTrue()
         ->and($read(null, EventTime::LATER))->toBe('2027-01-01 09:00:00');
 });
+
+it('takes both moments when the columns differ by a second, which may be rounding or an older worker', function () {
+    AfinaTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    $at = static fn (string $utc, string $local) => (object) ['lease_until' => $local, 'lease_until_ts' => (new DateTimeImmutable($utc))->getTimestamp()];
+    $read = static fn (object $row) => [afinaEventUtc(EventTime::read($row, 'lease_until', EventTime::EARLIER)), afinaEventUtc(EventTime::read($row, 'lease_until', EventTime::LATER))];
+
+    expect($read($at('2027-01-01T09:00:00Z', '2027-01-01 10:00:01')))->toBe(['2027-01-01 09:00:00', '2027-01-01 09:00:01'])
+        ->and($read($at('2027-01-01T09:00:00Z', '2027-01-01 09:59:59')))->toBe(['2027-01-01 08:59:59', '2027-01-01 09:00:00'])
+        // In the repeated hour only the moment next to the seconds counts, not its twin an hour away.
+        ->and($read($at('2026-10-25T00:30:00Z', '2026-10-25 02:30:01')))->toBe(['2026-10-25 00:30:00', '2026-10-25 00:30:01'])
+        ->and($read($at('2026-10-25T01:30:00Z', '2026-10-25 02:30:01')))->toBe(['2026-10-25 01:30:00', '2026-10-25 01:30:01']);
+});
