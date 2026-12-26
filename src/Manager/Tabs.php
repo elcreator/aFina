@@ -21,7 +21,7 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function overview(array $filters): array
     {
-        return ['health' => $this->operations->health([]), 'setup' => $this->operations->setupAdmin()->summary()];
+        return ['health' => $this->operations->health([]), 'setup' => $this->operations->setupAdmin()->summary(), 'holds' => $this->operations->agentHolds()];
     }
 
     /** @param array<string, string> $filters */

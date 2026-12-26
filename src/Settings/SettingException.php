@@ -20,6 +20,8 @@ final class SettingException extends \RuntimeException
     public const HIDDEN = 'hidden_value';
     /** The installed packages would no longer store what was decided. */
     public const RULES_CHANGED = 'rules_changed';
+    /** An accounting decision, which an agent may not take. */
+    public const PEOPLE_ONLY = 'people_only';
     /** A planned change met a fault, not a refusal, each time it was to be applied. */
     public const FAILED = 'failed';
 

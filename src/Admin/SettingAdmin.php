@@ -6,6 +6,7 @@ use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Periods\AgentNoticeSetting;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
@@ -17,9 +18,11 @@ use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Settings\SettingHistory;
 use Elcreator\aFina\Settings\SettingKey;
+use Elcreator\aFina\Settings\SettingKinds;
 use Elcreator\aFina\Settings\SettingPreview;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingRevision;
+use Elcreator\aFina\Settings\SettingState;
 use Illuminate\Container\Container;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -136,6 +139,8 @@ final class SettingAdmin
         $this->access->require(Permissions::MANAGE);
         $id = $this->changeId($a, 'change');
         $reason = $this->reason($a);
+        $change = $this->access->channel === Access::MCP && $this->historyStore()->installed() ? $this->historyStore()->change($id) : null;
+        $this->peopleDecide(array_map(static fn (array $item) => SettingKey::fromArray($item['key']), $change->proposal ?? []));
         $this->confirmed($a, 'Tell the owner which change is withdrawn, and call again with confirm=true only after they agreed.');
         $outcome = 'refused';
 
@@ -211,7 +216,16 @@ final class SettingAdmin
         $page = $this->history(['limit' => self::PAGE] + array_intersect_key($a, ['before' => true]));
 
         return ['installed' => true, 'planned' => array_map(fn (SettingChange $c) => $this->summary($c, false), $history->open()),
-            'changes' => $page['changes'], 'next_before' => $page['next_before']];
+            'changes' => $page['changes'], 'next_before' => $page['next_before'], 'agent_notice' => $this->agentNotice()];
+    }
+
+    /** @return array{address: string, valid: bool, file: ?string} who is told about held adjustments of agents; file: the option that sets it */
+    private function agentNotice(): array
+    {
+        $state = $this->app->make(AgentNoticeSetting::class)->read(AgentNoticeSetting::key());
+
+        return ['address' => is_string($state->value) ? $state->value : '', 'valid' => $state->value === null || AgentNoticeSetting::valid($state->value),
+            'file' => $state->managedBy === SettingState::FILE ? $state->where : null];
     }
 
     // ---------------------------------------------------------------- the change
@@ -225,6 +239,7 @@ final class SettingAdmin
     {
         $reason = $this->reason($a);
         $token = $this->token($a);
+        $this->peopleDecide(array_map(static fn (SettingProposal $p) => $p->key, $proposals));
         $this->confirmed($a, 'Tell the owner exactly which settings change, and from when, and call again with confirm=true only after they agreed.');
         $this->destructive($proposals);
 
@@ -240,6 +255,23 @@ final class SettingAdmin
         } finally {
             $this->log($reverts !== null ? 'revert' : ($effective === null ? 'apply' : 'plan'), $id, $proposals, $reason, $outcome);
         }
+    }
+
+    /**
+     * Refuses an agent a mapping that is an accounting decision: to change it, plan it, take it back or withdraw its plan.
+     *
+     * @param list<SettingKey> $keys
+     */
+    private function peopleDecide(array $keys): void
+    {
+        $this->guard(function () use ($keys): void {
+            $kinds = $this->app->make(SettingKinds::class);
+
+            foreach ($keys as $key) {
+                $kind = $key->kind === MappingSettingKind::KIND ? $kinds->get($key->kind) : null;
+                $kind instanceof MappingSettingKind && $kind->assertMayDecide($key, $this->access->actorId());
+            }
+        });
     }
 
     /** @return array<string, mixed> */
@@ -271,6 +303,7 @@ final class SettingAdmin
                 SettingException::INVALID, SettingException::NOT_FUTURE => AdminFailure::invalid($e->reason === SettingException::NOT_FUTURE ? 'effective_on' : 'settings', $message),
                 SettingException::NOT_FOUND => AdminFailure::notFound($message, $extra),
                 SettingException::STALE, SettingException::SCHEDULED => AdminFailure::conflict($message, $extra),
+                SettingException::PEOPLE_ONLY => new AdminFailure('refused', $message, 403, $extra),
                 default => new AdminFailure('refused', $message, 409, $extra),
             };
         } catch (CryptException) {
