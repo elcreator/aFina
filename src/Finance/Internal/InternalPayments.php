@@ -125,6 +125,8 @@ final class InternalPayments
      *
      * @param string $reference the reference the capture was recorded with
      * @param string $voucherTreatment one of TreatmentDecisions::TREATMENTS
+     * @param string $actor who told the source; an agent's `mcp:` id is refused, as only a person decides
+     * @throws TreatmentNeedsPerson when the actor is an agent
      * @throws TreatmentAlreadyDecided when another treatment is in force
      * @throws FinanceException
      */

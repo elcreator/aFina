@@ -170,7 +170,7 @@ named argument:
 $peopleOnly = defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true);
 ```
 
-The features are `preview`, `table`, `paged_details`, `number_input`, `notice`, `people_only` and `written_details`.
+The features are `preview`, `table`, `paged_details`, `number_input`, `notice`, `people_only`, `proposals` and `written_details`.
 
 **Preview.** `new ReviewAction(..., preview: true)` is shown before it runs. Implement `Review\PreviewsReviewAction`:
 
@@ -200,6 +200,11 @@ public function previewAction(string $id, string $action, string $actor, array $
 [difference](../reconciliation.md#decisions-of-a-package), is for what an agent must not do by itself, such as confirming
 a credit note. `afina.review.list` shows it with `people_only: true` and `afina.review.act` refuses to run it, whatever is
 confirmed. An agent can preview it only if it also has `preview: true`. The manager runs it like any other action.
+
+**Proposals.** Implement `Review\TakesProposals` to let an agent propose one of the actions with a reason
+(`afina.review.propose`; the review then has `takes_proposals: true`). `propose()` keeps it beside the open review, in place of the
+one before, and your source shows it in the item's `details`. It must not close the review, publish an event or change anything
+booked.
 
 **Written details.** `new ReviewItem(..., written: ['reason', 'evidence'])` names the details that hold what people or agents
 wrote. Their values need `afina_manage`; an account with `afina_view` alone, or its agent, sees only that they exist.

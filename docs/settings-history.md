@@ -266,6 +266,10 @@ owner agreed to exactly this or told it to skip asking, and `reason` is the owne
 owner skips it, none is recorded and no filler is made up. The page always asks for a reason. The tools wake nothing: to
 save one mapping and let its stopped deliveries run again, use `afina.mapping.save`.
 
+A mapping its connector declares an
+[accounting decision](integration/accounting-erp.md#mappings-only-people-decide) is refused to an agent (`setting_error:
+people_only`): it can preview the change, and a person applies it, plans it, takes it back or withdraws its plan.
+
 The audit log has one line per call (`aFina settings change`: actor, action, change, kinds, outcome), never a value.
 
 ## Limits
