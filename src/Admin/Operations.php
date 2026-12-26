@@ -83,6 +83,8 @@ use Elcreator\aFina\Obligations\ObligationException;
 use Elcreator\aFina\Obligations\ObligationScope;
 use Elcreator\aFina\Obligations\ObligationState;
 use Elcreator\aFina\Obligations\Obligations;
+use Elcreator\aFina\Periods\AgentHoldNotices;
+use Elcreator\aFina\Periods\AgentNoticeSetting;
 use Elcreator\aFina\Review\PreviewsReviewAction;
 use Elcreator\aFina\Review\ReviewCase;
 use Elcreator\aFina\Review\ReviewDecision;
@@ -284,6 +286,19 @@ final class Operations
         }
 
         return $out;
+    }
+
+    /**
+     * Adjustments of agents that are held now, and how the e-mails about them went ({@see AgentHoldNotices::summary()}).
+     * Needs afina_view.
+     *
+     * @return array{held: int, until: ?string, failed: int, unknown: int, bad_address: bool}
+     */
+    public function agentHolds(): array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        return AgentHoldNotices::summary($this->app->make(AgentNoticeSetting::class));
     }
 
     /**

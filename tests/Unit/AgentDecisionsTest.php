@@ -494,3 +494,65 @@ it('has a text for every state and action', function () {
         expect($lang)->toHaveKeys(['review_agent_' . $action, 'review_agent_' . $action . '_confirm']);
     }
 });
+
+it('releases a held adjustment only for a person with the permission for it', function () {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    $id = afinaListed(AgentDecisions::KEY)['id'];
+    $release = ['source' => AgentDecisions::KEY, 'id' => $id, 'action' => AgentDecisions::CONFIRM, 'reason' => 'right', 'confirm' => '1'];
+    $page = fn () => (string) afinaManagerGet(['tab' => 'reviews', 'source' => AgentDecisions::KEY])->getContent();
+    $button = '<summary>Confirm and release now</summary>';
+    $posting = fn () => $this->app->make(PeriodQueries::class)->findByEvent($this->ledger, 'credit_note:refund:17');
+
+    // Also an administrator: the role has manage by default, not this.
+    $_SESSION['mgrRole'] = 1;
+    expect(fn () => (new Operations($this->app, Access::current(Access::MANAGER)))->reviewAct($release))->toThrow(AdminFailure::class, Permissions::RELEASE)
+        ->and($page())->not->toContain($button)->toContain('Confirm and release now: needs the permission afina_release.')->toContain('it is sent after 2027-01-21')
+        ->toContain('<summary>Undo</summary>')->and($posting()->heldUntil)->not->toBeNull();
+    unset($_SESSION['mgrRole']);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::RELEASE]);
+    $agent = afinaMcpCall(ReviewActTool::class, ['confirm' => true] + $release);
+    expect($agent['ok'])->toBeFalse()->and($agent['json'])->toContain('Only a person')->and($posting()->heldUntil)->not->toBeNull()
+        ->and($page())->toContain($button);
+
+    afinaManagerPost('reviewAct', $release);
+    expect($posting()->ready())->toBeTrue()->and($posting()->heldUntil)->toBeNull();
+});
+
+it('needs only manage to undo a held adjustment, and to confirm one that is not held any more', function (string $action, string $at) {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    Carbon::setTestNow($at);
+    $operations = new Operations($this->app, Access::current(Access::MANAGER));
+    $operations->reviewAct(['source' => AgentDecisions::KEY, 'id' => afinaListed(AgentDecisions::KEY)['id'], 'action' => $action, 'reason' => 'seen', 'confirm' => '1']);
+
+    expect($operations->reviewCounts()[AgentDecisions::KEY])->toBe(0);
+})->with([[AgentDecisions::UNDO, '2027-01-20 11:00:00'], [AgentDecisions::CONFIRM, '2027-01-21 10:00:00']]);
+
+it('lets a person who may only manage undo a held adjustment and decide it, and no agent', function () {
+    $periods = afinaDecisionsSite($this);
+    $periods->decide((int) afinaListed(PeriodReviews::KEY)['id'], PeriodReviews::POST_ADJUSTMENT, 'mcp:5', 'why', ['date' => '2027-01-20', 'evidence' => 'mail']);
+    $_SESSION['mgrRole'] = 1; // the role has manage by default, not the release
+    $operations = fn () => new Operations($this->app, Access::current(Access::MANAGER));
+    $operations()->reviewAct(['source' => AgentDecisions::KEY, 'id' => afinaListed(AgentDecisions::KEY)['id'], 'action' => AgentDecisions::UNDO, 'reason' => 'wrong', 'confirm' => '1']);
+
+    // The permission to release does not give an agent the posting back.
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::RELEASE]);
+    $item = afinaListed(PeriodReviews::KEY);
+    $offered = afinaPeopleOnly($item);
+    expect($offered)->not->toBe([])->not->toContain(false);
+
+    foreach (array_intersect_key(afinaActArguments($item['id']), $offered) as $arguments) {
+        $answer = afinaMcpCall(ReviewActTool::class, $arguments);
+        expect($answer['ok'])->toBeFalse()->and($answer['data']['message'])->toContain('Only a person');
+    }
+
+    afinaMcpAs(7, [], 1); // the person again, without what the agent's session had
+    expect(Access::current(Access::MANAGER)->can(Permissions::RELEASE))->toBeFalse();
+    $operations()->reviewAct(['source' => PeriodReviews::KEY, 'id' => $item['id'], 'action' => PeriodReviews::POST_ADJUSTMENT, 'inputs' => ['date' => '2027-01-20', 'evidence' => 'mail'], 'reason' => 'checked', 'confirm' => '1']);
+    $posting = $this->app->make(PeriodQueries::class)->findByEvent($this->ledger, 'credit_note:refund:17');
+    unset($_SESSION['mgrRole']);
+
+    expect($posting->ready())->toBeTrue()->and($posting->heldUntil)->toBeNull()->and($posting->undone)->toBeTrue();
+});

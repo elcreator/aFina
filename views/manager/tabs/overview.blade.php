@@ -39,6 +39,7 @@
             <div class="af-card">
                 <h3>{{ $ui->t('review_agent_decisions') }}</h3>
                 <p><span class="af-badge is-warn">{{ $ui->t('ui_agent_decisions_open', ['n' => $h['reviews_open'][\Elcreator\aFina\Periods\AgentDecisions::KEY]]) }}</span></p>
+                @if(($data['holds']['held'] ?? 0) > 0)<p class="af-small">{{ $ui->t('ui_agent_holds', ['n' => $data['holds']['held'], 'until' => $data['holds']['until']]) }}</p>@endif
                 <p class="af-small"><a href="{{ $ui->url(['tab' => 'reviews', 'source' => \Elcreator\aFina\Periods\AgentDecisions::KEY]) }}">{{ $ui->t('ui_agent_decisions_link') }}</a></p>
             </div>
         @endif
@@ -59,6 +60,17 @@
             @endif
         </div>
     </section>
+
+    @if(($data['holds']['failed'] ?? 0) + ($data['holds']['unknown'] ?? 0) > 0 || ($data['holds']['bad_address'] ?? false))
+        <div class="af-alert af-warn" style="margin-top:1rem">
+            <strong>{{ $ui->t('ui_agent_notice_problem') }}</strong>
+            <ul>
+                @if($data['holds']['bad_address'])<li>{{ $ui->t('ui_agent_notice_bad') }}</li>@endif
+                @if($data['holds']['failed'] > 0)<li>{{ $ui->t('ui_agent_notice_failed', ['n' => $data['holds']['failed'], 'tries' => \Elcreator\aFina\Periods\AgentHoldNotices::MAX_TRIES]) }}</li>@endif
+                @if($data['holds']['unknown'] > 0)<li>{{ $ui->t('ui_agent_notice_unknown', ['n' => $data['holds']['unknown']]) }}</li>@endif
+            </ul>
+        </div>
+    @endif
 
     @if(!empty($h['jobs_unhandled']))
         <div class="af-alert af-warn" style="margin-top:1rem">

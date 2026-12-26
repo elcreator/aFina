@@ -89,7 +89,7 @@ it('registers afina:deliver with artisan and a configured delivery worker', func
     Artisan::forgetBootstrappers();
     $backoff = (new ReflectionProperty(DeliveryWorker::class, 'backoff'))->getValue($this->app->make(DeliveryWorker::class));
 
-    expect($artisan->commands)->toHaveCount(27)->and(array_slice($artisan->commands, 0, 2))->toBe([DeliverCommand::class, JobsDrainCommand::class])
+    expect($artisan->commands)->toHaveCount(28)->and(array_slice($artisan->commands, 0, 2))->toBe([DeliverCommand::class, JobsDrainCommand::class])
         ->and($artisan->commands)->toContain('Elcreator'.chr(92).'aFina'.chr(92).'Console'.chr(92).'SubjectEraseCommand')
         ->and($artisan->commands)->toContain(Elcreator\aFina\Console\WebhookBodiesPurgeCommand::class)
         ->and($artisan->commands)->toContain(Elcreator\aFina\Console\SecretCreateCommand::class)
@@ -107,7 +107,7 @@ it('records versions of settings written through the bound repositories and know
 
     expect($history->latest(\Elcreator\aFina\Settings\Kinds\MappingSettingKind::key('tax', 'SK-23'))->value)->toBe('S23')
         ->and($history->latest(\Elcreator\aFina\Settings\Kinds\ConnectionSettingKind::key($connection))->value)->toBe(['a' => 1])
-        ->and(array_map(static fn ($kind) => $kind->kind(), $this->app->make(\Elcreator\aFina\Settings\SettingKinds::class)->all()))->toBe(['connection', 'mapping', 'document_issuers'])
+        ->and(array_map(static fn ($kind) => $kind->kind(), $this->app->make(\Elcreator\aFina\Settings\SettingKinds::class)->all()))->toBe(['connection', 'mapping', 'document_issuers', 'agent_notice'])
         ->and($this->app->make(\Elcreator\aFina\Settings\SettingUses::class))->toBeInstanceOf(\Elcreator\aFina\Settings\SettingUses::class)
         ->and($this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('settings'))->not->toBeNull();
 });
