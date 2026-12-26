@@ -799,7 +799,7 @@ it('makes the time of a day in UTC for a row from before the days were kept', fu
         ->and(substr((string) afinaDayRow()->reported_occurred_at, 0, 19))->toBe('2026-12-06 00:00:00');
 });
 
-it('keeps UTC, as assumed, with a payment adopted from a movement without a zone, so both name one day', function () {
+it('keeps the zone of the website, as assumed, with a payment adopted from a movement without a zone', function () {
     $migration = afinaDaySiteMigration();
     $migration->down();
     afinaDayObserve(null, 4000, ['occurredAt' => '2026-12-04T00:00:00.000Z']);
@@ -808,8 +808,10 @@ it('keeps UTC, as assumed, with a payment adopted from a movement without a zone
     afinaDayAdopt(afinaDayReview());
     $payment = DB::table('afina_transactions')->first();
 
-    expect([$payment->day_zone, $payment->day_zone_from])->toBe(['UTC', 'assumed'])
-        ->and(Elcreator\aFina\Support\EventTime::dayOf($payment, 'occurred_at'))->toBe('2026-12-04');
+    expect([$payment->day_zone, $payment->day_zone_from])->toBe(['America/Los_Angeles', 'assumed'])
+        ->and(substr((string) $payment->occurred_at, 0, 19))->toBe('2026-12-04 00:00:00')
+        // The movement counts its UTC day, the 4th; west of UTC the payment shows the day before.
+        ->and(Elcreator\aFina\Support\EventTime::dayOf($payment, 'occurred_at'))->toBe('2026-12-03');
 });
 
 it('refuses a payment whose day has not begun in the zone kept, changes nothing, and takes it once it has', function () {
