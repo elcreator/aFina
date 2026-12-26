@@ -578,6 +578,7 @@ return [
     'ui_review_personal_changed' => 'Both sides were read just now, and one of them is not any more as this review says. Read both sides again before you decide.',
     'ui_review_personal_failed' => 'The personal values could not be read now. The table shows the last reading.',
     'ui_review_history' => 'History',
+    'ui_review_detail_hidden' => '(shown to managers who may decide)',
     'ui_review_history_hidden' => 'Reasons and evidence are shown to managers who may decide.',
     'ui_review_revision' => 'Revision',
     'ui_review_event' => 'What happened',

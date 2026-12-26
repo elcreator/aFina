@@ -173,6 +173,7 @@ final class AgentDecisions implements ResolvesWithNotice
             $this->actions($state),
             ReviewItem::CLOSABLE_ACTIONS_ONLY,
             consequence: $until === null ? '' : $this->text('held_consequence', ['until' => $until]),
+            written: ['reason', 'evidence'],
         );
     }
 
