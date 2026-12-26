@@ -254,7 +254,8 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
 - **What the provider sees.** `RefundRequest` carries `operationCreatedAt`, when the refund operation was first
   recorded, and `operationLastDispatchedAt`, when `refund()` was last called for it (in `refund()` itself: now). Both
   come from the operation (`OperationContext`, or the `afina_operations` row for a `pending` refund). Read back from
-  the database they may be up to a second earlier than in `refund()`, so a provider keeps a clock margin. Both are
+  the database the creation may be up to a second earlier and the dispatch up to a second later than in `refund()`, so a provider keeps
+  a clock margin. Neither moves when the [time zone of the website](operations.md#a-change-of-the-websites-time-zone) changes. Both are
   null for a request built by older code. A refund operation left unfinished by the upgrade that added
   `last_dispatched_at` gets the upgrade time as its last dispatch, so its window is never counted from creation.
 - **When `unknown` becomes `not_received`.** Only when `findRefund()` returns null, which a provider does only once

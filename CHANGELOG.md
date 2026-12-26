@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: a change of the website's time zone while a refund was in flight could make it look lost, release its amount and allow a
+  second refund. When an operation was recorded and last sent, and until when it is leased, is now also kept as seconds since 1970 UTC
+  (`created_ts`, `last_dispatched_ts`, `lease_until_ts` of `afina_operations`); see
+  [A change of the website's time zone](docs/operations.md#a-change-of-the-websites-time-zone). The older columns keep their type and
+  meaning. **Upgrade:** stop the workers, run migration `2027_01_18_000002_add_afina_lease_and_dispatch_seconds`, start them; until it ran,
+  nothing is sent. Earlier rows are read in the website's present zone; those in the hour the clocks repeat are named in the log.
+- Added: `EventTime::columns()` and `EventTime::maybePassed()` write and query a moment kept in both columns, and
+  `Operations\OperationTimes` reads the times of an operation.
 - Fixed: money recorded by hand in the shop is counted on [the day the person entered](docs/scommerce-adapter.md#a-paid-status), taken in
   the website's time zone and no longer in UTC: 31 December entered at 00:30 on 1 January was counted on 1 January. The receipt
   form keeps the zone with the day (`paid_on_zone` in the metadata of the ledger row). Payments already counted do not change.

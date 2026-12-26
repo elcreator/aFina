@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Query\Builder;
@@ -111,9 +112,8 @@ final class DatabaseOperationRunner implements OperationRunner
                     'actor_id' => $request->actorId,
                     'recovery_strategy' => $request->recovery->value,
                     'attempts' => 0,
-                    'created_at' => $now,
                     'updated_at' => $now,
-                ]));
+                ] + EventTime::columns('created_at', $now, EventTime::EARLIER)));
             } catch (UniqueConstraintViolationException) {
                 // Another caller recorded the same key first.
             } catch (QueryException $e) {
@@ -167,17 +167,16 @@ final class DatabaseOperationRunner implements OperationRunner
     /** A running row whose lease ran out may have reached the remote: it becomes unknown, never claimable. */
     private function expire(object $row): object
     {
-        if ($row->state !== OperationState::RUNNING->value || self::leaseLive($row)) {
+        if ($row->state !== OperationState::RUNNING->value || OperationTimes::leaseLive($row, Carbon::now())) {
             return $row;
         }
 
         $this->update($this->guard($row), [
             'state' => OperationState::UNKNOWN->value,
             'lease_token' => null,
-            'lease_until' => null,
             'last_error' => "The lease expired during attempt {$row->attempts}; the remote may have applied the effect.",
             'updated_at' => Carbon::now(),
-        ]);
+        ] + self::lease(null));
 
         return $this->find((string) $row->idempotency_key) ?? $row;
     }
@@ -186,13 +185,13 @@ final class DatabaseOperationRunner implements OperationRunner
     {
         $lease = $this->claim($row, OperationState::RUNNING, (int) $row->attempts + 1);
 
-        return $lease === null ? $this->current($row) : $this->invoke($lease, $request, $effect, self::createdAt($row));
+        return $lease === null ? $this->current($row) : $this->invoke($lease, $request, $effect, OperationTimes::createdAt($row));
     }
 
     private function recover(object $row, OperationRequest $request, callable $effect, callable $recover): OperationResult
     {
         // Another caller is recovering it right now.
-        if (self::leaseLive($row)) {
+        if (OperationTimes::leaseLive($row, Carbon::now())) {
             return $this->result($row);
         }
 
@@ -203,8 +202,8 @@ final class DatabaseOperationRunner implements OperationRunner
         }
 
         try {
-            $outcome = $recover(new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request, self::createdAt($row),
-                self::time($row->last_dispatched_at ?? null)));
+            $outcome = $recover(new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request, OperationTimes::createdAt($row),
+                OperationTimes::lastDispatchedAt($row)));
 
             if (!$outcome instanceof Recovery) {
                 throw new \UnexpectedValueException('A recovery callback returns a ' . Recovery::class . '.');
@@ -234,18 +233,16 @@ final class DatabaseOperationRunner implements OperationRunner
             [
                 'state' => OperationState::RUNNING->value,
                 'attempts' => $lease->attempts + 1,
-                'lease_until' => $until,
                 'last_error' => null,
-                'last_dispatched_at' => $now,
                 'updated_at' => $now,
-            ],
+            ] + self::lease($until) + self::dispatched($now),
         );
 
         if ($updated !== 1) {
             return $this->current($row, fenced: true);
         }
 
-        return $this->invoke(new OperationLease($lease->operationId, $lease->token, $lease->attempts + 1, $until, $now->toDateTimeImmutable()), $request, $effect, self::createdAt($row));
+        return $this->invoke(new OperationLease($lease->operationId, $lease->token, $lease->attempts + 1, $until, $now->toDateTimeImmutable()), $request, $effect, OperationTimes::createdAt($row));
     }
 
     private function invoke(OperationLease $lease, OperationRequest $request, callable $effect, ?\DateTimeImmutable $createdAt): OperationResult
@@ -283,10 +280,9 @@ final class DatabaseOperationRunner implements OperationRunner
         $values = [
             'state' => $to->value,
             'lease_token' => null,
-            'lease_until' => null,
             'last_error' => $error === null ? null : SecretMask::redact($error),
             'updated_at' => $now,
-        ];
+        ] + self::lease(null);
 
         if ($to->isTerminal()) {
             $values['finished_at'] = $now;
@@ -322,10 +318,9 @@ final class DatabaseOperationRunner implements OperationRunner
         $updated = $this->update($this->guard($row), [
             'state' => $to->value,
             'lease_token' => $token,
-            'lease_until' => $until,
             'attempts' => $attempts,
             'updated_at' => $now,
-        ] + ($dispatch ? ['last_dispatched_at' => $now] : []));
+        ] + self::lease($until) + ($dispatch ? self::dispatched($now) : []));
 
         return $updated === 1 ? new OperationLease((string) $row->id, $token, $attempts, $until, $dispatch ? $now->toDateTimeImmutable() : null) : null;
     }
@@ -382,21 +377,16 @@ final class DatabaseOperationRunner implements OperationRunner
         );
     }
 
-    /** When the row was first recorded, read in the timezone it was written in (the application's). */
-    private static function createdAt(object $row): ?\DateTimeImmutable
+    /** @return array<string, Carbon|int|null> */
+    private static function lease(?Carbon $until): array
     {
-        return self::time($row->created_at);
+        return EventTime::columns('lease_until', $until, EventTime::LATER);
     }
 
-    private static function time(mixed $value): ?\DateTimeImmutable
+    /** @return array<string, Carbon|int|null> */
+    private static function dispatched(Carbon $now): array
     {
-        return $value === null || $value === '' ? null : Carbon::parse((string) $value)->toDateTimeImmutable();
-    }
-
-    private static function leaseLive(object $row): bool
-    {
-        return $row->lease_token !== null && $row->lease_until !== null
-            && Carbon::parse($row->lease_until)->greaterThanOrEqualTo(Carbon::now());
+        return EventTime::columns('last_dispatched_at', $now, EventTime::LATER);
     }
 
     /** Never throws: the remote effect has happened, so an odd result must not keep it from being recorded. */

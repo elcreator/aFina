@@ -148,6 +148,9 @@ $day = SiteDay::of($at, EventTime::zoneOf($row));              // the day in the
 $day = EventTime::dayOf($row, 'occurred_at');                  // the same of a column that holds UTC
 ```
 
+- Beside a column named `<name>_at` the seconds are in `<name>_ts`: `created_at` and `created_ts`.
+- `columns($name, $at, $side)` gives both columns to write, the older one in the website's local time.
+  `maybePassed($query, $name, $now)` narrows a query to rows whose time may have passed; ask `read()` before acting on one.
 - `zone()` gives the website's zone of now. Pass the zone of the source when it tells one: the bank of a business in
   California may be in Texas, and its 1 January stays 1 January. An `InternalCapture` takes it as `dayZone`.
 - Never take the day of a stored event in the website's zone of today; the setting may have changed.

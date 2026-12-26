@@ -242,9 +242,7 @@ beforeEach(function () {
     $this->mock = afinaFinanceMock();
 });
 
-afterEach(function () {
-    Carbon::setTestNow();
-});
+afterEach(fn () => afinaSiteZone(null));
 
 it('refunds a whole capture once: one refund row in the journal, refunded_minor and one PaymentRefunded', function () {
     $payment = afinaRefundsCaptured();
@@ -665,6 +663,33 @@ it('tells refund() and findRefund() when the operation was recorded and sent, an
         ->and($this->mock->refunds)->toHaveCount(2)
         ->and(afinaRefundJournal($payment))->toHaveCount(1);
 });
+
+it('never lets a second refund out while the first may still be in flight, when the website changes its zone', function (string $from, string $to) {
+    Carbon::setTestNow('2026-12-31T23:30:00Z');
+    afinaSiteZone($from);
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaRefund($payment, 12500, 'k-1');
+    $this->mock->remoteRefunds = []; // it has not reached the provider yet
+    $this->mock->nextRefund = OutcomeStatus::CONFIRMED;
+    $refunder = $this->app->make(PaymentRefunder::class);
+
+    afinaSiteZone($to);
+    // A refund looked up at once, as an operator can: within PayPal's 300 s and the 360 s of the simulated provider.
+    afinaAdvance(290);
+    DB::table('afina_refunds')->update(['recover_next_at' => null]);
+
+    expect($refunder->recover())->toBe(0)
+        ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::UNKNOWN)
+        ->and(fn () => afinaRefund($payment, 12500, 'k-2'))->toThrow(RefundRefusedException::class)
+        ->and($this->mock->refunds)->toHaveCount(1)
+        ->and($this->mock->refundLookupRequests)->toHaveCount(1)
+        ->and($this->mock->refundLookupRequests[0]['operation_last_dispatched_at'])->not->toBeNull();
+})->with([
+    'east' => ['Europe/Bratislava', 'Asia/Tokyo'],
+    'further east' => ['America/New_York', 'Pacific/Auckland'],
+    'west' => ['Pacific/Auckland', 'America/New_York'],
+]);
 
 it('counts the window from the last dispatch, not from when the operation was recorded', function () {
     $payment = afinaRefundsCaptured();

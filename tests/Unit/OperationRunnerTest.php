@@ -374,7 +374,7 @@ it('carries the time the operation was first recorded into every attempt and rec
 
 it('gives a null createdAt for a row recorded without one, and keeps the old constructor', function () {
     $this->runner->run(afinaOperation(), fn () => throw new RuntimeException('timeout'), $this->recover);
-    DB::table('afina_operations')->update(['created_at' => null]);
+    DB::table('afina_operations')->update(['created_at' => null, 'created_ts' => null]);
     $seen = false;
 
     $this->runner->run(afinaOperation(), $this->effect, function (OperationContext $op) use (&$seen) {
@@ -440,7 +440,7 @@ it('stamps each dispatch to the effect, and gives a recovery both the creation a
 
 it('gives a recovery a null lastDispatchedAt for a row without one, and keeps the old constructor', function () {
     $this->runner->run(afinaOperation(), fn () => throw new RuntimeException('timeout'), $this->recover);
-    DB::table('afina_operations')->update(['last_dispatched_at' => null]);
+    DB::table('afina_operations')->update(['last_dispatched_at' => null, 'last_dispatched_ts' => null]);
     $seen = false;
 
     $this->runner->run(afinaOperation(), $this->effect, function (OperationContext $op) use (&$seen) {

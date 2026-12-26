@@ -30,6 +30,7 @@ use Elcreator\aFina\Operations\OperationRequest;
 use Elcreator\aFina\Operations\OperationResult;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\OperationTimes;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFina\Security\Permissions;
@@ -261,7 +262,7 @@ final class PaymentRefunder
         if ($row->status === RefundStatus::PENDING || ($row->status === RefundStatus::UNKNOWN && $row->error_code === self::RECORDED_ELSEWHERE)) {
             $operation = DB::table('afina_operations')->where('id', (string) $row->operation_id)->first();
             $found = $provider->findRefund($this->request($row, $payment, $connection, (string) $row->operation_id, (string) $row->idempotency_key,
-                self::time($operation?->created_at), self::time($operation?->last_dispatched_at)));
+                $operation === null ? null : OperationTimes::createdAt($operation), $operation === null ? null : OperationTimes::lastDispatchedAt($operation)));
 
             return match (true) {
                 $found?->status === OutcomeStatus::CONFIRMED => $this->confirm($row, $payment, $connection, $found),
@@ -624,12 +625,6 @@ final class PaymentRefunder
 
             return $next !== $row->status;
         }, 3); // retried on a deadlock like the journal write: it runs after the provider answered
-    }
-
-    /** A stored operation time, read in the timezone it was written in (the application's), as the runner reads it. */
-    private static function time(mixed $value): ?\DateTimeImmutable
-    {
-        return $value === null || $value === '' ? null : Carbon::parse((string) $value)->toDateTimeImmutable();
     }
 
     private static function context(object $payment): ExecutionContext
