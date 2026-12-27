@@ -14,6 +14,7 @@ use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
 use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -42,6 +43,8 @@ final class ReceiptProcessor
     public const DISMISSED = 'dismissed';
 
     public const TABLE = 'afina_finance_webhook_receipts';
+    /** The columns of a receipt nobody processes; noLease() where the receipt may never have been claimed. */
+    private const NO_LEASE = ['lease_token' => null, 'lease_until' => null, 'lease_until_ts' => null];
     private const MAX_ATTEMPTS = 10;
 
     public function __construct(
@@ -55,24 +58,38 @@ final class ReceiptProcessor
     ) {
     }
 
-    /** Processes due receipts in id order; returns how many were claimed. */
+    /** Processes at most $limit due receipts in id order; returns how many were claimed. */
     public function processDue(int $limit = 50): int
     {
         $now = Carbon::now();
-        $ids = DB::table(self::TABLE)
-            ->where(static fn ($q) => $q
-                ->where(static fn ($q) => $q->whereIn('status', [self::RECEIVED, self::RETRY])->where('next_at', '<=', $now))
-                ->orWhere(static fn ($q) => $q->where('status', self::PROCESSING)->where('lease_until', '<', $now)))
-            ->orderBy('id')
-            ->limit($limit)
-            ->pluck('id');
         $claimed = 0;
+        $after = 0;
 
-        foreach ($ids as $id) {
-            $claimed += $this->process((int) $id) === null ? 0 : 1;
+        // A receipt that cannot be claimed after all does not count, so it never holds up the later ones.
+        while ($claimed < $limit && ($ids = self::due($now, $after, $limit - $claimed)) !== []) {
+            foreach ($ids as $id) {
+                $claimed += $this->process($id) === null ? 0 : 1;
+                $after = $id;
+            }
         }
 
         return $claimed;
+    }
+
+    /** @return list<int> receipts after an id that may be due; claim() decides */
+    private static function due(Carbon $now, int $after, int $limit): array
+    {
+        return DB::table(self::TABLE)
+            ->where('id', '>', $after)
+            ->where(static fn ($q) => $q
+                ->where(static fn ($q) => $q->whereIn('status', [self::RECEIVED, self::RETRY])->where('next_at', '<=', $now))
+                ->orWhere(static fn ($q) => $q->where('status', self::PROCESSING)
+                    ->where(static fn ($q) => EventTime::maybePassed($q, 'lease_until', $now))))
+            ->orderBy('id')
+            ->limit($limit)
+            ->pluck('id')
+            ->map(static fn ($id) => (int) $id)
+            ->all();
     }
 
     /** @return string|null the status this call left, or null if the receipt was not claimable */
@@ -181,20 +198,47 @@ final class ReceiptProcessor
     {
         $now = Carbon::now();
         $token = Str::random(40);
+        $seen = DB::table(self::TABLE)->where('id', $id)->first(['status', 'lease_token', 'lease_until', 'lease_until_ts']);
+
+        if ($seen === null || !self::claimable($seen, $now)) {
+            return null;
+        }
+
+        // Only the row as it was seen: every claim leaves another token.
         $claimed = DB::table(self::TABLE)
             ->where('id', $id)
-            ->where(static fn ($q) => $q
-                ->whereIn('status', [self::RECEIVED, self::RETRY])
-                ->orWhere(static fn ($q) => $q->where('status', self::PROCESSING)->where('lease_until', '<', $now)))
+            ->where('status', $seen->status)
+            ->where(static fn ($q) => $seen->lease_token === null ? $q->whereNull('lease_token') : $q->where('lease_token', $seen->lease_token))
             ->update([
                 'status' => self::PROCESSING,
                 'lease_token' => $token,
-                'lease_until' => $now->copy()->addSeconds($this->leaseSeconds),
                 'attempts' => DB::raw('attempts + 1'),
                 'updated_at' => $now,
-            ]);
+            ] + EventTime::columns('lease_until', $now->copy()->addSeconds($this->leaseSeconds), EventTime::LATER));
 
         return $claimed === 1 ? $token : null;
+    }
+
+    private static function claimable(object $receipt, Carbon $now): bool
+    {
+        if ($receipt->status !== self::PROCESSING) {
+            return in_array($receipt->status, [self::RECEIVED, self::RETRY], true);
+        }
+
+        $until = EventTime::read($receipt, 'lease_until', EventTime::LATER);
+
+        return $until === null || $until < $now;
+    }
+
+    /**
+     * The columns that end a lease, without the seconds while their migration has not run: receipts are stored and
+     * quarantined then too.
+     *
+     * @return array<string, null>
+     */
+    public static function noLease(): array
+    {
+        return DB::getSchemaBuilder()->hasColumn(self::TABLE, 'lease_until_ts') ? self::NO_LEASE : array_diff_key(self::NO_LEASE, ['lease_until_ts' => null]);
     }
 
     private function settle(int $id, string $token, string $status, ?string $error = null, int $retryIn = 0): bool
@@ -207,11 +251,9 @@ final class ReceiptProcessor
             ->where('lease_token', $token)
             ->update([
                 'status' => $status,
-                'lease_token' => null,
-                'lease_until' => null,
                 'last_error_code' => $error,
                 'next_at' => $status === self::RETRY ? $now->copy()->addSeconds($retryIn) : null,
                 'updated_at' => $now,
-            ] + ($status === self::QUARANTINED ? ['quarantined_at' => $now] : [])) === 1;
+            ] + self::NO_LEASE + ($status === self::QUARANTINED ? ['quarantined_at' => $now] : [])) === 1;
     }
 }

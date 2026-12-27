@@ -100,12 +100,10 @@ final class ReceiptQuarantine
         $now = Carbon::now();
         $moved = DB::table(self::TABLE)->where('id', $id)->where('status', ReceiptProcessor::QUARANTINED)
             ->where(static fn ($q) => $receipt->last_error_code === null ? $q->whereNull('last_error_code') : $q->where('last_error_code', $receipt->last_error_code))
-            ->update([
+            ->update(ReceiptProcessor::noLease() + [
                 'status' => ReceiptProcessor::RETRY,
                 'attempts' => 0,
                 'next_at' => $now,
-                'lease_token' => null,
-                'lease_until' => null,
                 'replays' => DB::raw('replays + 1'),
                 'replayed_at' => $now,
                 'replayed_by' => self::actor($actor),
@@ -145,10 +143,8 @@ final class ReceiptQuarantine
 
         $this->quarantinedReceipt($id);
         $now = Carbon::now();
-        $moved = DB::table(self::TABLE)->where('id', $id)->where('status', ReceiptProcessor::QUARANTINED)->update([
+        $moved = DB::table(self::TABLE)->where('id', $id)->where('status', ReceiptProcessor::QUARANTINED)->update(ReceiptProcessor::noLease() + [
             'status' => ReceiptProcessor::DISMISSED,
-            'lease_token' => null,
-            'lease_until' => null,
             'next_at' => null,
             'dismissed_at' => $now,
             'dismissed_by' => self::actor($actor),

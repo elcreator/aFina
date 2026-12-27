@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Documents\Issuers;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Support\EventTime;
 
 /** Who issues the documents of an order, as stored. */
 final readonly class IssuerAssignment
@@ -54,12 +55,13 @@ final readonly class IssuerAssignment
     public static function fromRow(object $r): self
     {
         $time = static fn (mixed $v) => $v === null ? null : Carbon::parse((string) $v);
+        $claimed = EventTime::read($r, 'claimed_at', EventTime::LATER);
         $providers = json_decode((string) $r->providers, true);
 
         return new self((string) $r->id, new OrderIdentity((string) $r->environment, (string) $r->source, (string) $r->local_id, (string) $r->local_type),
             (string) $r->state, (string) $r->provider, (string) $r->connection_id, (string) $r->rule, $r->country === null ? null : (string) $r->country,
             (string) $r->code, (string) $r->reason, is_array($providers) ? array_values(array_map('strval', $providers)) : [],
-            $r->assigned_by === null ? null : (string) $r->assigned_by, $time($r->assigned_at), $time($r->claimed_at), $time($r->created_at) ?? Carbon::now(),
+            $r->assigned_by === null ? null : (string) $r->assigned_by, $time($r->assigned_at), $claimed === null ? null : Carbon::instance($claimed)->setTimezone(date_default_timezone_get()), $time($r->created_at) ?? Carbon::now(),
             isset($r->rules_revision) ? (int) $r->rules_revision : null);
     }
 }

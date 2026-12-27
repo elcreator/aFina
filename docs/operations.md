@@ -59,6 +59,11 @@ stay beside them in the website's local time for packages that read them; aFina 
 (`Operations\OperationTimes`).
 
 Deliveries and background jobs keep `lease_until_ts` the same way, and parked deliveries `parked_ts` and `parked_until_ts`.
+So do the claim of a document service on an order (`claimed_ts` of `afina_document_issuers`: until it ends, nobody can give the order
+to another service) and the leases of payment webhook receipts (`lease_until_ts` of `afina_finance_webhook_receipts`).
+
+The lease of a poller (`afina_checkpoints`) is written by the package that polls. aFina reads its `lease_until_ts`, but a
+change of the zone cannot end the lease early only if the package writes both columns: `EventTime::columns('lease_until', $until, EventTime::LATER)`.
 
 - **The two disagree** after a change of the zone, or when a worker of an older version wrote only the older column. The later
   moment counts for a lease and a dispatch, so nothing is sent twice. After a move to the west an open operation
@@ -71,6 +76,14 @@ Deliveries and background jobs keep `lease_until_ts` the same way, and parked de
 - **Rows it cannot tell.** A local time in the repeated hour has two moments. The seconds of such a row stay empty, the row is
   named in the log, and the safe moment of the two counts. To list them later:
   `SELECT id, state, created_at, last_dispatched_at FROM afina_operations WHERE created_ts IS NULL OR (last_dispatched_at IS NOT NULL AND last_dispatched_ts IS NULL)`.
+- **Claims and receipts** came later, with the migrations `2027_01_20_000001_add_afina_claim_and_poll_lease_seconds` and
+  `2027_01_20_000002_add_afina_finance_receipt_lease_seconds`. Until they ran, no
+  service gets an order to issue for (`ISSUER_NOT_READY`), payment webhook receipts are stored but not processed, and a connection
+  cannot be deleted or its polling handed over. They name the rows of the repeated hour in the log; the later moment counts for them.
+- **Not covered.** These still use the website's local time, so a change of the zone moves them by the difference:
+  - The claim of a connector webhook (`afina_webhook_receipts`, counted from `updated_at`). After a move to the east a webhook that is still
+    being processed can be started a second time. Change the zone while no webhook is being processed.
+  - Times of the next attempt or check (`next_at`, `available_at`, `poll_next_at`, `recover_next_at` and the like). They come early or late.
 
 ## Background jobs
 

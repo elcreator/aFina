@@ -26,6 +26,13 @@
 - Fixed: a parked delivery whose consumer named the deadline or wake time (`until`, `wakeAt`) in another zone than the website's, such as UTC,
   expired or ran early or late by the difference. The start and deadline of a park are kept as UTC seconds too (`parked_ts`, `parked_until_ts`),
   and a change of the website's time zone moves neither.
+- Fixed: a change of the website's time zone could end the claim of a document service on an order early, so a person could give the order to
+  another service while the first was still issuing; it could also give a payment webhook receipt to a second worker. Both are kept as
+  UTC seconds too (`claimed_ts` of `afina_document_issuers`, `lease_until_ts` of `afina_finance_webhook_receipts`). The lease of a
+  poller has the same column in `afina_checkpoints`, which a polling package has to write. **Upgrade:** with the workers stopped, also run
+  migrations `2027_01_20_000001_add_afina_claim_and_poll_lease_seconds` and
+  `2027_01_20_000002_add_afina_finance_receipt_lease_seconds`; until they ran, no service issues documents and payment webhook
+  receipts wait. [What is not covered](docs/operations.md#a-change-of-the-websites-time-zone) is listed in the docs.
 - Added: `EventTime::columns()` and `EventTime::maybePassed()` write and query a moment kept in both columns, `EventTime::fixed()` reads
   a deadline by its seconds alone, and
   `Operations\OperationTimes` reads the times of an operation.

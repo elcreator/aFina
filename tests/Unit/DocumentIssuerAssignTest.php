@@ -387,7 +387,7 @@ it('refuses a decision while a delivery of the order is running, so its answer c
         Carbon::setTestNow(Carbon::now()->addSeconds(30));
 
         try {
-            DB::table('afina_document_issuers')->update(['claimed_at' => null]);
+            DB::table('afina_document_issuers')->update(['claimed_at' => null, 'claimed_ts' => null]);
             $this->issuers->assign(afinaIssuerIdentity(), 'zoho', 'manager:5', 'why');
         } catch (IssuerException $e) {
             $refused = $e->getMessage();
