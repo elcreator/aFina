@@ -6,5 +6,5 @@
 <details class="af-act"><summary>{{ $ui->t('ui_set_start_on') }}</summary>
     <p class="af-small">{{ $ui->t('ui_set_start_hint') }}</p>
     <label>{{ $ui->t('ui_set_start_day') }}<input type="date" name="effective_on" value="{{ $date['effective_on'] ?? '' }}"></label>
-    <label>{{ $ui->t('ui_set_time_zone') }}<input type="text" name="time_zone" value="{{ $date['time_zone'] ?? '' }}" maxlength="64" placeholder="Europe/Bratislava"></label>
+    <label>{{ $ui->t('ui_set_time_zone') }}@include('aFina::manager.partials.time-zone-select', ['name' => 'time_zone', 'value' => $date['time_zone'] ?? ''])</label>
 </details>
