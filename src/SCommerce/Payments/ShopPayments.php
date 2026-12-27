@@ -205,8 +205,10 @@ final class ShopPayments
         }
 
         $now = Carbon::now();
-        $capturedAt = $row->captured_at === null ? $now : Carbon::parse($row->captured_at)->min($now);
         $metadata = OrderMapper::json($row->metadata ?? null);
+        // A receipt was captured in the zone its day was told in; the website may have moved since.
+        $zone = ManualMoney::zoneTold($metadata);
+        $capturedAt = $row->captured_at === null ? $now : Carbon::parse($row->captured_at, $zone)->min($now);
 
         try {
             $capture = new InternalCapture(
@@ -218,9 +220,11 @@ final class ShopPayments
                 commerceSource: OrderMapper::SOURCE,
                 orderLocalId: (string) $order->getKey(),
                 methodCode: $method,
-                occurredAt: ManualMoney::occurredAt(is_string($metadata[ManualMoney::PAID_ON] ?? null) ? $metadata[ManualMoney::PAID_ON] : null, $capturedAt),
+                occurredAt: ManualMoney::occurredAt(is_string($metadata[ManualMoney::PAID_ON] ?? null) ? $metadata[ManualMoney::PAID_ON] : null, $capturedAt, $zone),
                 actorId: ManualMoney::recordedBy($row),
                 shopRecorded: true,
+                dayZone: $zone,
+                dayZoneAssumed: ManualMoney::zoneAssumed($metadata),
             );
         } catch (FinanceException|MoneyException $e) {
             // The row itself is wrong, so repeating would not help. What capture() refuses may be the setup: that is retried.

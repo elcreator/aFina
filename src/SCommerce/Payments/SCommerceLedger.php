@@ -5,6 +5,7 @@ namespace Elcreator\aFina\SCommerce\Payments;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\MoneyException;
+use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Seiger\sCommerce\Payment\LedgerEntry;
@@ -73,13 +74,15 @@ final class SCommerceLedger
 
     /**
      * @param array<string, scalar> $metadata no personal data
+     * @param \DateTimeImmutable|null $occurredAt in any zone: sCommerce keeps and shows the clock time it is given as the website's
      * @param array{methodKey?: string, methodId?: int} $method LedgerMethods; empty for sCommerce 1.4.2
      * @return array{created: bool, overpaid_minor: int} overpaid in ledger hundredths: received money above the order cost
      */
     public function captured(Model $order, string $kind, Money $money, string $provider, string $providerRef, array $metadata, ?\DateTimeImmutable $occurredAt = null, array $method = []): array
     {
         $flow = new PaymentFlow();
-        $result = $flow->record($order, new LedgerEntry($kind, 'captured', self::amount($money), $money->currency, $provider, $providerRef, null, $metadata, $occurredAt, ...$method));
+        $result = $flow->record($order, new LedgerEntry($kind, 'captured', self::amount($money), $money->currency, $provider, $providerRef, null, $metadata,
+            $occurredAt?->setTimezone(new \DateTimeZone(SiteDay::zone())), ...$method));
 
         return ['created' => $result->created, 'overpaid_minor' => $flow->summary($order)->overpaidMinor()];
     }

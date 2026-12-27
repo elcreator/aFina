@@ -576,8 +576,9 @@ snapshot, so one mapping serves both:
 **Choosing how it was paid.** On an order with something left to pay (with sCommerce after 1.4.2 never a closed one), aFina adds the form *How was it paid?* below the
 payments: an amount (the balance due at first), *Paid with*, *Received on* (today at first, never later), a reference
 (the bank statement line, terminal receipt or cash slip number, optional) and a note. The ledger row keeps the day, the
-reference and the manager (`paid_on`, `transaction_ref`, `recorded_by`); the capture takes the day as its time (noon
-UTC of an earlier day) and the manager as its actor, and aFina keeps the receipt in `afina_shop_manual_money` so an
+reference, the manager and the time zone the day was told in (`paid_on`, `transaction_ref`, `recorded_by`, `paid_on_zone`).
+The capture's time is always on that day in that zone, also when the website's zone changes before aFina counts it: the time of
+recording when that is the same day, else noon UTC, else (far east of UTC) the start of that day in UTC. The manager is its actor, and aFina keeps the receipt in `afina_shop_manual_money` so an
 accounting service's copy of it can be matched. It is for managers with sCommerce's permission
 `scommerce_payment_record`. The list has the order's own method first, then the other active methods of the shop, then
 `scommerce.manual_methods` from `config/aFina.php` (`cash`, `card`, `cheque`). aFina's methods and gift cards are not in
@@ -605,6 +606,12 @@ shop takes the status back, the review closes by itself (sCommerce's event or th
 made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,
 oldest first, a page of up to 200 at a time (`--after` takes the cursor it prints), so an accountant can compare them
 with the bank. It changes nothing.
+
+Earlier versions compared the day with the UTC day of the recording: money of 31 December entered at 00:30 on 1 January in
+Bratislava was counted on 1 January. `php artisan afina:scommerce:manual-days` lists money recorded by hand that is counted
+on another day than the one entered (`--limit`, `--after`; `--json` prints `rows` and `next`), in the time zone kept with it;
+`zone_from` is `assumed` where that zone is a guess: the website's at the update, or, for a receipt of an earlier form
+counted later, at the counting. It changes nothing: the event is published and may be booked, so a person corrects it.
 
 ### Refunds of shop payments
 

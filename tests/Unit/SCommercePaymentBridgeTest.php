@@ -2885,3 +2885,251 @@ it('closes the review of a refund above the capture by itself when the shop take
         ->and(DB::table(ManualMoney::TABLE)->where('ledger_row_id', $above)->value('state'))->toBe(ManualMoney::WITHDRAWN)
         ->and(afinaShopRefunds())->toBe([]);
 });
+
+/** Runs $test with the website moved as EVO does it: the setting and the time zone of PHP. Give a callable to move it again. */
+function afinaInSiteZone(string $zone, callable $test): mixed
+{
+    $before = [date_default_timezone_get(), AfinaTestCore::$config['site_timezone'] ?? null];
+    $move = static function (string $zone): void {
+        date_default_timezone_set($zone);
+        AfinaTestCore::$config['site_timezone'] = $zone;
+    };
+
+    try {
+        $move($zone);
+
+        return $test($move);
+    } finally {
+        date_default_timezone_set($before[0]);
+        AfinaTestCore::$config['site_timezone'] = $before[1];
+
+        if ($before[1] === null) {
+            unset(AfinaTestCore::$config['site_timezone']);
+        }
+    }
+}
+
+/** A receipt of the form; its ledger row has the site's clock time of now, which the stub ledger takes from the real clock. */
+function afinaReceiptOn(string $paidOn, string $nonce = AFINA_RECEIPT_NONCE): int
+{
+    $id = Container::getInstance()->make(ManualReceipts::class)->record((int) afinaBridgeOrder()->id, '49.90', 'cash', '', $nonce, 7, $paidOn)['payment'];
+    $now = Carbon::now()->format('Y-m-d H:i:s');
+    DB::table('s_order_payments')->where('id', $id)->update(['captured_at' => $now, 'created_at' => $now, 'updated_at' => $now]);
+
+    return $id;
+}
+
+function afinaReportRow(int $id): void
+{
+    Container::getInstance()->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $id]]);
+}
+
+/** @return array<string, mixed> */
+function afinaMisdatedCommand(array $input = []): array
+{
+    $app = Container::getInstance();
+    $command = $app->make(\Elcreator\aFina\SCommerce\Console\ManualDaysCommand::class);
+    $command->setLaravel($app);
+    $in = new \Symfony\Component\Console\Input\ArrayInput($input + ['--json' => true], $command->getDefinition());
+    $out = new \Symfony\Component\Console\Output\BufferedOutput();
+    $command->setInput($in);
+    $command->setOutput(new \Illuminate\Console\OutputStyle($in, $out));
+
+    expect($app->call([$command, 'handle']))->toBe(0);
+    $text = $out->fetch();
+
+    return ($input['--json'] ?? true) ? json_decode($text, true, flags: JSON_THROW_ON_ERROR) : ['text' => $text];
+}
+
+it('counts money recorded by hand on the day the person told, in the zone of the website', function (string $zone, string $now, string $paidOn, string $expected) {
+    afinaInSiteZone($zone, function () use ($zone, $now, $paidOn, $expected) {
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        afinaShopMethod('cash');
+        afinaShopScan();
+        Carbon::setTestNow(Carbon::parse($now, 'UTC'));
+        afinaReportRow(afinaReceiptOn($paidOn));
+        $at = new DateTimeImmutable(afinaShopCaptures()[0]['captured_at']);
+
+        expect($at->format('Y-m-d\TH:i:s\Z'))->toBe($expected)
+            ->and(\Elcreator\aFina\Support\SiteDay::of($at, $zone))->toBe($paidOn)
+            ->and($at <= Carbon::now())->toBeTrue()
+            ->and((array) DB::table(ManualMoney::TABLE)->first(['paid_on', 'day_zone', 'day_zone_from']))->toBe(['paid_on' => $paidOn, 'day_zone' => $zone, 'day_zone_from' => 'recorded'])
+            ->and(DB::table('afina_transactions')->value('day_zone'))->toBe($zone)
+            ->and(afinaMisdatedCommand()['rows'])->toBe([]);
+    });
+})->with([
+    'Bratislava, paid the day before, entered at 00:30 on 1 January' => ['Europe/Bratislava', '2026-12-31 23:30:00', '2026-12-31', '2026-12-31T12:00:00Z'],
+    'Bratislava, paid and entered at 00:30 on 1 January' => ['Europe/Bratislava', '2026-12-31 23:30:00', '2027-01-01', '2026-12-31T23:30:00Z'],
+    'New York, paid and entered on the evening of 31 December' => ['America/New_York', '2027-01-01 01:30:00', '2026-12-31', '2027-01-01T01:30:00Z'],
+    'New York, paid the day before, entered at 00:30 on 1 January' => ['America/New_York', '2027-01-01 05:30:00', '2026-12-31', '2026-12-31T12:00:00Z'],
+    // Noon UTC is 01:00 of the next day there.
+    'Auckland, paid the day before, entered at 00:30 on 1 January' => ['Pacific/Auckland', '2026-12-31 11:30:00', '2026-12-31', '2026-12-31T00:00:00Z'],
+    'Auckland, paid and entered at 00:30 on 1 January' => ['Pacific/Auckland', '2026-12-31 11:30:00', '2027-01-01', '2026-12-31T11:30:00Z'],
+    'Bratislava, in the hour repeated in autumn' => ['Europe/Bratislava', '2027-10-31 01:30:00', '2027-10-31', '2027-10-31T01:30:00Z'],
+]);
+
+it('keeps the day of a receipt in the zone it was told in when the website moves before the scan', function () {
+    afinaInSiteZone('Pacific/Auckland', function (callable $move) {
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        afinaShopMethod('cash');
+        afinaShopScan();
+        // 00:30 on 1 January in Auckland, 31 December in New York.
+        Carbon::setTestNow(Carbon::parse('2026-12-31 11:30:00', 'UTC'));
+        $row = afinaReceiptOn('2027-01-01');
+        $move('America/New_York');
+        afinaReportRow($row);
+
+        expect(json_decode((string) DB::table('s_order_payments')->where('id', $row)->value('metadata'), true)['paid_on_zone'])->toBe('Pacific/Auckland')
+            ->and(afinaShopCaptures()[0]['captured_at'])->toBe('2026-12-31T11:30:00.000Z')
+            ->and((array) DB::table(ManualMoney::TABLE)->first(['paid_on', 'day_zone', 'day_zone_from']))
+            ->toBe(['paid_on' => '2027-01-01', 'day_zone' => 'Pacific/Auckland', 'day_zone_from' => 'recorded'])
+            ->and(DB::table('afina_transactions')->value('day_zone'))->toBe('Pacific/Auckland')
+            ->and(afinaMisdatedCommand()['rows'])->toBe([]);
+
+        // An earlier day: its made-up time is on that day in Auckland, where noon UTC would be the next one.
+        $move('Pacific/Auckland');
+        $row = afinaReceiptOn('2026-12-30', str_repeat('b', 32));
+        $move('America/New_York');
+        afinaReportRow($row);
+
+        expect(afinaShopCaptures()[1]['captured_at'])->toBe('2026-12-30T00:00:00.000Z');
+    });
+});
+
+it('keeps both passes of the hour repeated in autumn on the day told', function (string $at) {
+    Carbon::setTestNow(Carbon::parse('2027-11-02 09:00:00', 'UTC'));
+
+    expect(ManualMoney::occurredAt('2027-10-31', Carbon::parse($at), 'Europe/Bratislava'))->toBe($at);
+})->with(['2027-10-31T00:30:00.000Z', '2027-10-31T01:30:00.000Z']);
+
+it('takes the day of a confirmed paid status in the zone of the person who confirms it', function () {
+    afinaInSiteZone('America/New_York', function (callable $move) {
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        afinaShopMethod('cash');
+        afinaShopScan();
+        // 20:30 on 31 December in New York, 02:30 on 1 January in Bratislava.
+        Carbon::setTestNow(Carbon::parse('2027-01-01 01:30:00', 'UTC'));
+        afinaPaidFlagRow(afinaBridgeOrder());
+        $move('Europe/Bratislava');
+        Carbon::setTestNow(Carbon::parse('2027-01-02 09:00:00', 'UTC'));
+        $reviews = afinaPaidFlags();
+        $reviews->resolveWithInputs($reviews->open(1)[0]->id, 'received', 'manager:1', '', ['method' => 'cash', 'paid_on' => '2027-01-01', 'transaction_ref' => '']);
+
+        expect(afinaShopCaptures()[0]['captured_at'])->toBe('2027-01-01T01:30:00.000Z')
+            ->and(DB::table('afina_transactions')->value('day_zone'))->toBe('Europe/Bratislava')
+            ->and(DB::table(ManualMoney::TABLE)->value('day_zone'))->toBe('Europe/Bratislava');
+    });
+});
+
+it('marks the zone of a receipt that keeps none as a guess', function (?string $kept) {
+    afinaInSiteZone('Europe/Bratislava', function () use ($kept) {
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        afinaShopMethod('cash');
+        afinaShopScan();
+        Carbon::setTestNow(Carbon::parse('2026-12-31 09:00:00', 'UTC'));
+        $row = afinaReceiptOn('2026-12-30');
+        $metadata = json_decode((string) DB::table('s_order_payments')->where('id', $row)->value('metadata'), true);
+        unset($metadata['paid_on_zone']);
+        DB::table('s_order_payments')->where('id', $row)->update(['metadata' => json_encode($metadata + ($kept === null ? [] : ['paid_on_zone' => $kept]))]);
+        afinaReportRow($row);
+        $guess = ['day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'assumed'];
+
+        expect((array) DB::table(ManualMoney::TABLE)->first(['day_zone', 'day_zone_from']))->toBe($guess)
+            ->and((array) DB::table('afina_transactions')->first(['day_zone', 'day_zone_from']))->toBe($guess);
+    });
+})->with(['an older form' => [null], 'no zone name' => ['+02:00']]);
+
+it('reads the time of an order marked paid again in the zone the shop wrote it in', function () {
+    afinaInSiteZone('America/New_York', function (callable $move) {
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        afinaShopMethod('cash');
+        afinaShopScan();
+        // 20:30 on 31 December in New York.
+        Carbon::setTestNow(Carbon::parse('2027-01-01 01:30:00', 'UTC'));
+        $row = afinaPaidFlagRow(afinaBridgeOrder());
+        $mark = function (string $status) use ($row): void {
+            // As sCommerce does it: `captured_at` is set once and stays when the status changes.
+            DB::table('s_order_payments')->where('id', $row)->update(['status' => $status]);
+            $this->app->make('events')->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => $row]]);
+        };
+        $mark('pending');
+        $move('Europe/Bratislava');
+        Carbon::setTestNow(Carbon::parse('2027-01-02 09:00:00', 'UTC'));
+        $mark('captured');
+        $reviews = afinaPaidFlags();
+        $reviews->resolveWithInputs($reviews->open(1)[0]->id, 'received', 'manager:1', '', ['method' => 'cash', 'paid_on' => '2027-01-01', 'transaction_ref' => '']);
+
+        expect(afinaShopCaptures()[0]['captured_at'])->toBe('2027-01-01T01:30:00.000Z');
+    });
+});
+
+it('keeps the day told for books in another time zone than the website', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-31 09:00:00', 'UTC'));
+    $at = new DateTimeImmutable(ManualMoney::occurredAt('2026-12-30', Carbon::parse('2026-12-31 09:00:00', 'UTC'), 'Europe/Bratislava'));
+
+    foreach (['Europe/Bratislava', 'America/Los_Angeles', 'America/Chicago'] as $zone) {
+        expect(\Elcreator\aFina\Support\SiteDay::of($at, $zone))->toBe('2026-12-30');
+    }
+});
+
+it('writes the time of a capture to the shop as the clock of the website shows it', function (string $zone, string $capturedAt, string $expected) {
+    afinaInSiteZone($zone, function () use ($capturedAt, $expected) {
+        $order = afinaBridgeOrder();
+        $this->app->make(LedgerSubscriber::class)->handle(afinaBridgeCaptured($order, ['captured_at' => $capturedAt]));
+
+        expect(substr((string) DB::table('s_order_payments')->where('order_id', $order->id)->value('captured_at'), 0, 19))->toBe($expected);
+    });
+})->with([
+    ['Europe/Bratislava', '2026-12-31T23:30:00.000Z', '2027-01-01 00:30:00'],
+    ['America/New_York', '2027-01-01T05:30:00.000Z', '2027-01-01 00:30:00'],
+    ['Pacific/Auckland', '2026-12-31T11:30:00.000Z', '2027-01-01 00:30:00'],
+    ['Europe/Bratislava', '2026-10-25T01:30:00.000Z', '2026-10-25 02:30:00'],
+]);
+
+it('lists money recorded by hand that is counted on another day than the one told, a page at a time, and changes nothing', function () {
+    afinaInSiteZone('Europe/Bratislava', function () {
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        afinaShopMethod('cash');
+        afinaShopScan();
+        Carbon::setTestNow(Carbon::parse('2026-12-31 23:30:00', 'UTC'));
+        $rows = [];
+
+        foreach (['a', 'b', 'c'] as $nonce) {
+            $rows[] = $id = afinaReceiptOn('2026-12-31', str_repeat($nonce, 32));
+            afinaReportRow($id);
+        }
+
+        // As earlier versions counted the first and the last: the time of recording, already 1 January in Bratislava.
+        $wrong = DB::table(ManualMoney::TABLE)->whereIn('ledger_row_id', [$rows[0], $rows[2]])->pluck('payment_uuid')->all();
+        DB::table('afina_transactions')->whereIn('payment_id', DB::table('afina_payments')->whereIn('uuid', $wrong)->pluck('id')->all())
+            ->update(['occurred_at' => '2026-12-31 23:30:00.000']);
+        $before = [DB::table('afina_transactions')->orderBy('id')->get()->all(), DB::table(ManualMoney::TABLE)->orderBy('id')->get()->all()];
+        $first = afinaMisdatedCommand(['--limit' => 1]);
+        $rest = afinaMisdatedCommand(['--after' => $first['next']]);
+
+        expect(array_column($first['rows'], 'ledger_row'))->toBe([$rows[0]])
+            ->and($first['rows'][0])->toMatchArray(['amount' => '49.90 EUR', 'method' => 'cash', 'paid_on' => '2026-12-31', 'counted_on' => '2027-01-01',
+                'occurred_at' => '2026-12-31T23:30:00.000Z', 'zone' => 'Europe/Bratislava', 'zone_from' => 'recorded'])
+            ->and($first['rows'][0]['event'])->toBeString()
+            ->and(array_column($rest['rows'], 'ledger_row'))->toBe([$rows[2]])
+            ->and($rest['next'])->toBeNull()
+            ->and(afinaMisdatedCommand(['--json' => false])['text'])->toContain('2 listed.')
+            ->and([DB::table('afina_transactions')->orderBy('id')->get()->all(), DB::table(ManualMoney::TABLE)->orderBy('id')->get()->all()])->toEqual($before);
+    });
+});
+
+it('shows the time of a payment fact and of a delivered event as the UTC it is stored in', function () {
+    afinaInSiteZone('Europe/Bratislava', function () {
+        AfinaTestCore::$loginUserId = 42;
+        AfinaTestCore::$permissions = ['afina_view'];
+        [, $order] = afinaBridgePaid();
+        $operations = new Operations($this->app, new Access(42));
+        DB::table('afina_transactions')->update(['occurred_at' => '2026-12-31 23:30:00.000']);
+        DB::table('afina_events')->update(['occurred_at' => '2026-12-31 23:30:00.000']);
+        $fact = $operations->payments(['order' => (string) $order->id])['payments'][0]['facts'][0];
+        $delivery = $operations->deliveryShow(['delivery' => (string) DB::table('afina_deliveries')->value('id')])['delivery'];
+
+        expect($fact['occurred_at'])->toBe('2026-12-31T23:30:00.000Z')
+            ->and($delivery['event']['occurred_at'])->toBe('2026-12-31T23:30:00.000Z');
+    });
+});

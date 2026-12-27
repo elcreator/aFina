@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Seiger\sCommerce\Events\EventScope;
@@ -107,7 +108,7 @@ final class ManualReceipts
             'currency' => strtoupper((string) $order->getAttribute('currency')),
             'methods' => $methods,
             'nonce' => bin2hex(random_bytes(16)),
-            'today' => Carbon::now()->format('Y-m-d'),
+            'today' => SiteDay::today(),
         ];
     }
 
@@ -145,10 +146,11 @@ final class ManualReceipts
             throw new ManualReceiptException(ManualReceiptException::FORM);
         }
 
-        $paidOn = trim($paidOn) === '' ? Carbon::now()->format('Y-m-d') : trim($paidOn);
+        $zone = SiteDay::zone();
+        $paidOn = trim($paidOn) === '' ? SiteDay::of(Carbon::now(), $zone) : trim($paidOn);
         $reference = trim($reference);
 
-        if (!ManualMoney::validDate($paidOn)) {
+        if (!ManualMoney::validDate($paidOn, $zone)) {
             throw new ManualReceiptException(ManualReceiptException::DATE);
         }
 
@@ -157,7 +159,7 @@ final class ManualReceipts
         }
 
         $details = [ManualMoney::PAID_ON => $paidOn] + ($reference === '' ? [] : [ManualMoney::TRANSACTION_REF => $reference]);
-        $write = fn (): array => DB::transaction(function () use ($orderId, $minor, $method, $note, $nonce, $details, $managerId): array {
+        $write = fn (): array => DB::transaction(function () use ($orderId, $minor, $method, $note, $nonce, $details, $zone, $managerId): array {
             // The lock PaymentFlow takes too: two managers cannot receive the same balance twice.
             /** @var Model $order */
             $order = $this->adapter->orders()->whereKey($orderId)->lockForUpdate()->first() ?? throw new ManualReceiptException(ManualReceiptException::ORDER);
@@ -190,7 +192,7 @@ final class ManualReceipts
             $kind = $next !== null && $next['kind'] === 'deposit' && $minor <= $next['amountMinor'] ? 'deposit' : 'final';
             $note = mb_substr(trim($note), 0, self::MAX_NOTE);
             $result = $flow->record($order, new LedgerEntry($kind, 'captured', $minor / 100, $summary->currency, $chosen['provider'], $reference, null,
-                [self::METHOD => $method] + ($note === '' ? [] : ['note' => $note]) + $details + [ManualMoney::RECORDED_BY => $managerId], null,
+                [self::METHOD => $method] + ($note === '' ? [] : ['note' => $note]) + $details + [ManualMoney::PAID_ON_ZONE => $zone, ManualMoney::RECORDED_BY => $managerId], null,
                 ...LedgerMethods::named($method)));
 
             return ['payment' => (int) $result->payment->id, 'created' => $result->created];
