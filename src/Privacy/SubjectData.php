@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Privacy;
 
 use Carbon\Carbon;
+use Elcreator\aFina\BuyerMail\BuyerMails;
 use Elcreator\aFina\Documents\BuyerLink;
 use Elcreator\aFina\Documents\DeadlineStore;
 use Elcreator\aFina\Documents\DocumentContract;
@@ -45,6 +46,8 @@ use Illuminate\Support\Str;
  * A reconciliation record of the subject itself, such as its customer in an accounting service, is deleted with its
  * history; the one of a document or order stays, since it holds personal texts as keyed fingerprints only.
  *
+ * An e-mail to the buyer stays in the ledger, so it is not sent again; its masked address and the hash of it are removed.
+ *
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
  * document (only afina_manage then downloads its files), blanks the copies of personal data aFina made
@@ -85,7 +88,7 @@ final class SubjectData
         'documents' => ['id', ['recipient']],
     ];
 
-    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents', 'reconciliations'];
+    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents', 'reconciliations', 'buyer_mails'];
 
     /** @param list<string> $keep payload keys an erased event keeps */
     public function __construct(
@@ -340,6 +343,8 @@ final class SubjectData
             'reconciliations' => collect($this->reconciliations($db, $subject, $locals, $externals)),
         ];
 
+        $rows['buyer_mails'] = $this->buyerMails($db, $locals, $externals, $rows['documents'], $rows['source_state']);
+
         $rows = array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows);
 
         return [$identifiers, $rows, $locals, $externals];
@@ -509,8 +514,10 @@ final class SubjectData
         }
 
         $removed = [];
-        $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed) {
+        $lateMails = static fn () => null;
+        $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed, &$lateMails) {
             [$identifiers, $rows, $locals, $externals] = $this->locate($db, $subject);
+            $lateMails = fn () => BuyerMails::forget($db, $this->buyerMails($db, $locals, $externals, collect($rows['documents']), collect($rows['source_state']))->pluck('id')->all());
             $match = self::probes($locals, $externals);
             $left = [];
             $review = [];
@@ -546,6 +553,9 @@ final class SubjectData
                 $summary['reconciliations'] += $db->table(ReconciliationQueries::RECORDS)->where('id', $id)->delete();
             }
 
+            BuyerMails::forget($db, array_column($rows['buyer_mails'], 'id'));
+            $summary['buyer_mails'] = count($rows['buyer_mails']);
+
             $rows['unlinked'] = $this->unlinked($db, $subject, $rows);
 
             if ($rows['unlinked'] !== []) {
@@ -565,11 +575,15 @@ final class SubjectData
             foreach (array_chunk($entries, 200) as $chunk) {
                 $db->table('afina_erasure_review')->insert($chunk);
             }
-            $this->erasures->remember($erasureId, [...$identifiers, ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
+            // Its orders, so that no e-mail about one is decided later.
+            $typed = [...$locals, ...array_map(static fn (array $r) => [(string) $r['local_type'], (string) $r['local_id'], (string) $r['source']], [...$rows['source_state'], ...$rows['buyer_mails']])];
+            $this->erasures->remember($erasureId, [...$identifiers, ...array_map(static fn (array $l) => Erasures::local(...$l), $typed), ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
 
             return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
 
+        // An e-mail decided before the marks were committed was not among the rows; BuyerMails looks for marks after it writes.
+        $this->db()->transactionLevel() > 0 ? $this->db()->afterCommit($lateMails) : $lateMails();
         $this->deleteFiles($removed);
 
         return $result;
@@ -716,6 +730,41 @@ final class SubjectData
 
         return $db->table('afina_documents')->where(fn (Builder $q) => $this->orLike($q, 'recipient', $needles)->orWhereIn('id', $named('afina_documents', 'id', 'recipient'))
             ->when($locals !== [], fn (Builder $q) => $q->orWhereIn('id', $linked)))->orderBy('id')->get();
+    }
+
+    /**
+     * The e-mails to the subject: about one of its orders or documents, or to an address it is named by.
+     *
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     * @param list<array{0: ?string, 1: string}> $externals
+     * @param \Illuminate\Support\Collection<int, object|array<string, mixed>> $documents
+     * @param \Illuminate\Support\Collection<int, object|array<string, mixed>> $states copies of its orders, also those found by the customer they name
+     */
+    private function buyerMails(DbConnection $db, array $locals, array $externals, \Illuminate\Support\Collection $documents, \Illuminate\Support\Collection $states): \Illuminate\Support\Collection
+    {
+        if (!$db->getSchemaBuilder()->hasTable(BuyerMails::TABLE)) {
+            return collect();
+        }
+
+        foreach ($states as $state) {
+            $state = (array) $state;
+            $locals[] = [(string) $state['local_type'], (string) $state['local_id'], (string) $state['source']];
+        }
+
+        $emails = array_filter(array_map(static fn (array $e) => Erasures::normalize($e[1]), $externals), Erasures::isEmail(...));
+
+        try {
+            $hashes = array_map($this->erasures->hash(...), array_values(array_unique($emails)));
+        } catch (ErasurePepperException) {
+            $hashes = []; // no address was kept without a pepper
+        }
+
+        return $db->table(BuyerMails::TABLE)->where(fn (Builder $q) => $this->orLocal($q->whereIn('occasion', $documents->pluck('uuid')->all())->orWhereIn('address_hash', $hashes), $locals))
+            ->orderBy('id')->get()->map(static function (object $row) {
+                unset($row->token, $row->address_hash);
+
+                return $row;
+            });
     }
 
     /**
