@@ -278,6 +278,47 @@ describe('an order of the shop', function () {
             ->and(DB::table('afina_events')->count())->toBe(2);
     })->with('moves');
 
+    it('takes a creation time edited in the shop as a change of the order, also after the website moved', function (?string $moved, string $edited) {
+        afinaSiteZone('Europe/Bratislava');
+        ($this->order)(15, '2027-01-10 12:00:00');
+        $this->ingest->ingest($this->adapter->row('15'));
+        afinaSiteZone($moved ?? 'Europe/Bratislava');
+        DB::table('s_orders')->update(['created_at' => $edited]);
+        $told = Timestamp::format(new DateTimeImmutable($edited, new DateTimeZone($moved ?? 'Europe/Bratislava')));
+
+        expect($this->adapter->get('15')->createdAt)->toBe($told)
+            ->and($this->ingest->ingest($this->adapter->row('15'))->record->event->payload['created_at'])->toBe($told)
+            ->and($this->ingest->ingest($this->adapter->row('15')))->toBeNull()
+            ->and($this->adapter->get('15'))->toMatchObject(['createdAt' => $told, 'revision' => 2]);
+    })->with([[null, '2027-01-10 13:00:00'], [null, '2027-01-09 12:00:00'], ['America/New_York', '2027-01-10 07:00:00'], ['America/New_York', '2027-01-20 12:00:00']]);
+
+    it('keeps the creation time when the website moves across the whole globe', function () {
+        afinaSiteZone('Etc/GMT+12');
+        ($this->order)(15, '2027-01-10 12:00:00');
+        $this->ingest->ingest($this->adapter->row('15'));
+        afinaSiteZone('Pacific/Kiritimati');
+        $kept = new DateTimeImmutable('2027-01-11T00:00:00Z');
+
+        expect($this->adapter->get('15')->createdAt)->toBe('2027-01-11T00:00:00.000Z')
+            ->and(($this->ids)(new OrderQuery(createdFrom: $kept, createdBefore: $kept->modify('+1 second'))))->toBe(['15'])
+            ->and(($this->ids)(new OrderQuery(createdBefore: $kept)))->toBe([]);
+    });
+
+    it('remembers the time of the shop once its migration ran', function () {
+        $migration = require afinaPath('database/migrations/2027_01_21_000002_add_afina_source_state_local_created_at.php');
+        $migration->down();
+        afinaSiteZone('Europe/Bratislava');
+        ($this->order)(15, '2027-01-10 12:00:00');
+        $this->ingest->ingest($this->adapter->row('15'));
+        $before = $this->adapter->get('15')->revision;
+        $migration->up();
+        $migration->up();
+        $unchanged = $this->ingest->ingest($this->adapter->row('15'));
+
+        expect([$before, $unchanged])->toBe([1, null])
+            ->and(DB::table('afina_source_state')->value('local_created_at'))->toBe('2027-01-10 12:00:00');
+    });
+
     it('reads the creation time of an order it never recorded, or whose snapshot was erased', function () {
         afinaSiteZone('Europe/Bratislava');
         ($this->order)(15, '2027-01-01 00:30:00');

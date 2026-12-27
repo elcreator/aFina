@@ -83,7 +83,8 @@ change of the zone cannot end the lease early only if the package writes both co
 - **Refund requests** keep when they were made and decided the same way (`created_ts`, `decided_ts` of `afina_refund_requests`),
   with the zone of the request in `day_zone`: migration `2027_01_21_000001_add_afina_finance_refund_request_seconds`. Until it
   ran, requests work as before.
-- **Orders of the shop** store their creation time without a zone. aFina keeps the one it first recorded an order with, so the change
+- **Orders of the shop** store their creation time without a zone. aFina keeps the one it first recorded an order with, and the shop's
+  own text of it to notice an edit (migration `2027_01_21_000002_add_afina_source_state_local_created_at`), so the change
   publishes nothing and does not choose another document service. An erasure removes that time with the order's
   stored copy; such an order is read in the website's zone of now again.
 - **Not covered.** These still use the website's local time, so a change of the zone moves them by the difference:

@@ -30,7 +30,9 @@
 - Fixed: when aFina recorded or last changed a document, when its deadline was waived, when its personal data was erased and when a later reading was
   recorded were told off by the website's difference from UTC, one or two hours in Bratislava. No stored value is changed.
 - Fixed: after a change of the website's time zone an unchanged order was published again as `OrderUpdated` with another creation time, which
-  could also choose another version of the document service rules. An order keeps the creation time it was first recorded with.
+  could also choose another version of the document service rules. An order keeps the creation time it was first recorded with, unless
+  that time is edited in the shop, which is published as before. **Upgrade:** run migration
+  `2027_01_21_000002_add_afina_source_state_local_created_at`; until it ran, such an edit alone is not seen.
 - Fixed: `OrderQuery` with a period that begins or ends in the hour the clocks repeat could leave out orders of that hour. After a change of the
   website's time zone the period follows the creation time an order keeps.
 - Added: `EventTime::told()`, `Timestamp::fromLocal()`, `OrderSnapshot::withCreatedAt()` and `OrderIngest::recorded()`.
