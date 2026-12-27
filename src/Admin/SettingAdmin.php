@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Admin;
 
+use Elcreator\aFina\BuyerMail\BuyerMailSetting;
+use Elcreator\aFina\BuyerMail\MailTemplateSetting;
 use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
@@ -10,6 +12,7 @@ use Elcreator\aFina\Periods\AgentNoticeSetting;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Security\Actor;
 use Elcreator\aFina\Settings\EffectiveDate;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
@@ -258,7 +261,8 @@ final class SettingAdmin
     }
 
     /**
-     * Refuses an agent a mapping that is an accounting decision: to change it, plan it, take it back or withdraw its plan.
+     * Refuses an agent a mapping that is an accounting decision, and the e-mails to buyers: to change it, plan it, take it
+     * back or withdraw its plan. A preview is how it proposes a value.
      *
      * @param list<SettingKey> $keys
      */
@@ -268,6 +272,10 @@ final class SettingAdmin
             $kinds = $this->app->make(SettingKinds::class);
 
             foreach ($keys as $key) {
+                if (in_array($key->kind, [BuyerMailSetting::KIND, MailTemplateSetting::KIND], true) && Actor::isAgent($this->access->actorId())) {
+                    throw new SettingException(SettingException::PEOPLE_ONLY, 'Only a person decides which e-mails buyers get and what they say. Tell the owner the value you propose; they save it in the E-mail tab of the manager.', $key);
+                }
+
                 $kind = $key->kind === MappingSettingKind::KIND ? $kinds->get($key->kind) : null;
                 $kind instanceof MappingSettingKind && $kind->assertMayDecide($key, $this->access->actorId());
             }

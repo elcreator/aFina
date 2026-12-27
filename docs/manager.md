@@ -77,7 +77,9 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   cannot send, orders that are never e-mailed, an empty site sender address); and aFina's texts per purpose and language in
   the CMS's editor (a plain textarea without one), with placeholders, a sample preview, the default text back and a test
   e-mail that goes only to the signed-in manager's own address. Changes go through the settings' preview and history
-  (afina_manage; a viewer reads). See [E-mailing the buyer](integration/buyer-mail.md).
+  (afina_manage; a viewer reads). The log lists every e-mail with its order, document, sender, masked address and how it ended or
+  why it was not sent; the Documents tab shows the ones of a document. *Send again* sends one more, after a confirmation, and
+  *It was sent* closes the question about an unclear one. See [E-mailing the buyer](integration/buyer-mail.md#sending-again).
 - **Setting history**: the changes of connection settings and mappings that wait for their business day or for a
   decision, and the latest ones with who made them and why; a change opens to its difference and versions and can be
   taken back. The connection and mapping forms show a preview of what changes and who is affected before they save,

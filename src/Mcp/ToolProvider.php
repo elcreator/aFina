@@ -27,6 +27,7 @@ final class ToolProvider implements Contract
         Tools\SetupTool::class, Tools\AdviceRecordTool::class, Tools\AdviceAskTool::class, Tools\AdviceAnswersTool::class, Tools\AdviceReviewTool::class,
         Tools\SettingPreviewTool::class, Tools\SettingApplyTool::class, Tools\SettingPlanTool::class, Tools\SettingCancelTool::class, Tools\SettingRevertTool::class, Tools\SettingHistoryTool::class,
         Tools\ProfileListTool::class,
+        Tools\BuyerMailsTool::class, Tools\BuyerMailProposeTool::class,
     ];
 
     public const SCOMMERCE = [Tools\PaymentMethodsTool::class, Tools\PaymentMethodAddTool::class];

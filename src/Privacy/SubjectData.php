@@ -553,9 +553,12 @@ final class SubjectData
             }
 
             foreach ($rows['buyer_mails'] as $mail) {
-                $row = $db->table(BuyerMails::TABLE)->where('id', $mail['id']);
-                (clone $row)->where('status', BuyerMail::WAITING)->update(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'settled_ts' => $now->getTimestamp()]);
-                $row->update(['address_masked' => null, 'address_hash' => null] + (array_key_exists('review_reason', $mail) ? ['review_reason' => null] : []));
+                $resends = array_key_exists('resent_ts', $mail);
+                // Also one that a person has sent again since the rows were read.
+                $row = $db->table(BuyerMails::TABLE)->where(static fn (Builder $q) => $q->where('id', $mail['id'])->when($resends, static fn (Builder $q) => $q->orWhere('resend_of', $mail['uuid'])));
+                (clone $row)->update(['address_masked' => null, 'address_hash' => null] + (array_key_exists('review_reason', $mail) ? ['review_reason' => null] : [])
+                    + ($resends ? ['resend_reason' => null, 'erased_ts' => $now->getTimestamp()] + BuyerMails::NO_PROPOSAL : []));
+                $row->where('status', BuyerMail::WAITING)->update(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'settled_ts' => $now->getTimestamp()]);
                 $summary['buyer_mails']++;
             }
 

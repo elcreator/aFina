@@ -754,7 +754,13 @@ final class Operations
     /** The E-mail tab and its test e-mail, with this manager, channel and gate. */
     public function buyerMailAdmin(): BuyerMailAdmin
     {
-        return new BuyerMailAdmin($this->app, $this->access, $this->gate);
+        return new BuyerMailAdmin($this->app, $this->access, $this->gate, $this->buyerMailLog());
+    }
+
+    /** The log of e-mails to buyers, sending one again and proposing it, with this manager, channel and gate. */
+    public function buyerMailLog(): BuyerMailLog
+    {
+        return new BuyerMailLog($this->app, $this->access, $this->logger(), $this->gate);
     }
 
     /** Previewing, dating, applying and taking back changes of settings, and their history, with this manager, channel and gate. */
@@ -1425,6 +1431,7 @@ final class Operations
         $personal = $this->access->channel === Access::MANAGER && $this->access->can(Permissions::DOCUMENTS);
         // On the manager pages only: agents see no corrections yet.
         $corrections = $this->access->channel === Access::MANAGER ? $this->correctionAdmin()->of($documents, $ids, $personal) : null;
+        $emails = $this->access->channel === Access::MANAGER ? $this->buyerMailLog()->ofDocuments(array_values($uuids)) : null;
         $queries = $this->app->make(DocumentQueries::class);
         $connections = [];
 
@@ -1449,7 +1456,7 @@ final class Operations
             ] + $d->toArray($personal) + ($personal && ($buyerLink = BuyerLink::opened($d->id, $buyerLinks[$d->id])) !== null ? ['buyer_link' => $buyerLink] : []) + $this->links($connections[$d->connectionId] ?? null, $d) + [
                 'observations' => array_map(static fn (RecordedObservation $o) => $o->toArray($personal), $observed[$ids[$d->id]] ?? []),
                 'followed_by' => $followers[$d->id] ?? [],
-            ] + ($corrections === null ? [] : ['corrections' => $corrections[$d->id] ?? null]) + [
+            ] + ($corrections === null ? [] : ['corrections' => $corrections[$d->id] ?? null]) + ($emails === null ? [] : ['emails' => $emails[$d->id] ?? []]) + [
                 'history' => array_map(static fn (StatusReport $r) => [
                     'dimension' => $r->dimension,
                     'status' => $r->status,

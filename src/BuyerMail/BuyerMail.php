@@ -69,6 +69,7 @@ final readonly class BuyerMail
      * @param ?\DateTimeImmutable $dueAt when to ask again while it waits, UTC
      * @param ?\DateTimeImmutable $settledAt when it was sent, refused, skipped or became unconfirmed, UTC
      * @param bool $paid whether the package told that the invoice is paid
+     * @param ?string $resendOf the e-mail that a person has sent again with this one; null for the first
      */
     public function __construct(
         public string $id,
@@ -89,6 +90,7 @@ final readonly class BuyerMail
         public ?string $addressMasked = null,
         public int $attempts = 0,
         public bool $paid = false,
+        public ?string $resendOf = null,
     ) {
     }
 
@@ -107,6 +109,7 @@ final readonly class BuyerMail
         return new self((string) $row->uuid, new OrderIdentity((string) $row->environment, (string) $row->source, (string) $row->local_id, (string) $row->local_type),
             (string) $row->purpose, (string) $row->occasion, (string) $row->provider, (string) $row->connection_id, $text($row->sender), (string) $row->status,
             $text($row->reason), $text($row->error_code), (int) $row->setting_version, $at($row->happened_ts), EventTime::zoneOf($row), $at($row->due_ts),
-            $at($row->settled_ts), $text($row->address_masked), (int) $row->attempts, ($row->paid_ts ?? null) !== null);
+            $at($row->settled_ts), $text($row->address_masked), (int) $row->attempts, ($row->paid_ts ?? null) !== null,
+            ($row->resend_of ?? '') === '' ? null : (string) $row->resend_of);
     }
 }

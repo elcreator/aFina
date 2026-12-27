@@ -18,6 +18,7 @@ use Elcreator\aFina\Documents\RecordedObservation;
 use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\Erasures;
+use Elcreator\aFina\Security\Actor;
 use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
@@ -30,11 +31,14 @@ use Illuminate\Support\Str;
  * sent(), refused() or unknown(). The settings are read once, when the row is made. See docs/integration/buyer-mail.md.
  *
  * The unique key of the row lets one decision count, and the conditional update in claim() lets one worker send. A
- * claim that nobody reported in time becomes unconfirmed and is never handed out again.
+ * claim that nobody reported in time becomes unconfirmed and is never handed out again. Only a person has one sent
+ * again (resend()), as a row of its own.
  */
 final class BuyerMails
 {
     public const TABLE = 'afina_buyer_mails';
+    /** The one the latest migration adds last. @internal */
+    public const LAST_COLUMN = 'resent_ts';
 
     /** What happened longer ago is history and is not e-mailed. */
     public const HISTORY_SECONDS = 7 * 86400;
@@ -56,6 +60,15 @@ final class BuyerMails
 
     /** The states in which the buyer got the e-mail, will get it, or may have got it. */
     private const LIVE = [BuyerMail::WAITING, BuyerMail::SENDING, BuyerMail::SENT, BuyerMail::UNCONFIRMED];
+
+    /**
+     * Reasons not to send that a person may overrule. Not `off` and `no_sender`: such a row does not tell whether a person
+     * made the document, which is never e-mailed.
+     */
+    private const OVERRULED = [BuyerMail::HISTORY, BuyerMail::TOO_LATE, BuyerMail::NO_ADDRESS];
+
+    /** The columns of a proposal that is settled. */
+    public const NO_PROPOSAL = ['proposed_ts' => null, 'proposed_by' => null, 'proposed_reason' => null];
 
     public function __construct(
         private BuyerMailSetting $settings,
@@ -260,7 +273,7 @@ final class BuyerMails
     /** The service took the e-mail. Also counts after the claim became unconfirmed. Null for an unknown id. */
     public function sent(string $id, string $token): ?BuyerMail
     {
-        return $this->report($id, $token, [BuyerMail::SENDING, BuyerMail::UNCONFIRMED], ['status' => BuyerMail::SENT, 'reason' => null, 'error_code' => null]);
+        return $this->report($id, $token, [BuyerMail::SENDING, BuyerMail::UNCONFIRMED], ['status' => BuyerMail::SENT, 'reason' => null, 'error_code' => null] + self::NO_PROPOSAL);
     }
 
     /**
@@ -287,6 +300,104 @@ final class BuyerMails
     public function unknown(string $id, string $token, string $code = ''): ?BuyerMail
     {
         return $this->report($id, $token, [BuyerMail::SENDING], ['status' => BuyerMail::UNCONFIRMED, 'reason' => BuyerMail::NO_ANSWER, 'error_code' => $code === '' ? null : self::code($code)]);
+    }
+
+    /**
+     * A person has an e-mail sent again: a new row, sent like any other, that names this one. The current settings say who
+     * sends. Each e-mail is sent again once; after that the new one is.
+     *
+     * @throws BuyerMailException why it is not sent again, for a person to read
+     */
+    public function resend(string $id, string $actor, string $reason = ''): BuyerMail
+    {
+        if (Actor::isAgent($actor)) {
+            throw new BuyerMailException('Only a person has an e-mail sent again.');
+        }
+
+        $sender = $this->resendSender($id);
+        $new = (string) Str::uuid();
+        $this->db()->transaction(function () use ($id, $new, $sender, $actor, $reason): void {
+            $row = $this->table()->where('uuid', $id)->lockForUpdate()->first();
+            $now = self::now();
+
+            // The state it was looked at in is the one that is closed, so a second click finds nothing to do.
+            if ($row === null || !self::repeatable($row)
+                || $this->table()->where('uuid', $id)->where('status', $row->status)->whereNull('resent_ts')->update(['resent_ts' => $now] + self::NO_PROPOSAL) !== 1
+                || $this->table()->insertOrIgnore([
+                    'uuid' => $new, 'resend_of' => $id, 'resend_by' => mb_strcut($actor, 0, 64), 'resend_reason' => $reason === '' ? null : mb_strcut($reason, 0, 2000),
+                    'status' => BuyerMail::WAITING, 'sender' => $sender['sender'], 'setting_version' => $sender['version'],
+                    'decided_ts' => $now, 'due_ts' => $now, 'give_up_ts' => $now + self::GIVE_UP_SECONDS,
+                ] + array_intersect_key((array) $row, array_flip(['environment', 'source', 'local_type', 'local_id', 'purpose', 'occasion', 'provider', 'connection_id',
+                    'happened_ts', 'day_zone', 'day_zone_from', 'paid_ts']))) !== 1) {
+                throw new BuyerMailException('The e-mail changed meanwhile. Look at it again.');
+            }
+        });
+
+        return $this->find($new) ?? throw new BuyerMailException('The e-mail was not stored.');
+    }
+
+    /**
+     * Keeps the proposal of an agent to send an e-mail again, for a person to decide in Reviews. It replaces the one before.
+     *
+     * @throws BuyerMailException why it cannot be sent again
+     */
+    public function proposeResend(string $id, string $actor, string $reason): void
+    {
+        $this->resendSender($id);
+
+        if ($this->table()->where('uuid', $id)->whereNull('resent_ts')->whereNull('erased_ts')->update([
+            'proposed_ts' => self::now(), 'proposed_by' => mb_strcut($actor, 0, 64), 'proposed_reason' => mb_strcut($reason, 0, 2000),
+        ]) !== 1) {
+            throw new BuyerMailException('The e-mail changed meanwhile. Look at it again.');
+        }
+    }
+
+    /**
+     * Whether a person may be offered to send it again, by its row alone; resend() checks the rest.
+     *
+     * @internal
+     */
+    public static function repeatable(object $row): bool
+    {
+        return $row->resent_ts === null && $row->erased_ts === null && $row->local_type === 'order' && match ($row->status) {
+            BuyerMail::SENT, BuyerMail::UNCONFIRMED, BuyerMail::FAILED => true,
+            BuyerMail::SKIPPED => in_array($row->reason, self::OVERRULED, true),
+            default => false,
+        };
+    }
+
+    /**
+     * Who would send it now.
+     *
+     * @return array{on: bool, sender: string, version: int}
+     * @throws BuyerMailException
+     */
+    private function resendSender(string $id): array
+    {
+        $mail = $this->find($id) ?? throw new BuyerMailException('There is no such e-mail.');
+        $row = $this->table()->where('uuid', $id)->first();
+        $document = $mail->purpose === BuyerMail::PAYMENT_THANKS ? null : $this->documents->find($mail->occasion);
+        $set = $this->settings->of($mail->order->environment, $mail->purpose);
+        $service = $this->senders->get($mail->provider);
+        $why = match (true) {
+            $row === null || !self::repeatable($row) => match (true) {
+                ($row->resent_ts ?? null) !== null => 'It was sent again already. Look at the newer e-mail.',
+                ($row->erased_ts ?? null) !== null => 'The data of the buyer was erased.',
+                in_array($mail->status, [BuyerMail::WAITING, BuyerMail::SENDING], true) => 'It is still being sent.',
+                default => 'An e-mail that was not sent for this reason cannot be sent by hand.',
+            },
+            $this->barred($mail->order, $document?->provider) => 'The service that issues for this order delivers its documents itself, so its buyers get no e-mails.',
+            $mail->purpose !== BuyerMail::PAYMENT_THANKS && ($document === null || self::gone($document) || $this->seenGone($document->id)) => 'The document is cancelled, deleted or restricted.',
+            $mail->purpose === BuyerMail::PAYMENT_THANKS && $this->invoiceMailed($mail->order) => 'The invoice of the order is e-mailed, so there is no separate thanks.',
+            !$set['on'] || $set['sender'] === null => 'This kind of e-mail is off or has no sender. Set it in the E-mail tab first.',
+            $set['sender'] === BuyerMail::AFINA => null,
+            // Its package would never ask for the new row by itself.
+            !$service instanceof SendsBuyerMail => 'The service ' . $mail->provider . ' cannot be asked to send it again. Send it from the service itself.',
+            ($problem = $this->problem($mail->order->environment, $mail->provider, $mail->connectionId, $mail->purpose)) !== null => "The service {$mail->provider} cannot send it: {$problem}.",
+            default => null,
+        };
+
+        return $why === null ? $set : throw new BuyerMailException($why);
     }
 
     /** What was decided about an e-mail and how it ended; null for an unknown id. */
@@ -323,7 +434,7 @@ final class BuyerMails
 
     public function installed(): bool
     {
-        return $this->db()->getSchemaBuilder()->hasColumn(self::TABLE, 'paid_ts');
+        return $this->db()->getSchemaBuilder()->hasColumn(self::TABLE, self::LAST_COLUMN);
     }
 
     /** The address with only the first character of its name, as the log shows it. */
@@ -341,7 +452,7 @@ final class BuyerMails
     private function decide(OrderIdentity $order, OrderSnapshot $snapshot, string $purpose, string $occasion, string $provider, string $connectionId, \DateTimeInterface $happenedAt,
         ?string $zone, int $giveUp, ?int $paidBy, \Closure $skip, ?bool $paid = false): BuyerMail
     {
-        $key = $order->toArray() + ['purpose' => $purpose, 'occasion' => $occasion];
+        $key = $order->toArray() + ['purpose' => $purpose, 'occasion' => $occasion, 'resend_of' => ''];
         $row = $this->table()->where($key)->first();
 
         if ($row !== null) {
@@ -377,7 +488,9 @@ final class BuyerMails
         $id = (string) $row->uuid;
 
         if ($paid === true || ($paid === null && $paidBy === null && $row->reason === BuyerMail::AWAITS_PAYMENT)) {
-            $this->table()->where('uuid', $id)->whereNull('paid_ts')->update(['paid_ts' => self::now()]);
+            // Also for those sent again.
+            $this->table()->where(array_intersect_key((array) $row, array_flip(['environment', 'source', 'local_type', 'local_id', 'purpose', 'occasion'])))
+                ->whereNull('paid_ts')->update(['paid_ts' => self::now()]);
         }
 
         if ($row->status === BuyerMail::WAITING && $row->reason === BuyerMail::AWAITS_PAYMENT && $paidBy === null) {
@@ -385,7 +498,7 @@ final class BuyerMails
         } elseif ($row->status === BuyerMail::FAILED && $row->reason === BuyerMail::SERVICE_CANNOT && (int) $row->give_up_ts > self::now()
             && $this->problem((string) $row->environment, $provider, $connectionId, (string) $row->purpose) === null) {
             // Nothing was sent. The plan was raised meanwhile, or it is another package's turn; claim() checks the rest.
-            $this->table()->where('uuid', $id)->where('status', BuyerMail::FAILED)->where('reason', BuyerMail::SERVICE_CANNOT)->update([
+            $this->table()->where('uuid', $id)->where('status', BuyerMail::FAILED)->where('reason', BuyerMail::SERVICE_CANNOT)->whereNull('resent_ts')->update(self::NO_PROPOSAL + [
                 'status' => BuyerMail::WAITING, 'reason' => null, 'error_code' => null, 'settled_ts' => null, 'provider' => $provider, 'connection_id' => $connectionId,
                 'due_ts' => max(self::now(), $paidBy ?? 0),
             ]);

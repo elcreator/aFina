@@ -459,15 +459,18 @@ it('works without its table and creates it once', function () {
     $migration = require afinaPath('database/migrations/2027_01_27_000001_create_afina_buyer_mails.php');
     $migration->up();
 
-    // Packages are told to wait until the second migration ran too.
+    // Packages are told to wait until the later migrations ran too.
     expect($this->mails->documentIssued($id, afinaMailOrder())->reason)->toBe(BuyerMail::NOT_READY);
 
     $more = require afinaPath('database/migrations/2027_01_28_000001_add_sending_to_afina_buyer_mails.php');
     Schema::table(BuyerMails::TABLE, static fn ($table) => $table->bigInteger('reviewed_ts')->nullable()); // a run that stopped halfway
     $more->up();
+    expect($this->mails->documentIssued($id, afinaMailOrder())->reason)->toBe(BuyerMail::NOT_READY);
+    $resend = require afinaPath('database/migrations/2027_01_30_000001_add_resend_to_afina_buyer_mails.php');
+    $resend->up();
     $this->mails->documentIssued($id, afinaMailOrder());
 
-    foreach ([$migration, $more] as $again) {
+    foreach ([$migration, $more, $resend] as $again) {
         $again->up();
         $again->down();
     }

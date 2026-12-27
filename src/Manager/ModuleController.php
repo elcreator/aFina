@@ -9,6 +9,7 @@ use Elcreator\aFina\Admin\ConnectionAdmin;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\BuyerMail\BuyerMail;
+use Elcreator\aFina\BuyerMail\BuyerMailReviews;
 use Elcreator\aFina\BuyerMail\BuyerMailSetting;
 use Elcreator\aFina\BuyerMail\MailTemplateSetting;
 use Elcreator\aFina\Delivery\DeliveryLane;
@@ -49,7 +50,7 @@ final class ModuleController
         'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
         'documents' => ['order', 'number', 'deadline', 'changed', 'page'],
         'issuers' => ['environment', 'edit', 'order'],
-        'email' => ['purpose', 'language'],
+        'email' => ['purpose', 'language', 'log_environment', 'log_purpose', 'log_status', 'log_order', 'log_document', 'page'],
         'obligations' => ['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'],
         'settings' => ['before', 'change'],
         'reviews' => ['source', 'code', 'page', 'case', 'details_page'],
@@ -72,7 +73,7 @@ final class ModuleController
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy',
-        'buyer_mail_test_sent'];
+        'buyer_mail_test_sent', 'buyer_mail_resent', 'buyer_mail_was_sent'];
 
     public function index(Request $request): HttpResponse
     {
@@ -491,6 +492,22 @@ final class ModuleController
     {
         return $this->change($request, 'email', static fn (Operations $o, array $in) => [
             $o->buyerMailAdmin()->test(self::pick($in, ['purpose', 'language'])), 'buyer_mail_test_sent',
+        ]);
+    }
+
+    public function emailResend(Request $request): HttpResponse
+    {
+        return $this->change($request, 'email', static fn (Operations $o, array $in) => [
+            $o->buyerMailLog()->resend(self::pick($in, ['mail', 'reason', 'confirm'])), 'buyer_mail_resent', null, ['page' => null], 'af-mail-log',
+        ]);
+    }
+
+    /** Closes the review of an unclear e-mail from the log. */
+    public function emailWasSent(Request $request): HttpResponse
+    {
+        return $this->change($request, 'email', static fn (Operations $o, array $in) => [
+            $o->reviewAct(['source' => BuyerMailReviews::KEY, 'id' => self::scalar($in['mail'] ?? ''), 'action' => BuyerMailReviews::WAS_SENT] + self::pick($in, ['reason', 'confirm'])),
+            'buyer_mail_was_sent', null, [], 'af-mail-log',
         ]);
     }
 

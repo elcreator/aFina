@@ -184,8 +184,20 @@ log it. Load the order anew, so that a corrected address counts.
 | `refused($id, $token, 'CODE', $retryAt)` | It refused for certain, nothing was sent. With `$retryAt` you may claim it again from then on; without, it is `failed`. |
 | `unknown($id, $token, 'CODE')` | The answer was lost. It becomes `unconfirmed` and is never handed out again. |
 
-A claim not reported within 15 minutes becomes `unconfirmed` too. A person then says in Reviews whether it was sent; aFina does not send it again. If you find proof later, `sent()` with the same token still counts.
+A claim not reported within 15 minutes becomes `unconfirmed` too. A person then says in Reviews whether it was sent, or has it [sent again](#sending-again); aFina does not send it again by itself. If you find proof later, `sent()` with the same token still counts.
 Codes hold no personal data; free text is stored as `UNREADABLE_CODE`.
+
+## Sending again
+
+A person can have an e-mail sent again in the E-mail tab or in Reviews, also one that failed, was too late, was history or had no
+address. An agent only proposes it. It is a new e-mail with an id of its own, and `$mail->resendOf` names the first; `documentIssued()` and
+`paymentCaptured()` keep answering with the first. Who sends is what the settings say now.
+
+If your service is to send, aFina [calls it](#the-sender) (`SendsBuyerMail`); a package that only comes back by itself is not asked. Do
+not refuse it because the document was e-mailed before: tell the two apart by the id of the claim.
+
+Not sent again: an e-mail about a cancelled document, an order whose issuer wants no e-mails, a document a person made in the
+service, an e-mail decided while its purpose was off, a thanks for a payment whose invoice is e-mailed, and any after an erasure.
 
 aFina keeps the address masked and as a keyed hash, only for e-mails that are to be sent or were claimed, and
 [an erasure](../privacy.md) removes both.

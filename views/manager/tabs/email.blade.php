@@ -81,6 +81,8 @@
 @endif
 <p class="af-note">{{ $ui->t('ui_mail_account_note') }}</p>
 
+@include('aFina::manager.partials.buyer-mail-log', ['log' => $data['log'] ?? null])
+
 <h2 id="af-mail-texts">{{ $ui->t('ui_mail_texts') }}</h2>
 <p class="af-note">{{ $ui->t('ui_mail_texts_note') }}</p>
 <form class="af-filters" method="get" action="{{ $ui->moduleUrl }}#af-mail-texts">
