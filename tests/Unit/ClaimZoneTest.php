@@ -10,6 +10,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerException;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
+use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Support\EventTime;
 use Illuminate\Container\Container;
@@ -157,6 +158,23 @@ describe('the lease of a webhook receipt', function () {
             ->and(($this->row)()->lease_token)->toBe('held');
     })->with(['stale seconds' => [1798750000], 'no seconds' => [null]]);
 
+    it('does not hold up later receipts when it still runs by one of the columns', function () {
+        afinaSiteZone('Europe/Bratislava');
+        $held = array_map(fn (int $n) => ($this->receipt)(['provider_event_id' => 'evt_held_' . $n, 'lease_until' => Carbon::now()->addSeconds(60),
+            'lease_until_ts' => 1798750000]), [1, 2, 3]);
+        $due = array_map(fn (int $n) => ($this->receipt)(['provider_event_id' => 'evt_due_' . $n, 'status' => ReceiptProcessor::RECEIVED,
+            'lease_token' => null, 'attempts' => 0, 'next_at' => Carbon::now()]), [1, 2, 3]);
+        $attempts = static fn (array $ids): array => DB::table(ReceiptProcessor::TABLE)->whereIn('id', $ids)->orderBy('id')->pluck('attempts')
+            ->map(static fn ($n) => (int) $n)->all();
+
+        expect($this->processor->processDue(2))->toBe(2)
+            ->and($attempts($due))->toBe([1, 1, 0])
+            ->and($this->processor->processDue(2))->toBe(1)
+            ->and($attempts($due))->toBe([1, 1, 1])
+            ->and($attempts($held))->toBe([1, 1, 1])
+            ->and(DB::table(ReceiptProcessor::TABLE)->where('lease_token', 'held')->count())->toBe(3);
+    });
+
     it('lasts its whole time across the repeated hour', function () {
         // Only here: in the other zones a mocked clock is an hour late in the first pass. EventTimeTest reads all three.
         [$zone, $utc] = ['America/New_York', '2026-11-01T05:58:00Z'];
@@ -188,6 +206,26 @@ describe('the lease of a webhook receipt', function () {
         expect($this->processor->processDue())->toBe(1)
             ->and(($this->row)()->status)->toBe('done');
     });
+
+    it('quarantines a retry with another body when the migration has not run, and an operator can close it', function (string $decision) {
+        $payment = afinaFinancePay();
+        $migration = require afinaPath(AFINA_RECEIPT_ZONE_MIGRATION);
+        $migration->down();
+
+        try {
+            expect(afinaFinanceDeliver(afinaFinanceBody('evt_early', 'payment.captured', $payment))->status)->toBe(200)
+                ->and(afinaFinanceDeliver(afinaFinanceBody('evt_early', 'payment.captured', $payment, ['amount_minor' => 1])))
+                ->toMatchObject(['status' => 200, 'outcome' => 'quarantined'])
+                ->and(($this->row)())->toMatchObject(['status' => 'quarantined', 'last_error_code' => 'body_hash_mismatch', 'lease_token' => null, 'lease_until' => null]);
+
+            $quarantine = Container::getInstance()->make(ReceiptQuarantine::class);
+            $decision === 'dismissed' ? $quarantine->dismiss((int) ($this->row)()->id, 'operator', 'Sent twice') : $quarantine->replay((int) ($this->row)()->id, 'operator');
+
+            expect(($this->row)()->status)->toBe($decision);
+        } finally {
+            $migration->up();
+        }
+    })->with(['dismissed', 'retry']);
 
     it('writes both columns when it claims', function () {
         afinaSiteZone('Europe/Bratislava');
