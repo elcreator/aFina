@@ -1030,7 +1030,9 @@ final class ConnectionManager
 
                 return $fail('is a whole number');
             case 'enum':
-                return is_string($value) && in_array($value, $field->options, true) ? $value : $fail('is one of: ' . implode(', ', $field->options));
+                return is_string($value) && in_array($value, $field->options, true) ? $value : $fail(count($field->options) > 50
+                    ? 'is one of the ' . count($field->options) . ' values the form lists, such as ' . $field->options[0]
+                    : 'is one of: ' . implode(', ', $field->options));
             default:
                 if (!is_string($value) && !is_int($value) && !is_float($value)) {
                     return $fail('is text');
