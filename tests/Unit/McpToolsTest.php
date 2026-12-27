@@ -701,7 +701,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(55)
+    expect(count(array_unique($names)))->toBe(57)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 
