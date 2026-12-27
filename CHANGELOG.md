@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: aFina decides which e-mails the buyer gets about invoices, proformas, corrections and payments, who sends each and that it is sent
+  once. A package whose service can e-mail buyers asks `BuyerMail\BuyerMails` first ([E-mailing the buyer](docs/integration/buyer-mail.md)); one that does
+  not works as before. The setting `buyer_mail`, one per environment, has everything off by default, and only a person applies it. aFina sends no such
+  e-mail itself yet. `afina:subject:find|export|erase` cover the ledger as `buyer_mails`. **Upgrade:** run migration
+  `2027_01_27_000001_create_afina_buyer_mails`; until it ran, packages that ask are told not to send.
 - Fixed: after a change of the website's time zone a refund was told at another time, and one the provider keeps pending looked older or
   younger than it was, so it could be handed to an operator too early. When a refund was recorded is also kept as UTC seconds
   (`created_ts`), with its zone (`day_zone`). `afina.payment.list` and the Payments tab tell it as `zone` and `zone_from`. A day of
