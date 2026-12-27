@@ -72,7 +72,7 @@ $this->whenResolved(BuyerMailSenders::class, static fn (BuyerMailSenders $sender
 When the shop chose `service` and yours cannot send, the e-mail is `failed` with your code. aFina never sends instead.
 
 An issuer that delivers its documents in another way and wants no e-mails about its orders also implements
-`BarsBuyerMail` on its [`DocumentIssuer`](document-issuer.md#the-issuer) and answers false. `efaktura` counts as such an issuer unless it says otherwise.
+`DeclaresBuyerMail` on its [`DocumentIssuer`](document-issuer.md#the-issuer) and answers false. `efaktura` counts as such an issuer unless it says otherwise.
 
 ## A document or a payment
 
@@ -99,7 +99,7 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
   e-mails on, aFina then expects one if a service issues for the order.
 
 `$mail->status` is `waiting` when the e-mail is to be sent. `$mail->isFor('example')` tells that your service is to send it,
-`$mail->dueAt` from when. Otherwise do not send; `$mail->reason` tells why:
+`$mail->dueAt` from when: come back yourself then, aFina does not wake your package. Otherwise do not send; `$mail->reason` tells why:
 
 | `reason` | Meaning |
 | --- | --- |

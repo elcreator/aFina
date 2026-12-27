@@ -29,7 +29,7 @@ return new class extends Migration {
             $table->string('purpose', 32); // invoice|proforma|correction|payment_thanks
             IdentityCollation::apply($table->string('occasion', 191), $driver); // the aFina document, or the payment for payment_thanks
             $table->string('provider', 64); // the service of the document or payment
-            $table->string('connection_id', 36)->default('');
+            $table->string('connection_id', 64)->default(''); // as in afina_documents
             $table->string('sender', 16)->nullable(); // afina|service; null when nobody sends
             $table->string('status', 16); // waiting|sending|sent|skipped|failed|unconfirmed
             $table->string('reason', 64)->nullable();

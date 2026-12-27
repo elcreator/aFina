@@ -44,7 +44,7 @@ final class BuyerMails
     /** How long a claimed e-mail may take before it counts as unconfirmed. */
     public const LEASE_SECONDS = 900;
 
-    /** Issuers without {@see BarsBuyerMail} whose orders are not e-mailed about: they deliver the documents themselves. */
+    /** Issuers without {@see DeclaresBuyerMail} whose orders are not e-mailed about: they deliver the documents themselves. */
     public const NOT_MAILED = ['efaktura'];
 
     private const DOCUMENT_PURPOSES = [
@@ -141,8 +141,8 @@ final class BuyerMails
         $this->outsideTransactions();
 
         // MySQL would cut what is too long instead of refusing it.
-        if (!EventValidator::boundedString($paymentId, 1, 191) || preg_match(DocumentChange::PROVIDER, $provider) !== 1 || strlen($connectionId) > 36) {
-            throw new \InvalidArgumentException('A payment has an id of 1 to 191 characters, a provider id and a connection id of at most 36 bytes.');
+        if (!EventValidator::boundedString($paymentId, 1, 191) || preg_match(DocumentChange::PROVIDER, $provider) !== 1 || strlen($connectionId) > 64) {
+            throw new \InvalidArgumentException('A payment has an id of 1 to 191 characters, a provider id and a connection id of at most 64 bytes.');
         }
 
         $identity = OrderIdentity::of($order, $orderType);
@@ -189,6 +189,8 @@ final class BuyerMails
         $document = $mail->purpose === BuyerMail::PAYMENT_THANKS ? null : $this->documents->find($mail->occasion);
         $address = self::address($order);
         $why = match (true) {
+            // The order may have got its issuer since the decision.
+            $this->barred($mail->order, $document?->provider) => BuyerMail::ISSUER_BARS,
             $mail->purpose === BuyerMail::PAYMENT_THANKS => $this->invoiceMailed($mail->order) ? BuyerMail::INVOICE_COVERS : null,
             $document === null || self::gone($document) => BuyerMail::DOCUMENT_GONE,
             default => null,
@@ -355,7 +357,7 @@ final class BuyerMails
         foreach (array_unique(array_filter([$provider, $this->owner($order)])) as $issuer) {
             $registered = $this->registry->get($issuer);
 
-            if ($registered instanceof BarsBuyerMail ? !$registered->mailsBuyer() : in_array($issuer, self::NOT_MAILED, true)) {
+            if ($registered instanceof DeclaresBuyerMail ? !$registered->mailsBuyer() : in_array($issuer, self::NOT_MAILED, true)) {
                 return true;
             }
         }

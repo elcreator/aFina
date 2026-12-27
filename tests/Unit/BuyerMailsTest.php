@@ -5,7 +5,7 @@ require_once __DIR__ . '/../issuers.php';
 
 use Carbon\Carbon;
 use Elcreator\aFina\aFinaServiceProvider;
-use Elcreator\aFina\BuyerMail\BarsBuyerMail;
+use Elcreator\aFina\BuyerMail\DeclaresBuyerMail;
 use Elcreator\aFina\BuyerMail\BuyerMail;
 use Elcreator\aFina\BuyerMail\BuyerMailException;
 use Elcreator\aFina\BuyerMail\BuyerMails;
@@ -59,7 +59,7 @@ final class AfinaFakeMailSender implements BuyerMailSender
 }
 
 /** An issuer that says itself whether buyers get e-mails. */
-final class AfinaMailingIssuer implements DocumentIssuer, BarsBuyerMail
+final class AfinaMailingIssuer implements DocumentIssuer, DeclaresBuyerMail
 {
     public function __construct(private string $provider, private bool $mails)
     {
@@ -319,6 +319,17 @@ it('does not thank for a payment of an order whose issuer keeps buyers from e-ma
     expect(($this->thanks)()->reason)->toBe(BuyerMail::ISSUER_BARS);
 });
 
+it('does not thank when such an issuer took the order after the decision', function () {
+    afinaMailSettings(['payment_thanks' => ['on' => true, 'sender' => 'service']]);
+    $mail = ($this->thanks)();
+    $this->app->make(IssuerRegistry::class)->register(new AfinaFakeIssuer('efaktura'));
+    AfinaIssuerRules::test(['provider' => 'efaktura']);
+    $this->issuers->claim(afinaMailOrder(), 'efaktura');
+
+    expect($mail->status)->toBe(BuyerMail::WAITING)->and($this->mails->claim($mail->id, 'fakturoid', afinaMailOrder()))->toBeNull()
+        ->and($this->mails->find($mail->id)->reason)->toBe(BuyerMail::ISSUER_BARS);
+});
+
 it('waits an hour for an invoice to be paid, or until it is', function () {
     afinaMailSettings(AFINA_MAILS_BY_SERVICE);
     $claim = fn (BuyerMail $mail) => $this->mails->claim($mail->id, 'fakturoid', afinaMailOrder());
@@ -418,11 +429,11 @@ it('holds the longest values in its columns', function () {
     $provider = 'p' . str_repeat('x', 63);
     $this->app->make(BuyerMailSenders::class)->register(new AfinaFakeMailSender($provider));
     $payment = str_repeat('é', 191);
-    $mail = $this->mails->paymentCaptured($payment, afinaMailOrder(str_repeat('9', 191), $address), $provider, str_repeat('c', 36), Carbon::now(), invoiceFollows: false, zone: 'America/Argentina/ComodRivadavia');
+    $mail = $this->mails->paymentCaptured($payment, afinaMailOrder(str_repeat('9', 191), $address), $provider, str_repeat('c', 64), Carbon::now(), invoiceFollows: false, zone: 'America/Argentina/ComodRivadavia');
     $claim = $this->mails->claim($mail->id, $provider, afinaMailOrder(str_repeat('9', 191), $address));
     $end = $this->mails->unknown($mail->id, $claim->token, str_repeat('E', 64));
 
-    expect($end)->toMatchObject(['occasion' => $payment, 'provider' => $provider, 'status' => BuyerMail::UNCONFIRMED, 'errorCode' => str_repeat('E', 64), 'zone' => 'America/Argentina/ComodRivadavia'])
+    expect($end)->toMatchObject(['occasion' => $payment, 'provider' => $provider, 'connectionId' => str_repeat('c', 64), 'status' => BuyerMail::UNCONFIRMED, 'errorCode' => str_repeat('E', 64), 'zone' => 'America/Argentina/ComodRivadavia'])
         ->and($end->addressMasked)->toBe('a***' . substr($address, 64))
         ->and(BuyerMails::masked('ž@' . str_repeat('b', 300)))->toStartWith('ž***@b')->toHaveLength(254);
 });

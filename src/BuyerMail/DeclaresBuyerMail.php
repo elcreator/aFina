@@ -7,7 +7,7 @@ namespace Elcreator\aFina\BuyerMail;
  * service that delivers its documents in another way, such as over Peppol, answers false. An issuer without this
  * interface is mailed for, except those named in {@see BuyerMails::NOT_MAILED}.
  */
-interface BarsBuyerMail
+interface DeclaresBuyerMail
 {
     /** Answered from local data. */
     public function mailsBuyer(): bool;
