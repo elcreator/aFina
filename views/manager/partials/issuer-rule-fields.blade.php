@@ -27,7 +27,8 @@
                 </select>
             </label>
         @else
-            @include('aFina::manager.partials.value-list', ['name' => $field, 'label' => $ui->t('ui_issuer_field_' . $field), 'value' => $value[$field] ?? '', 'options' => $lists[$field]])
+            @include('aFina::manager.partials.value-list', ['name' => $field, 'label' => $ui->t('ui_issuer_field_' . $field), 'value' => $value[$field] ?? '', 'options' => $lists[$field],
+                'other' => $field === 'domain' ? $ui->t('ui_issuer_other_domain') : null])
         @endif
     @endforeach
 </div>

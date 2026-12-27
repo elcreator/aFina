@@ -561,6 +561,8 @@ it('offers the countries, currencies and sites of a rule by name and posts them 
         ->and(substr_count($html, '<option value="UA">Ukraine (UA)</option>'))->toBe(3)
         ->and($html)->toContain('<option value="EUR">EUR')->toContain('<option value="default">default</option>')
         ->toContain('<option value="*">any known value</option>')
+        ->and(substr_count($html, '<option value="?">another site key…</option>'))->toBe(1)
+        ->and($html)
         // The posted field, in the form the rules read.
         ->toMatch('~<input type="text" name="country"[^>]*>~');
 

@@ -1,7 +1,8 @@
 {{--
     One condition of a rule: values chosen from a list, each shown as a tag that can be taken away. The text input is what
     is posted, separated by commas as before; without JavaScript it stays and can be typed into.
-    View data: $ui, $name, $label, $value (text), $options (text by value).
+    View data: $ui, $name, $label, $value (text), $options (text by value), $other (optional: text of the choice that
+    opens the input, for values the list may not know).
 --}}
 <div class="af-field" data-af-values>
     <span>{{ $label }}</span>
@@ -10,6 +11,7 @@
         <option value="" data-more="{{ $ui->t('ui_issuer_add_value') }}">{{ $ui->t('ui_issuer_unchecked') }}</option>
         <option value="*">{{ $ui->t('ui_issuer_any') }}</option>
         @foreach($options as $code => $text)<option value="{{ $code }}">{{ $text }}</option>@endforeach
+        @isset($other)<option value="?">{{ $other }}</option>@endisset
     </select>
     <span class="af-tags" data-remove="{{ $ui->t('ui_issuer_remove_value') }}"></span>
 </div>
@@ -33,8 +35,15 @@
                     return tag;
                 }));
             };
+            const parsed = () => input.value.split(/[\s,;]+/).filter(Boolean);
             const add = () => {
-                const values = input.value.split(/[\s,;]+/).filter((v) => v && v !== '*' && v.toLowerCase() !== select.value.toLowerCase());
+                if (select.value === '?') {
+                    select.value = '';
+                    input.hidden = false;
+                    input.focus();
+                    return;
+                }
+                const values = parsed().filter((v) => v !== '*' && v.toLowerCase() !== select.value.toLowerCase());
                 if (select.value) show(select.value === '*' ? ['*'] : [...values, select.value]);
             };
             // Letters typed on a closed list change it at every key ("u", "uk"): only Enter or leaving the field chooses then.
@@ -48,7 +57,8 @@
             select.addEventListener('blur', () => { typing = false; add(); });
             input.hidden = true;
             select.hidden = false;
-            show(input.value.split(/[\s,;]+/).filter(Boolean));
+            input.addEventListener('change', () => { input.hidden = true; show(parsed()); });
+            show(parsed());
         }));
     </script>
 @endonce

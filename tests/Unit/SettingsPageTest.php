@@ -298,8 +298,9 @@ it('offers the time zone of a planned change as a list, which the page carries o
 
     // Two forms in every row and the one for a new mapping.
     expect(substr_count($html, '<select name="time_zone" data-af-zones>'))->toBeGreaterThanOrEqual(5)
-        ->and($html)->not->toContain('<input type="text" name="time_zone"')
+        ->and(preg_replace('~<noscript>.*?</noscript>~s', '', $html))->not->toContain('<input type="text" name="time_zone"')
         ->and(substr_count($html, '<option value="America/Chicago">'))->toBe(1)
+        ->and(substr_count($html, '<noscript><input type="text" name="time_zone"'))->toBeGreaterThanOrEqual(5)
         ->and(substr_count($html, '<template id="af-zones">'))->toBe(1);
 });
 

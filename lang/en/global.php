@@ -669,6 +669,7 @@ return [
     'ui_issuer_buyer_consumer' => 'consumer',
     'ui_issuer_values_note' => 'Choose again to add another value to a condition; select a value to take it away. An empty condition is not checked.',
     'ui_issuer_unchecked' => 'not checked',
+    'ui_issuer_other_domain' => 'another site key…',
     'ui_issuer_add_value' => 'add another…',
     'ui_issuer_remove_value' => 'Remove :value',
     'ui_issuer_rule_not_connected' => 'This service has no connection that issues invoices: the orders of this rule wait for you.',
