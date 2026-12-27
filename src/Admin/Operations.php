@@ -1216,18 +1216,17 @@ final class Operations
             ->when(($payment = $this->text($a, 'payment', 36)) !== '', static fn ($q) => $q->where('p.uuid', $payment));
         $total = (clone $query)->count();
         $waiting = $this->db()->table('afina_refund_requests')->where('status', RefundRequestRecord::REQUESTED);
-        $cutoff = $now->copy()->subDays($oldDays);
         $ageOf = static fn (object $r): ?int => ($created = EventTime::told($r, 'created_at')) === null ? null
             : (int) Carbon::instance($created)->diffInSeconds($now, true);
         $isOld = static fn (?int $age): bool => $age !== null && $age > $oldDays * 86400;
 
         if (Schema::hasColumns('afina_refund_requests', ['created_ts', 'day_zone'])) {
             $dated = (clone $waiting)->whereNotNull('created_at');
-            // The few without seconds are read in the zone of each request, as their age below is.
-            $old = (clone $dated)->where('created_ts', '<', $cutoff->getTimestamp())->count()
+            // As the ages below: in days of 24 hours, also when the clocks change, and the few without seconds in the zone of each request.
+            $old = (clone $dated)->where('created_ts', '<', $now->getTimestamp() - $oldDays * 86400)->count()
                 + (clone $dated)->whereNull('created_ts')->get(['created_at', 'day_zone'])->filter(static fn (object $r) => $isOld($ageOf($r)))->count();
         } else {
-            $old = (clone $waiting)->where('created_at', '<', $cutoff)->count();
+            $old = (clone $waiting)->where('created_at', '<', $now->copy()->subDays($oldDays))->count();
         }
 
         // Raw SQL gets no table prefix of its own: the grammar names the alias as the query does (evo_q on Evolution).
