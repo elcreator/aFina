@@ -9,6 +9,7 @@ use Elcreator\aFina\Delivery\DeliveryAnswer;
 use Elcreator\aFina\Delivery\DeliveryException;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
@@ -165,9 +166,7 @@ beforeEach(function () {
     $this->ops = new DeliveryOperations();
 });
 
-afterEach(function () {
-    Carbon::setTestNow();
-});
+afterEach(fn () => afinaSiteZone(null));
 
 // ---------------------------------------------------------------- the outcome
 
@@ -259,6 +258,66 @@ it('wakes at the deadline, not after it, and goes dead when the consumer still p
 
     expect(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::DEAD)
         ->and(afinaParkRow('erp', $eventId)->error_code)->toBe('PARKED_EXPIRED');
+});
+
+it('keeps the times a consumer names in another zone, and its deadline when the website changes its zone', function (string $from, string $to) {
+    Carbon::setTestNow('2026-12-31T23:30:00Z');
+    afinaSiteZone($from);
+    $now = Carbon::now()->getTimestamp();
+    $utc = static fn (int $seconds) => new DateTimeImmutable('@' . ($now + $seconds));
+    ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_PAYMENT_RECORD', 'Not yet.', afinaParkSubject(), $utc(7200), wakeAt: $utc(1800)));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $worker->run();
+    $row = afinaParkRow('erp', $eventId);
+    $times = static fn (object $r) => [Carbon::parse($r->parked_at)->getTimestamp() - $now, Carbon::parse($r->parked_until)->getTimestamp() - $now];
+
+    // The older columns are in the website's local time, whatever zone the consumer used.
+    expect($times($row))->toBe([0, 7200])
+        ->and(Carbon::parse($row->next_at)->getTimestamp() - $now)->toBe(1800)
+        ->and([(int) $row->parked_ts - $now, (int) $row->parked_until_ts - $now])->toBe([0, 7200]);
+
+    afinaSiteZone($to);
+    afinaAdvance(3600);
+    DB::table('afina_deliveries')->update(['next_at' => Carbon::now()]);
+    $worker->run();
+    $park = (new DeliveryQueries())->find('erp', $eventId)->park;
+
+    expect(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)
+        ->and([$park->since->getTimestamp() - $now, $park->until->getTimestamp() - $now])->toBe([0, 7200])
+        ->and($times(afinaParkRow('erp', $eventId)))->toBe([0, 7200]);
+
+    afinaAdvance(3601);
+    DB::table('afina_deliveries')->update(['next_at' => Carbon::now()]);
+    $worker->run();
+
+    expect(afinaParkRow('erp', $eventId))->toMatchObject(['status' => DeliveryStatus::DEAD, 'error_code' => 'PARKED_EXPIRED']);
+})->with([
+    'east' => ['Europe/Bratislava', 'Asia/Tokyo'],
+    'further east' => ['America/New_York', 'Pacific/Auckland'],
+    'west' => ['Asia/Tokyo', 'Europe/Bratislava'],
+    'further west' => ['Pacific/Auckland', 'America/New_York'],
+]);
+
+it('gives a running delivery to no second worker when the website moves east, and gives it on once its lease ended', function () {
+    afinaSiteZone('Europe/Bratislava');
+    ($this->subscribe)('erp', fn () => DeliveryOutcome::succeeded());
+    ($this->publish)();
+    $first = ($this->worker)()->claimNext();
+    $row = DB::table('afina_deliveries')->first();
+
+    afinaSiteZone('Asia/Tokyo');
+    afinaAdvance(59);
+    $live = ($this->worker)()->claimNext();
+    afinaAdvance(2);
+    $next = ($this->worker)()->claimNext();
+
+    expect($first)->not->toBeNull()
+        ->and((int) $row->lease_until_ts)->toBe($first->until->getTimestamp())
+        ->and($live)->toBeNull()
+        ->and($next?->deliveryId)->toBe($first->deliveryId)
+        ->and(($this->worker)()->complete($next, DeliveryOutcome::succeeded()))->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(DB::table('afina_deliveries')->first())->toMatchObject(['lease_until' => null, 'lease_until_ts' => null]);
 });
 
 it('never lets a later until move the deadline set at the first park, and honours per-consumer max days', function () {

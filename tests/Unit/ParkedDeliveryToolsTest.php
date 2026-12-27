@@ -54,6 +54,18 @@ afterEach(function () {
     unset($_SESSION['_token'], $_SESSION['mgrValidated']);
 });
 
+it('shows the same start and deadline of a park after the website moved west', function () {
+    // As parked while the website was in Tokyo.
+    DB::table('afina_deliveries')->where('id', $this->parked)->update([
+        'parked_at' => '2026-12-05 19:00:00', 'parked_ts' => (new DateTimeImmutable('2026-12-05T10:00:00Z'))->getTimestamp(),
+        'parked_until' => '2027-03-05 19:00:00', 'parked_until_ts' => (new DateTimeImmutable('2027-03-05T10:00:00Z'))->getTimestamp(),
+    ]);
+    afinaMcpAs(7, [Permissions::VIEW]);
+
+    expect(afinaMcpCall(Tools\DeliveriesTool::class, ['status' => 'parked'])['data']['deliveries'][0]['park'])
+        ->toMatchArray(['since' => '2026-12-05T10:00:00.000Z', 'until' => '2027-03-05T10:00:00.000Z']);
+});
+
 it('lists parked deliveries with what they wait for, since when and until when, and counts them in health', function () {
     afinaMcpAs(7, [Permissions::VIEW]);
     $list = afinaMcpCall(Tools\DeliveriesTool::class, ['status' => 'parked'])['data'];

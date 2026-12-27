@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Jobs;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Support\Facades\DB;
 
 /** Runtime of a fallback job: every write matches the lease token, so a superseded worker can change nothing. */
@@ -50,7 +51,7 @@ final class FencedJobRuntime implements JobRuntime
 
         // MySQL counts changed rows, not matched ones: a renewal within the same second changes nothing yet still holds.
         // The confirmation is a locking (current) read: a plain one sees the transaction snapshot, which may predate a takeover.
-        return $held()->update(['lease_until' => $now->copy()->addSeconds($this->leaseSeconds), 'updated_at' => $now]) === 1
+        return $held()->update(EventTime::columns('lease_until', $now->copy()->addSeconds($this->leaseSeconds), EventTime::LATER) + ['updated_at' => $now]) === 1
             || $held()->lockForUpdate()->first(['id']) !== null;
     }
 

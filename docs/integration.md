@@ -148,6 +148,9 @@ $day = SiteDay::of($at, EventTime::zoneOf($row));              // the day in the
 $day = EventTime::dayOf($row, 'occurred_at');                  // the same of a column that holds UTC
 ```
 
+- Beside a column named `<name>_at` the seconds are in `<name>_ts`: `created_at` and `created_ts`.
+- `columns($name, $at, $side)` gives both columns to write, the older one in the website's local time.
+  `maybePassed($query, $name, $now)` narrows a query to rows whose time may have passed; ask `read()` before acting on one.
 - `zone()` gives the website's zone of now. Pass the zone of the source when it tells one: the bank of a business in
   California may be in Texas, and its 1 January stays 1 January. An `InternalCapture` takes it as `dayZone`.
 - Never take the day of a stored event in the website's zone of today; the setting may have changed.
@@ -159,6 +162,9 @@ $day = EventTime::dayOf($row, 'occurred_at');                  // the same of a 
   the zone of its source, pass the website's as the fourth argument, as `<name>` was written in that one.
   `stale()` tells that an older worker changed only `<name>`. It cannot tell a change of a second or less from rounding,
   so `read()` then takes both moments and `$side` chooses. Stop the workers during such an update.
+- `fixed($row, $name, $side)` reads `<name>_ts` alone where the row has it. Use it for a deadline you write back: with `read()`
+  a change of the website's zone could move it. It does not notice a `<name>` that an older worker changed alone, so
+  stop the workers during the update.
 - `moments($local, $zone)` gives both moments of the hour the clocks repeat in autumn. The text alone cannot tell them
   apart: list such old rows for a person when you convert them.
 - The zone goes into no event payload and no hash. [Accounting dates](accounting-periods.md) keep a time zone of their own.

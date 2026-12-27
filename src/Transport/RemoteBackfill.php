@@ -11,6 +11,7 @@ use Elcreator\aFina\Delivery\DeliveryAnswer;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\Lease;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Security\SecretMask;
@@ -429,7 +430,7 @@ final class RemoteBackfill implements CatchUpInterface
                     ->whereIn('event_id', $requeue)
                     // A late answer of the cancelled lease no longer applies.
                     ->update(DeliveryOperations::requeued($now) + ['last_error' => null, 'remedy' => null, 'error_code' => null,
-                        'lease_token' => null, 'lease_until' => null, 'updated_at' => $now]);
+                        'updated_at' => $now] + Lease::NONE);
             }
 
             if (!$full && $rows->count() < self::PAGE) {

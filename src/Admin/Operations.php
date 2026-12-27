@@ -104,6 +104,7 @@ use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Support\EventTime;
 use Elcreator\aFina\Transport\RemoteBackfill;
 use Elcreator\aFina\Transport\RemoteDeliverySubscriber;
 use Elcreator\aFina\Transport\RemoteTransportInterface;
@@ -253,7 +254,7 @@ final class Operations
     {
         $query = $db->table('afina_jobs')->selectRaw('job_type, count(*) as n')
             ->where(static fn (Builder $q) => $q->whereIn('status', [JobStatus::QUEUED, JobStatus::RETRY])
-                ->orWhere(static fn (Builder $r) => $r->where('status', JobStatus::RUNNING)->where('lease_until', '<', Carbon::now())));
+                ->orWhere(static fn (Builder $r) => EventTime::maybePassed($r->where('status', JobStatus::RUNNING), 'lease_until', Carbon::now())));
         $types = $this->app->make(JobHandlerRegistry::class)->types();
 
         if ($types !== []) {
@@ -840,7 +841,8 @@ final class Operations
         $total = (clone $query)->count();
         $rows = $query->orderByDesc('d.updated_at')->orderBy('d.id')->offset(($page - 1) * $limit)->limit($limit)
             ->get(['d.id', 'd.event_id', 'd.consumer_id', 'd.status', 'd.lane', 'd.attempts', 'd.next_at', 'd.completed_at', 'd.created_at',
-                'd.updated_at', 'd.last_error', 'd.remedy', 'd.error_code', 'd.park_code', 'd.park_reason', 'd.wake_on', 'd.parked_at', 'd.parked_until',
+                'd.updated_at', 'd.last_error', 'd.remedy', 'd.error_code', 'd.park_code', 'd.park_reason', 'd.wake_on', 'd.parked_at', 'd.parked_ts', 'd.parked_until',
+                'd.parked_until_ts',
                 'd.park_checks', 'e.event_type', 'e.source_entity_type', 'e.source_entity_id']);
 
         return [
@@ -901,8 +903,8 @@ final class Operations
                 static fn (array $s) => ($s['source'] ?? '') . '/' . ($s['entity_type'] ?? '') . '/' . ($s['entity_id'] ?? ''),
                 array_filter(is_array($wakeOn) ? $wakeOn : [], 'is_array'),
             )),
-            'since' => self::time($row->parked_at),
-            'until' => self::time($row->parked_until),
+            'since' => self::time(EventTime::fixed($row, 'parked_at', EventTime::LATER)),
+            'until' => self::time(EventTime::fixed($row, 'parked_until', EventTime::LATER)),
             'rechecks' => (int) $row->park_checks,
         ];
     }
@@ -919,7 +921,7 @@ final class Operations
             throw AdminFailure::notFound("Delivery {$id} does not exist.");
         }
 
-        $out = $this->deliveryView($row) + ['lease_until' => $row->status === DeliveryStatus::RUNNING ? self::time($row->lease_until) : null];
+        $out = $this->deliveryView($row) + ['lease_until' => $row->status === DeliveryStatus::RUNNING ? self::time(EventTime::read($row, 'lease_until', EventTime::LATER)) : null];
         $out['event'] += ['source' => (string) $row->source, 'occurred_at' => self::utc($row->occurred_at), 'view' => null];
 
         try {
@@ -3192,7 +3194,7 @@ final class Operations
         }
 
         try {
-            return ($value instanceof Carbon ? $value->copy() : Carbon::parse((string) $value))->utc()->format('Y-m-d\TH:i:s.v\Z');
+            return ($value instanceof \DateTimeInterface ? Carbon::instance($value) : Carbon::parse((string) $value))->utc()->format('Y-m-d\TH:i:s.v\Z');
         } catch (\Throwable) {
             return null;
         }

@@ -133,9 +133,7 @@ beforeEach(function () {
     $this->statuses = fn (): array => DB::table('afina_deliveries')->orderBy('consumer_id')->pluck('status', 'consumer_id')->all();
 });
 
-afterEach(function () {
-    Carbon::setTestNow();
-});
+afterEach(fn () => afinaSiteZone(null));
 
 it('shows one review for an order two services wait for, and one of them issues once it is chosen there', function () {
     ($this->pay)();
@@ -380,10 +378,12 @@ it('refuses a reassignment while the owner may be writing, has a document or has
     expect($this->issuers->claim(afinaIssuerOrder(), 'fakturoid')->owner)->toBe('zoho');
 });
 
-it('refuses a decision while a delivery of the order is running, so its answer cannot get lost', function () {
+it('refuses a decision while a delivery of the order is running, so its answer cannot get lost', function (string $zone) {
+    afinaSiteZone('Europe/Bratislava');
     AfinaIssuerRules::test(['provider' => 'fakturoid']);
     $refused = null;
-    $this->consumers['zoho']->meanwhile = function () use (&$refused) {
+    $this->consumers['zoho']->meanwhile = function () use (&$refused, $zone) {
+        afinaSiteZone($zone);
         Carbon::setTestNow(Carbon::now()->addSeconds(30));
 
         try {
@@ -398,7 +398,7 @@ it('refuses a decision while a delivery of the order is running, so its answer c
 
     expect($refused)->toContain('A delivery of this order is running now')
         ->and($this->issuers->assignment(afinaIssuerIdentity())->provider)->toBe('fakturoid');
-});
+})->with(['the zone of the website stays' => ['Europe/Bratislava'], 'the website moves east meanwhile' => ['Asia/Tokyo']]);
 
 it('assigns an order no service asked about, and leaves no row behind a refused decision', function () {
     expect(fn () => $this->issuers->assign(afinaIssuerIdentity('7'), 'nope', 'manager:5', 'why'))->toThrow(IssuerException::class)

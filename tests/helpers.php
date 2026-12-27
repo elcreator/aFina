@@ -311,6 +311,23 @@ function afinaAdvance(int $seconds): void
     Carbon::setTestNow(Carbon::now()->addSeconds($seconds));
 }
 
+/** Sets the website's time zone the way a new request sees it: the setting, PHP's zone and the clock. Undo with null. */
+function afinaSiteZone(?string $zone): void
+{
+    static $server = null;
+    $server ??= date_default_timezone_get();
+
+    if ($zone === null) {
+        unset(AfinaTestCore::$config['site_timezone']);
+        Carbon::setTestNow();
+    } else {
+        AfinaTestCore::$config['site_timezone'] = $zone;
+        Carbon::setTestNow(Carbon::now()->setTimezone($zone));
+    }
+
+    date_default_timezone_set($zone ?? $server);
+}
+
 function afinaRemoveTree(string $path): void
 {
     if (!is_dir($path)) {

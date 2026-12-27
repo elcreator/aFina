@@ -106,6 +106,21 @@ it('shows seconds an older worker left behind, and takes the side asked for', fu
         ->and($read(null, EventTime::LATER))->toBe('2027-01-01 09:00:00');
 });
 
+it('reads a fixed moment by its seconds, whatever zone the website has now', function (string $zone) {
+    AfinaTestCore::$config['site_timezone'] = $zone;
+    $row = static fn (?string $utc, ?string $local) => (object) [
+        'parked_at' => $local, 'parked_ts' => $utc === null ? null : (new DateTimeImmutable($utc))->getTimestamp(),
+    ];
+    $read = static fn (object $row) => afinaEventUtc(EventTime::fixed($row, 'parked_at', EventTime::LATER));
+
+    // 1 January 00:30 in Bratislava.
+    expect($read($row('2026-12-31T23:30:00Z', '2027-01-01 00:30:00')))->toBe('2026-12-31 23:30:00')
+        ->and($read($row('2026-12-31T23:30:00Z', null)))->toBe('2026-12-31 23:30:00')
+        ->and($read($row(null, '2027-01-01 00:30:00')))
+        ->toBe(afinaEventUtc(new DateTimeImmutable('2027-01-01 00:30:00', new DateTimeZone($zone))))
+        ->and(EventTime::fixed($row(null, null), 'parked_at', EventTime::LATER))->toBeNull();
+})->with(['Europe/Bratislava', 'Asia/Tokyo', 'America/New_York']);
+
 it('takes both moments when the columns differ by a second, which may be rounding or an older worker', function () {
     AfinaTestCore::$config['site_timezone'] = 'Europe/Bratislava';
     $at = static fn (string $utc, string $local) => (object) ['lease_until' => $local, 'lease_until_ts' => (new DateTimeImmutable($utc))->getTimestamp()];

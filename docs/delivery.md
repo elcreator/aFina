@@ -17,7 +17,8 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   [Versions of accounting settings](settings-history.md#a-later-date).
 - **Leases and fencing.** A claim moves the row to `running` with a random lease token and `lease_until`. The
   outcome write matches that token, so after a lease runs out and another worker reclaims the row, the first worker
-  cannot complete, retry or bury it.
+  cannot complete, retry or bury it. The end is also kept as seconds since 1970 UTC (`lease_until_ts`), which a change of the
+  website's [time zone](operations.md#a-change-of-the-websites-time-zone) does not move.
 - **Retries.** A transient failure retries after `base * 2^(attempt-1)` seconds, capped and with jitter down to half
   of that. A permanent failure goes `dead` at once, and so does a delivery that runs out of `max_attempts`. If the
   final attempt loses its lease, for example because the subscriber crashed the worker, the row also goes `dead`
@@ -201,7 +202,7 @@ return DeliveryOutcome::park(
   quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
 - **Held for a decision.** A package that stores a person's decision for a parked delivery holds the delivery
   meanwhile, so the worker cannot expire it in between: see [Hold a delivery](#hold-a-delivery).
-- **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
+- **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` (as UTC seconds in `parked_ts` and `parked_until_ts`) and
   `park_checks` (and `wake_pending_at` while a running delivery has a pending wake), and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
   `afina.delivery.list` (`status=parked`, field `park`) and health (`queue.parked`) show them. A `$remedy` (a
   translation key of the package or plain text) is kept in `remedy` while the delivery stays parked and shown as

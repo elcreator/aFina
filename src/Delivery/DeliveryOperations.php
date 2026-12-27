@@ -169,7 +169,7 @@ final class DeliveryOperations
             $values = $requeue ? self::requeued($now) : ['next_at' => $now];
             $changed = ($requeue || ($row->next_at !== null && Carbon::parse($row->next_at)->greaterThan($now)))
                 && $db->table('afina_deliveries')->where('id', $deliveryId)->where('status', $row->status)
-                    ->update($values + ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now]) === 1;
+                    ->update($values + ['updated_at' => $now] + Lease::NONE) === 1;
 
             if ($changed && $requeue) {
                 Parking::forget($db, $deliveryId);
@@ -433,7 +433,7 @@ final class DeliveryOperations
 
                 if ($locked !== []) {
                     $changed += $db->table('afina_deliveries')->whereIn('id', $locked)->where('status', DeliveryStatus::DEAD)
-                        ->update(self::requeued($now) + ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now]);
+                        ->update(self::requeued($now) + ['updated_at' => $now] + Lease::NONE);
                     Parking::forget($db, $locked);
                 }
             }
@@ -511,7 +511,7 @@ final class DeliveryOperations
 
             $now = Carbon::now();
             $updated = $db->table('afina_deliveries')->where('id', $id)->where('status', $row->status)
-                ->update($values + ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now]);
+                ->update($values + ['updated_at' => $now] + Lease::NONE);
 
             if ($updated !== 1) {
                 throw new DeliveryException("Delivery {$id} changed concurrently; try again.");

@@ -150,9 +150,7 @@ beforeEach(function () {
     }
 });
 
-afterEach(function () {
-    Carbon::setTestNow();
-});
+afterEach(fn () => afinaSiteZone(null));
 
 it('holds a queued capture back while a timed out cancel may still take effect, even if the payment looks open and approved', function () {
     $uuid = afinaCancelCapturePayment();
@@ -229,6 +227,19 @@ it('keeps holding the capture while the lookup shows the payment open but not ap
     expect(AfinaCancelCaptureProvider::$captures)->toBe(0)
         ->and(AfinaCancelCaptureProvider::$lookups)->toBe(1)
         ->and(afinaCancelCaptureOp($uuid)->state)->toBe('unknown');
+});
+
+it('does not call a sent cancel unresolved early when the website moves east', function () {
+    afinaSiteZone('Europe/Bratislava');
+    $uuid = afinaCancelCapturePayment(AfinaCancelCaptureProvider::ID);
+
+    afinaSiteZone('Asia/Tokyo');
+    $payment = afinaFinancePayment($uuid);
+    $cancels = Container::getInstance()->make(PaymentCancels::class);
+    $early = $cancels->settleSent($payment);
+    afinaAdvance(PaymentCancels::NOT_EFFECTIVE_AFTER_MINUTES * 60);
+
+    expect([$early, $cancels->settleSent($payment)])->toBe([true, false]);
 });
 
 it('flags the payment for an operator when the provider cannot report what became of the cancel', function () {

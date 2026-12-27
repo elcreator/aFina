@@ -30,7 +30,9 @@ final class Parking
         'park_reason' => null,
         'wake_on' => null,
         'parked_at' => null,
+        'parked_ts' => null,
         'parked_until' => null,
+        'parked_until_ts' => null,
         'park_checks' => 0,
         'park_release' => null,
     ];

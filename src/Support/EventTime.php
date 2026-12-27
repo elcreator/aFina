@@ -2,12 +2,16 @@
 
 namespace Elcreator\aFina\Support;
 
+use Carbon\Carbon;
+use Illuminate\Database\Query\Builder;
+
 /**
  * How a row keeps when something happened: the moment as whole seconds since 1970 UTC in `<name>_ts` (or in a column
  * that holds UTC), and the time zone it is told in as `day_zone`, an IANA name. The calendar day of the moment is taken
  * in that kept zone, never in the website's zone of today. See docs/integration.md, "Times and their zone".
  *
  * An older column `<name>` in the website's local time stays beside `<name>_ts` and is still written for older readers.
+ * Beside one named `<name>_at` the seconds are in `<name>_ts`: `created_at` and `created_ts`.
  */
 final class EventTime
 {
@@ -68,6 +72,34 @@ final class EventTime
     }
 
     /**
+     * Both columns of a moment, to write together: `<name>` in the application's time zone, as it always was, and its
+     * seconds. Null empties both.
+     *
+     * @param string $side see seconds()
+     * @return array<string, Carbon|int|null>
+     */
+    public static function columns(string $name, ?\DateTimeInterface $at, string $side): array
+    {
+        return [
+            $name => $at === null ? null : Carbon::instance($at)->setTimezone(date_default_timezone_get()),
+            self::secondsColumn($name) => $at === null ? null : self::seconds($at, $side),
+        ];
+    }
+
+    /**
+     * Narrows a query to the rows whose `<name>` may have passed, or that have none. Only a first choice: a stale() row and
+     * the repeated hour are told apart by read(), so ask it before acting on a row.
+     */
+    public static function maybePassed(Builder $query, string $name, \DateTimeInterface $now): Builder
+    {
+        $seconds = self::secondsColumn($name);
+
+        return $query->where(static fn (Builder $q) => $q->where($seconds, '<', self::seconds($now, self::LATER))
+            ->orWhere(static fn (Builder $q) => $q->whereNull($seconds)
+                ->where(static fn (Builder $q) => $q->whereNull($name)->orWhere($name, '<', $now))));
+    }
+
+    /**
      * The moment (UTC) of `<name>_ts`; without one, of the older local-time column `<name>`. Where the row allows more
      * than one moment (the hour the clocks repeat in autumn, a stale() row, or columns up to a second apart, which may be
      * rounding or the change of an older worker) $side chooses: take the one with which nothing is sent, paid or
@@ -79,7 +111,7 @@ final class EventTime
     public static function read(object $row, string $name, string $side, ?string $zone = null): ?\DateTimeImmutable
     {
         $later = self::isLater($side);
-        $seconds = $row->{$name . '_ts'} ?? null;
+        $seconds = self::secondsOf($row, $name);
         $moments = self::older($row, $name, $zone);
 
         if ($seconds !== null && !self::stale($row, $name, $zone)) {
@@ -95,6 +127,19 @@ final class EventTime
     }
 
     /**
+     * The moment (UTC) of `<name>_ts` alone, whatever `<name>` reads as in the website's zone of now; read() for a row
+     * without seconds. For a deadline that is written back: with read() each change of the zone could move it.
+     *
+     * @param string $side see read()
+     */
+    public static function fixed(object $row, string $name, string $side): ?\DateTimeImmutable
+    {
+        $seconds = self::secondsOf($row, $name);
+
+        return $seconds === null ? self::read($row, $name, $side) : (new \DateTimeImmutable('@' . (int) $seconds))->setTimezone(new \DateTimeZone('UTC'));
+    }
+
+    /**
      * Whether `<name>` was changed without `<name>_ts`, as a worker of an older version does. A `<name>` it emptied is
      * stale too; read() still gives the moment of `<name>_ts` then.
      *
@@ -102,7 +147,7 @@ final class EventTime
      */
     public static function stale(object $row, string $name, ?string $zone = null): bool
     {
-        $seconds = $row->{$name . '_ts'} ?? null;
+        $seconds = self::secondsOf($row, $name);
 
         if ($seconds === null || !property_exists($row, $name)) {
             return false;
@@ -143,6 +188,17 @@ final class EventTime
         ksort($found);
 
         return $found === [] ? [(new \DateTimeImmutable($local, $named))->setTimezone($utc)] : array_values($found);
+    }
+
+    /** `lease_until_ts` of `lease_until`, `created_ts` of `created_at`. */
+    private static function secondsColumn(string $name): string
+    {
+        return (str_ends_with($name, '_at') ? substr($name, 0, -3) : $name) . '_ts';
+    }
+
+    private static function secondsOf(object $row, string $name): int|string|null
+    {
+        return $row->{$name . '_ts'} ?? $row->{self::secondsColumn($name)} ?? null;
     }
 
     /** @return list<\DateTimeImmutable> */

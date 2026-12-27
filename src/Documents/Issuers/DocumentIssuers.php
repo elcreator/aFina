@@ -16,6 +16,7 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -210,7 +211,9 @@ final class DocumentIssuers
             $skipped = $db->table(self::SKIPS)->where('issuer_id', $row->id)->pluck('delivery_id')->map(static fn ($id) => (string) $id)->all();
 
             // It was told that the order is not its own and ends after this transaction looked for those that did.
-            if ($skipped !== [] && $db->table('afina_deliveries')->whereIn('id', $skipped)->where('status', DeliveryStatus::RUNNING)->where('lease_until', '>', $now)->exists()) {
+            $running = $skipped === [] ? collect() : $db->table('afina_deliveries')->whereIn('id', $skipped)->where('status', DeliveryStatus::RUNNING)->get(['lease_until', 'lease_until_ts']);
+
+            if ($running->contains(static fn (object $d) => EventTime::read($d, 'lease_until', EventTime::LATER) > $now)) {
                 throw new IssuerException('A delivery of this order is running now; try again in a minute.');
             }
 

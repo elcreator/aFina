@@ -23,6 +23,7 @@ use Elcreator\aFina\Operations\OperationRequest;
 use Elcreator\aFina\Operations\OperationResult;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\OperationTimes;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFina\Payments\PaymentCancelException;
@@ -134,7 +135,7 @@ final class PaymentCancels implements PaymentCancellations
         $provider = $this->cancellable((string) $payment->provider) ? $this->providers->cancelProvider((string) $payment->provider) : null;
 
         if ($op->state !== OperationState::SUCCEEDED->value && !$provider instanceof ReportsPaymentStatus) {
-            return !self::notEffectiveSince(Carbon::parse($op->last_dispatched_at ?? $op->created_at));
+            return !self::notEffectiveSince(OperationTimes::lastDispatchedAt($op) ?? OperationTimes::createdAt($op) ?? Carbon::now());
         }
 
         $connection = $this->connection($payment);
