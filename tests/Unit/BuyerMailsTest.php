@@ -386,6 +386,48 @@ it('does not thank for a payment whose invoice is or will be e-mailed', function
         ->and($this->mails->find($none->id)->reason)->toBe(BuyerMail::INVOICE_COVERS);
 });
 
+it('takes the thanks back when the invoice is decided while they are claimed', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $thanks = ($this->thanks)(invoiceFollows: false);
+    $id = null;
+    // The other worker issues and decides after this one looked for an invoice, right before it claims.
+    DB::connection()->beforeExecuting(function (string $sql) use (&$id) {
+        if ($id === null && str_contains($sql, 'attempts + 1')) {
+            $id = '';
+            $id = ($this->document)();
+            expect(afinaMailsOn()->documentIssued($id, afinaMailOrder())->status)->toBe(BuyerMail::WAITING);
+        }
+    });
+
+    expect($this->mails->claim($thanks->id, 'fakturoid', afinaMailOrder()))->toBeNull()
+        ->and($this->mails->find($thanks->id))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::INVOICE_COVERS, 'addressMasked' => null])
+        ->and($this->mails->claim($this->mails->documentIssued((string) $id, afinaMailOrder())->id, 'fakturoid', afinaMailOrder()))->not->toBeNull();
+});
+
+it('does not thank while an invoice of the order is recorded and not decided yet', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $before = ($this->thanks)(payment: 'pay_1', invoiceFollows: false);
+    $id = ($this->document)();
+
+    expect(($this->thanks)(payment: 'pay_2', invoiceFollows: false)->reason)->toBe(BuyerMail::INVOICE_COVERS)
+        ->and($this->mails->claim($before->id, 'fakturoid', afinaMailOrder()))->toBeNull()
+        ->and($this->mails->find($before->id)->reason)->toBe(BuyerMail::INVOICE_COVERS)
+        ->and($this->mails->documentIssued($id, afinaMailOrder())->status)->toBe(BuyerMail::WAITING);
+});
+
+it('thanks when the recorded invoice will not be e-mailed', function (array $document, array $settings = [], string $lifecycle = DocumentStatus::ISSUED) {
+    afinaMailSettings($settings + AFINA_MAILS_BY_SERVICE);
+    ($this->document)($document, $lifecycle);
+
+    expect(($this->thanks)(invoiceFollows: false)->status)->toBe(BuyerMail::WAITING);
+})->with([
+    'invoices are off' => [[], ['invoice' => ['on' => false, 'sender' => null]]],
+    'a proforma' => [['kind' => LegalDocument::ADVANCE_INVOICE]],
+    'a draft' => [[], [], DocumentStatus::DRAFT],
+    'too old' => [['issuedAt' => Carbon::now()->subDays(4)]],
+    'of another order first' => [['links' => [DocumentLink::order('scommerce', '43'), DocumentLink::order('scommerce', '42')]]],
+]);
+
 it('thanks for a payment when no invoice is e-mailed', function () {
     afinaMailSettings(AFINA_MAILS_BY_SERVICE);
     $this->mails->documentIssued(($this->document)(), afinaMailOrder(), madeByPerson: true);

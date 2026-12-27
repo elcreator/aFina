@@ -157,7 +157,7 @@ final class BuyerMails
             fn () => match (true) {
                 $backfill || self::isHistory($capturedAt) => BuyerMail::HISTORY,
                 $this->barred($identity, null) => BuyerMail::ISSUER_BARS,
-                $this->invoiceMailed($identity) || $this->invoiceExpected($identity, $invoiceFollows) => BuyerMail::INVOICE_COVERS,
+                $this->invoiceCovers($identity) || $this->invoiceExpected($identity, $invoiceFollows) => BuyerMail::INVOICE_COVERS,
                 default => null,
             });
     }
@@ -195,7 +195,7 @@ final class BuyerMails
             $this->erased($mail->order, $order, $address) => BuyerMail::ERASED,
             // The order may have got its issuer since the decision.
             $this->barred($mail->order, $document?->provider) => BuyerMail::ISSUER_BARS,
-            $mail->purpose === BuyerMail::PAYMENT_THANKS => $this->invoiceMailed($mail->order) ? BuyerMail::INVOICE_COVERS : null,
+            $mail->purpose === BuyerMail::PAYMENT_THANKS => $this->invoiceCovers($mail->order) ? BuyerMail::INVOICE_COVERS : null,
             $document === null || self::gone($document) => BuyerMail::DOCUMENT_GONE,
             default => null,
         } ?? ($address === null ? BuyerMail::NO_ADDRESS : null);
@@ -214,9 +214,16 @@ final class BuyerMails
             'attempts' => DB::raw('attempts + 1'),
         ] + $this->kept($address)) === 1;
 
-        // An erasure that ended since the check above did not see the address just written.
-        if ($won && $this->erased($mail->order, $order, $address)) {
-            $this->claimed($id, $token, [BuyerMail::SENDING])->update(self::skipped(BuyerMail::ERASED) + ['token' => null, 'lease_until_ts' => null]);
+        // Asked again after the write: an erasure that ended meanwhile did not see the address, and an invoice may have been decided.
+        $why = match (true) {
+            !$won => null,
+            $this->erased($mail->order, $order, $address) => BuyerMail::ERASED,
+            $mail->purpose === BuyerMail::PAYMENT_THANKS && $this->invoiceCovers($mail->order) => BuyerMail::INVOICE_COVERS,
+            default => null,
+        };
+
+        if ($why !== null) {
+            $this->claimed($id, $token, [BuyerMail::SENDING])->update(self::skipped($why) + ['token' => null, 'lease_until_ts' => null]);
 
             return null;
         }
@@ -430,6 +437,39 @@ final class BuyerMails
         }
 
         return false;
+    }
+
+    /**
+     * Whether an invoice of the order is or will be e-mailed, also one that is recorded while its package has not asked
+     * yet. That one is looked for first: once it is decided, the ledger has it.
+     */
+    private function invoiceCovers(OrderIdentity $order): bool
+    {
+        return $this->invoiceUndecided($order) || $this->invoiceMailed($order);
+    }
+
+    private function invoiceUndecided(OrderIdentity $order): bool
+    {
+        $set = $this->settings->of($order->environment, BuyerMail::INVOICE);
+
+        if (!$set['on'] || $set['sender'] === null) {
+            return false;
+        }
+
+        $since = self::now() - self::GIVE_UP_SECONDS;
+        $open = [];
+
+        foreach ($this->documents->forOrder($order->localId, $order->environment, $order->source, $order->localType) as $document) {
+            $first = $document->linksOf(DocumentLink::ORDER)[0] ?? null;
+
+            if ($document->kind === LegalDocument::INVOICE && $document->direction === LegalDocument::OUTBOUND && $document->status() === DocumentStatus::ISSUED && !self::gone($document)
+                && [$first?->source, $first?->localType, $first?->id] === [$order->source, $order->localType, $order->localId]
+                && EventTime::seconds(new \DateTimeImmutable($document->issuedAt ?? $document->createdAt), EventTime::LATER) > $since) {
+                $open[] = $document->id;
+            }
+        }
+
+        return $open !== [] && $this->table()->where($order->toArray())->where('purpose', BuyerMail::INVOICE)->whereIn('occasion', $open)->count() < count($open);
     }
 
     private function invoiceMailed(OrderIdentity $order): bool

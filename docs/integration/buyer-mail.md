@@ -97,6 +97,7 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
 - **`payment_id`** is the one of the `PaymentCaptured` event. Two packages that name another id thank twice.
 - **`invoiceFollows`** says whether an invoice for this payment is still to come. Leave it out when you do not know: with invoice
   e-mails on, aFina then expects one if a service issues for the order.
+  An invoice of the order recorded within the last 3 days for which nobody called `documentIssued()` yet counts as one to come, whatever you say here.
 
 `$mail->status` is `waiting` when the e-mail is to be sent. `$mail->isFor('example')` tells that your service is to send it,
 `$mail->dueAt` from when: come back yourself then, aFina does not wake your package. Otherwise do not send; `$mail->reason` tells why:
