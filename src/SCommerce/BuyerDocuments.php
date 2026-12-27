@@ -78,7 +78,9 @@ final class BuyerDocuments
             $gone = array_filter($seen[(int) $row->id] ?? [], static fn (RecordedObservation $o) => $o->standing
                 && in_array($o->kind, [RecordedObservation::VOIDED, RecordedObservation::DELETED], true));
 
-            if ($gone !== []) {
+            $url = BuyerLink::opened((string) $row->uuid, (string) $row->{BuyerLink::COLUMN});
+
+            if ($gone !== [] || $url === null) {
                 continue;
             }
 
@@ -88,7 +90,7 @@ final class BuyerDocuments
                 'kind' => (string) $row->kind,
                 'number' => $row->number === null ? null : (string) $row->number,
                 'issue_date' => $row->issue_date === null ? null : substr((string) $row->issue_date, 0, 10),
-                'url' => (string) $row->{BuyerLink::COLUMN},
+                'url' => $url,
             ];
         }
 

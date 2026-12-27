@@ -1426,7 +1426,7 @@ final class Operations
                 'deadlines' => $watch ? array_map(static fn (WatchedDeadline $w) => $w->toArray($personal), $watched[$ids[$d->id]] ?? [])
                     : array_map(static fn (DocumentDeadline $x) => $x->toArray(), $d->deadlines),
                 'files' => array_map(static fn (DocumentFile $f) => $f->toArray() + (isset($stored[$f->id]) ? ['stored' => $stored[$f->id]] : []), $d->files),
-            ] + $d->toArray($personal) + ($personal && $buyerLinks[$d->id] !== null ? ['buyer_link' => $buyerLinks[$d->id]] : []) + $this->links($connections[$d->connectionId] ?? null, $d) + [
+            ] + $d->toArray($personal) + ($personal && ($buyerLink = BuyerLink::opened($d->id, $buyerLinks[$d->id])) !== null ? ['buyer_link' => $buyerLink] : []) + $this->links($connections[$d->connectionId] ?? null, $d) + [
                 'observations' => array_map(static fn (RecordedObservation $o) => $o->toArray($personal), $observed[$ids[$d->id]] ?? []),
                 'followed_by' => $followers[$d->id] ?? [],
             ] + ($corrections === null ? [] : ['corrections' => $corrections[$d->id] ?? null]) + [

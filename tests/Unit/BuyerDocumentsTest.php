@@ -20,7 +20,6 @@ use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\BuyerDocuments;
 use Elcreator\aFina\Security\Permissions;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
 /** The link a buyer opens a document with: kept with the document, given to the shop page of that order only. */
@@ -94,7 +93,7 @@ it('takes a link of the greatest length and with a port', function () {
     $url = str_pad('https://invoices.example.com:8443/?key=', 2048, 'a');
 
     expect(afinaDocRegistry()->setBuyerLink($id, $url))->toBeTrue()
-        ->and(DB::table('afina_documents')->value('buyer_url'))->toBe($url);
+        ->and((new BuyerDocuments())->of(($this->order)())[0]['url'])->toBe($url);
 });
 
 it('lists only the issued documents of this order and environment that have a link', function () {
@@ -158,7 +157,7 @@ it('puts the link into no event, delivery, log, agent answer or export', functio
         $rows[$table] = DB::table($table)->get()->map(static fn (object $r) => array_map(static fn ($v) => is_resource($v) ? stream_get_contents($v) : $v, (array) $r))->all();
     }
 
-    expect(DB::table('afina_documents')->value('buyer_url'))->toBe(AFINA_BUYER_URL)
+    expect((new BuyerDocuments())->of(($this->order)())[0]['url'])->toBe(AFINA_BUYER_URL)
         ->and(array_column(afinaDocEvents(), 'type'))->toBe(['DocumentIssued', 'DocumentStatusChanged'])
         ->and(print_r($rows, true))->not->toContain(AFINA_BUYER_KEY)
         ->and($listed['json'])->toContain('FA-1')
@@ -170,32 +169,23 @@ it('puts the link into no event, delivery, log, agent answer or export', functio
         ->and(print_r(afinaMcpLog()->records, true))->not->toContain(AFINA_BUYER_KEY);
 });
 
-it('masks the link in a database error, which still tells what went wrong', function () {
-    $id = ($this->document)('FA-1');
-    $armed = true;
-    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use (&$armed): void {
-        if ($armed && in_array(AFINA_BUYER_URL, $bindings, true)) {
-            throw new QueryException('default', $sql, $bindings, new PDOException('SQLSTATE[40001]: Deadlock found when trying to get lock for ' . AFINA_BUYER_URL));
-        }
-    });
+it('stores the link encrypted for its document, so no query names it', function () {
+    [$first, $second] = [($this->document)('FA-1'), ($this->document)('FA-2')];
+    DB::enableQueryLog();
+    $set = afinaDocRegistry()->setBuyerLink($first, AFINA_BUYER_URL);
+    $again = afinaDocRegistry()->setBuyerLink($first, AFINA_BUYER_URL);
+    $shown = (new BuyerDocuments())->of(($this->order)());
+    $queries = json_encode(DB::getQueryLog());
+    DB::disableQueryLog();
+    // Another document's value opens nothing.
+    DB::table('afina_documents')->where('uuid', $second)->update(['buyer_url' => DB::table('afina_documents')->where('uuid', $first)->value('buyer_url')]);
 
-    try {
-        afinaDocRegistry()->setBuyerLink($id, AFINA_BUYER_URL);
-        $error = null;
-    } catch (Throwable $e) {
-        $error = $e;
-    } finally {
-        $armed = false;
-    }
-
-    $told = '';
-
-    for ($e = $error; $e !== null; $e = $e->getPrevious()) {
-        $told .= $e->getMessage() . ($e instanceof QueryException ? json_encode($e->getBindings()) : '');
-    }
-
-    expect($told)->toContain('Deadlock found')
-        ->and($told)->not->toContain(AFINA_BUYER_KEY);
+    expect([$set, $again])->toBe([true, false])
+        ->and(array_column($shown, 'url'))->toBe([AFINA_BUYER_URL])
+        ->and($queries)->toContain('buyer_url')
+        ->and($queries)->not->toContain(AFINA_BUYER_KEY)
+        ->and((string) DB::table('afina_documents')->where('uuid', $first)->value('buyer_url'))->not->toContain(AFINA_BUYER_KEY)
+        ->and(($this->numbers)())->toBe(['FA-1']);
 });
 
 it('shows the link on the manager page only to those who may open the files', function () {

@@ -58,8 +58,8 @@ documents of an order when several are installed: [One invoicing service per ord
   and reasons on the manager pages and the downloads. Agents (`afina.document.list`) never get recipient data or files.
 - **The buyer's link.** Where the issuing service has a page for the document that opens without a login, its package may give aFina
   the address. The shop can show it [on the order page and in e-mails](scommerce-adapter.md#your-invoice-on-the-order-page-and-in-e-mails), and
-  the Documents tab shows it to holders of `afina_documents_view`. Whoever has it can open the document, so it is in no
-  event, log, export or agent answer.
+  the Documents tab shows it to holders of `afina_documents_view`. Whoever has it can open the document, so it is stored
+  encrypted with aFina's secret key and is in no event, log, export or agent answer.
 
 ## After issue
 

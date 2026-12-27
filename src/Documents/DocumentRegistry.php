@@ -9,11 +9,11 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Reconciliation\ReconciliationQueries;
+use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -185,6 +185,7 @@ final class DocumentRegistry
      * @return bool whether something changed. False also for a document restricted by an erasure, which gets no link again
      * @throws \InvalidArgumentException another kind of address; the message never contains it
      * @throws DocumentException an unknown document, or the migrations did not run
+     * @throws CryptException aFina has no usable secret key
      */
     public function setBuyerLink(string $documentId, #[\SensitiveParameter] ?string $url): bool
     {
@@ -197,15 +198,14 @@ final class DocumentRegistry
                 throw new DocumentException('aFina cannot keep links of documents yet; run the migrations.');
             }
 
-            if ($row->{BuyerLink::COLUMN} === $url || ($url !== null && $row->restricted_at !== null)) {
+            $stored = $row->{BuyerLink::COLUMN};
+
+            if (($url === null ? $stored === null : BuyerLink::opened($documentId, $stored) === $url) || ($url !== null && $row->restricted_at !== null)) {
                 return false;
             }
 
-            try {
-                $db->table('afina_documents')->where('id', $row->id)->update([BuyerLink::COLUMN => $url, 'updated_at' => Carbon::now()]);
-            } catch (QueryException $e) {
-                throw BuyerLink::withoutLink($e, $url);
-            }
+            $db->table('afina_documents')->where('id', $row->id)
+                ->update([BuyerLink::COLUMN => $url === null ? null : BuyerLink::sealed($documentId, $url), 'updated_at' => Carbon::now()]);
 
             return true;
         });

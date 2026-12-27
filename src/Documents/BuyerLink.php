@@ -2,12 +2,13 @@
 
 namespace Elcreator\aFina\Documents;
 
-use Elcreator\aFina\Security\SecretMask;
-use Illuminate\Database\QueryException;
+use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Security\CryptException;
+use Illuminate\Container\Container;
 
 /**
  * The address where the buyer opens a legal document without a login (`afina_documents.buyer_url`). Whoever has it can
- * read the document, so it is no part of LegalDocument, events, exports, logs or agent answers.
+ * read the document, so it is stored encrypted and is no part of LegalDocument, events, exports, logs or agent answers.
  *
  * @internal for the kernel; packages call DocumentRegistry::setBuyerLink(), shop templates SCommerce\BuyerDocuments
  */
@@ -37,21 +38,29 @@ final class BuyerLink
         return $url;
     }
 
-    /** The same database error without the address among its bindings and texts; a caller can still tell a deadlock. */
-    public static function withoutLink(QueryException $e, #[\SensitiveParameter] ?string $url): QueryException
+    /** The value to store: encrypted for its document, so neither the database nor a log of its queries gives the address. */
+    public static function sealed(string $documentId, #[\SensitiveParameter] string $url): string
     {
-        $secrets = $url === null ? [] : [$url];
-        $cause = $e->getPrevious();
-        $clean = new class(SecretMask::scrub($cause?->getMessage() ?? '', $secrets), $e->getCode(), $e->errorInfo) extends \PDOException {
-            public function __construct(string $message, int|string $code, ?array $info)
-            {
-                parent::__construct($message);
-                $this->code = $code;
-                $this->errorInfo = $info === null ? null : [$info[0] ?? null, $info[1] ?? null, $message];
-            }
-        };
+        return self::crypt()->encrypt($url, self::context($documentId));
+    }
 
-        return new QueryException((string) $e->getConnectionName(), $e->getSql(),
-            array_map(static fn (mixed $v) => $url !== null && $v === $url ? SecretMask::MASK : $v, $e->getBindings()), $clean);
+    /** The address of a stored value; null without one, and when aFina's secret key cannot read it any more. */
+    public static function opened(string $documentId, ?string $stored): ?string
+    {
+        try {
+            return $stored === null ? null : self::crypt()->decrypt($stored, self::context($documentId));
+        } catch (CryptException) {
+            return null;
+        }
+    }
+
+    private static function context(string $documentId): string
+    {
+        return 'document-link:' . $documentId;
+    }
+
+    private static function crypt(): Crypt
+    {
+        return Container::getInstance()->make(Crypt::class);
     }
 }
