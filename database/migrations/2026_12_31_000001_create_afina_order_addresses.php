@@ -38,7 +38,7 @@ return new class extends Migration {
                 $table->string('state', 16); // open|done|dismissed
                 $table->string('missing', 64); // names of the fields, never values
                 $table->string('cause', 16); // order|payment|document
-                $table->timestamp('asked_at', 3);
+                $table->timestamp('asked_at', 3)->useCurrent();
                 $table->string('closed_by', 64)->nullable();
                 $table->string('reason', 500)->nullable(); // redacted
                 $table->timestamp('closed_at', 3)->nullable();
