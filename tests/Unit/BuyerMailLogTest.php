@@ -266,6 +266,16 @@ it('shows a proposal of an agent in Reviews, where only a person decides', funct
     expect($this->transport->messages)->toHaveCount(2)->and($this->reviews->openCount())->toBe(0);
 });
 
+it('does not take an invoice sent again for another one that is not decided yet', function () {
+    $first = ($this->ended)();
+    // Nothing of the order is sent any more but a second invoice, which its package has not asked about yet.
+    $again = $this->mails->resend($first->id, 'manager:7');
+    DB::table(BuyerMails::TABLE)->whereIn('uuid', [$first->id, $again->id])->update(['status' => BuyerMail::FAILED, 'reason' => BuyerMail::REFUSED]);
+    ($this->document)();
+
+    expect($this->mails->paymentCaptured('pay_1', afinaMailOrder(), 'fakturoid', 'c1', Carbon::now(), invoiceFollows: false)->reason)->toBe(BuyerMail::INVOICE_COVERS);
+});
+
 it('keeps a proposal that replaced the one a person was deciding', function (string $action, bool $unclear) {
     $mail = ($this->ended)(...($unclear ? [MailOutcome::unknown('NO_ANSWER')] : []));
     $this->mails->proposeResend($mail->id, 'mcp:7', 'first');

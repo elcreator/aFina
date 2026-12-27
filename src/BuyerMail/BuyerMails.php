@@ -673,7 +673,7 @@ final class BuyerMails
             }
         }
 
-        return $open !== [] && $this->table()->where($order->toArray())->where('purpose', BuyerMail::INVOICE)->whereIn('occasion', $open)->count() < count($open);
+        return $open !== [] && $this->table()->where($order->toArray())->where('purpose', BuyerMail::INVOICE)->whereIn('occasion', $open)->distinct()->count('occasion') < count($open);
     }
 
     private function invoiceMailed(OrderIdentity $order): bool
