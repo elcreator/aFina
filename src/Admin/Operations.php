@@ -1216,6 +1216,9 @@ final class Operations
             ->when(($payment = $this->text($a, 'payment', 36)) !== '', static fn ($q) => $q->where('p.uuid', $payment));
         $total = (clone $query)->count();
         $waiting = $this->db()->table('afina_refund_requests')->where('status', RefundRequestRecord::REQUESTED);
+        $cutoff = $now->copy()->subDays($oldDays);
+        $old = Schema::hasColumn('afina_refund_requests', 'created_ts')
+            ? EventTime::maybePassed((clone $waiting)->whereNotNull('created_at'), 'created_at', $cutoff) : (clone $waiting)->where('created_at', '<', $cutoff);
         // Raw SQL gets no table prefix of its own: the grammar names the alias as the query does (evo_q on Evolution).
         [$statusColumn, $idColumn] = [$query->getGrammar()->wrap('q.status'), $query->getGrammar()->wrap('q.id')];
         $rows = $query->orderByRaw("CASE WHEN {$statusColumn} = ? THEN 0 ELSE 1 END", [RefundRequestRecord::REQUESTED])
@@ -1231,9 +1234,10 @@ final class Operations
             'limit' => $limit,
             'has_more' => $page * $limit < $total,
             'old_after_days' => $oldDays,
-            'waiting' => ['count' => (clone $waiting)->count(), 'old' => (clone $waiting)->where('created_at', '<', $now->copy()->subDays($oldDays))->count()],
+            'waiting' => ['count' => (clone $waiting)->count(), 'old' => $old->count()],
             'refund_requests' => $rows->map(function (object $r) use ($now, $oldDays, $refunds) {
-                $age = $r->status === RefundRequestRecord::REQUESTED && $r->created_at !== null ? (int) Carbon::parse((string) $r->created_at)->diffInSeconds($now, true) : null;
+                $age = $r->status === RefundRequestRecord::REQUESTED && ($created = EventTime::told($r, 'created_at')) !== null
+                    ? (int) Carbon::instance($created)->diffInSeconds($now, true) : null;
                 $refund = $r->refund_uuid === null ? null : $refunds->get($r->refund_uuid);
                 $evidence = $r->evidence === null ? [] : json_decode((string) $r->evidence, true);
 
@@ -1256,11 +1260,11 @@ final class Operations
                     'refund' => $r->refund_uuid === null ? null : ['id' => (string) $r->refund_uuid, 'status' => $refund === null ? null : (string) $refund->status,
                         'error' => $refund?->error_code === null ? null : (string) $refund->error_code],
                     'decided_by' => $r->decided_by === null ? null : (string) $r->decided_by,
-                    'decided_at' => self::time($r->decided_at),
+                    'decided_at' => self::time(EventTime::told($r, 'decided_at')),
                     'decision_reason' => (string) $r->decision_reason,
                     // A refusal of the refund on the last approval, or why the refund failed.
                     'error' => $r->error_code === null ? null : (string) $r->error_code,
-                    'created_at' => self::time($r->created_at),
+                    'created_at' => self::time(EventTime::told($r, 'created_at')),
                     'age_seconds' => $age,
                     'old' => $age !== null && $age > $oldDays * 86400,
                 ];

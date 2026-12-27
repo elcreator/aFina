@@ -5,11 +5,13 @@ namespace Elcreator\aFina\Finance\Refunds;
 use Carbon\Carbon;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Events\RefundRequestEvents;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Payments\RefundRequestException;
 use Elcreator\aFina\Payments\RefundRequestRecord;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -32,6 +34,7 @@ final class RefundRequests implements RefundRequestDecisions
 
     /** @var \Closure(string): bool */
     private \Closure $permitted;
+    private bool $timed = false;
 
     /**
      * @param (\Closure(string): bool)|null $permitted whether the current principal holds a permission; default: the signed-in manager
@@ -103,9 +106,8 @@ final class RefundRequests implements RefundRequestDecisions
                     'requested_by' => $requestedBy,
                     'note' => $note,
                     'evidence' => $evidence === [] ? null : json_encode($evidence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-                    'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ] + $this->at('created_at', $now) + ($this->timed() ? EventTime::zone() : []));
                 $this->publisher->publish(RefundRequestEvents::requested($this->row($uuid), $payment));
 
                 return $uuid;
@@ -137,11 +139,10 @@ final class RefundRequests implements RefundRequestDecisions
                     'status' => RefundRequestRecord::APPROVED,
                     'approved_minor' => $amountMinor ?? (int) $row->amount_minor,
                     'decided_by' => $actorId,
-                    'decided_at' => Carbon::now(),
                     'decision_reason' => mb_substr(trim($reason), 0, 500),
                     'error_code' => null,
                     'updated_at' => Carbon::now(),
-                ]);
+                ] + $this->at('decided_at', Carbon::now()));
 
                 return $this->row($requestId);
             }
@@ -170,9 +171,9 @@ final class RefundRequests implements RefundRequestDecisions
                 // Only the decision this call was built from: a stale refusal never undoes a newer approval.
                 self::sameDecision(DB::table('afina_refund_requests')->where('id', $row->id), $row)->whereNull('refund_uuid')
                     ->whereNotExists(static fn ($q) => $q->from('afina_refunds')->where('payment_id', $row->payment_id)->where('request_key', self::key($row)))->update([
-                    'status' => RefundRequestRecord::REQUESTED, 'approved_minor' => null, 'decided_by' => null, 'decided_at' => null, 'decision_reason' => '',
+                    'status' => RefundRequestRecord::REQUESTED, 'approved_minor' => null, 'decided_by' => null, 'decision_reason' => '',
                     'error_code' => $e->reason, 'updated_at' => Carbon::now(),
-                ]);
+                ] + $this->at('decided_at', null));
             });
 
             throw new RefundRequestException(RefundRequestException::REFUSED, $e->getMessage(), refusal: $e->reason);
@@ -251,10 +252,9 @@ final class RefundRequests implements RefundRequestDecisions
             DB::table('afina_refund_requests')->where('id', $row->id)->update([
                 'status' => RefundRequestRecord::REJECTED,
                 'decided_by' => $actorId,
-                'decided_at' => Carbon::now(),
                 'decision_reason' => mb_substr(trim($reason), 0, 500),
                 'updated_at' => Carbon::now(),
-            ]);
+            ] + $this->at('decided_at', Carbon::now()));
             $this->publisher->publish(RefundRequestEvents::decided($this->row($requestId), DB::table('afina_payments')->where('id', $row->payment_id)->first(),
                 RefundRequestRecord::REJECTED));
         });
@@ -359,6 +359,17 @@ final class RefundRequests implements RefundRequestDecisions
         }
     }
 
+    /** @return array<string, mixed> the columns of a time; the older one alone until the migration of the seconds ran */
+    private function at(string $column, ?Carbon $at): array
+    {
+        return $this->timed() ? EventTime::columns($column, $at, EventTime::EARLIER) : [$column => $at];
+    }
+
+    private function timed(): bool
+    {
+        return $this->timed = $this->timed || DB::getSchemaBuilder()->hasColumns('afina_refund_requests', ['created_ts', 'decided_ts', 'day_zone', 'day_zone_from']);
+    }
+
     private function locked(string $requestId): object
     {
         return DB::table('afina_refund_requests')->where('uuid', $requestId)->lockForUpdate()->first()
@@ -396,8 +407,7 @@ final class RefundRequests implements RefundRequestDecisions
 
     private static function record(object $r): RefundRequestRecord
     {
-        // Stored as Carbon::now() wrote them, in the site's zone.
-        $time = static fn ($v) => $v === null ? null : Carbon::parse((string) $v)->utc()->format('Y-m-d\TH:i:s.v\Z');
+        $time = static fn (string $column) => ($at = EventTime::told($r, $column)) === null ? null : Timestamp::format($at);
         $evidence = $r->evidence === null ? [] : json_decode((string) $r->evidence, true);
 
         return new RefundRequestRecord(
@@ -416,10 +426,10 @@ final class RefundRequests implements RefundRequestDecisions
             $r->approved_minor === null ? null : (int) $r->approved_minor,
             $r->refund_uuid === null ? null : (string) $r->refund_uuid,
             $r->decided_by === null ? null : (string) $r->decided_by,
-            $time($r->decided_at),
+            $time('decided_at'),
             (string) $r->decision_reason,
             $r->error_code === null ? null : (string) $r->error_code,
-            $time($r->created_at),
+            $time('created_at'),
         );
     }
 }

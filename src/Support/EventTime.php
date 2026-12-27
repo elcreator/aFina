@@ -140,6 +140,17 @@ final class EventTime
     }
 
     /**
+     * When a past event happened (UTC), to show or publish: fixed(), and of the two moments of the repeated hour the
+     * earlier. Null when `<name>` is empty, also when an older worker emptied it alone.
+     *
+     * Write the seconds with EARLIER, so that an event is never ahead of the clock.
+     */
+    public static function told(object $row, string $name): ?\DateTimeImmutable
+    {
+        return ($row->{$name} ?? null) === null ? null : self::fixed($row, $name, self::EARLIER);
+    }
+
+    /**
      * Whether `<name>` was changed without `<name>_ts`, as a worker of an older version does. A `<name>` it emptied is
      * stale too; read() still gives the moment of `<name>_ts` then.
      *
