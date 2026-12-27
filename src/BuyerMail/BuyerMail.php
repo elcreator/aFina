@@ -42,7 +42,7 @@ final readonly class BuyerMail
     public const ERASED = 'erased';
     /** The document is cancelled or restricted by now. */
     public const DOCUMENT_GONE = 'document_gone';
-    /** Why a waiting e-mail is tried again later, in $errorCode: the shop has no such order, maybe another one with the same database has. */
+    /** Why a waiting e-mail is not sent here, in $errorCode: the shop has no such order, maybe another one with the same database has. */
     public const ORDER_UNKNOWN = 'order_unknown';
     public const SERVICE_CANNOT = 'service_cannot';
     public const REFUSED = 'refused';
