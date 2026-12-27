@@ -130,6 +130,23 @@ describe('a refund request', function () {
             ->and([$old['waiting']['old'], $old['refund_requests'][0]['old']])->toBe([1, true]);
     });
 
+    it('counts an old request without seconds in the zone of the request', function (string $site) {
+        ($this->at)('2026-10-25T00:15:00Z', 'Europe/Bratislava');
+        ($this->create)();
+        // As the migration leaves a request of the repeated hour.
+        DB::table('afina_refund_requests')->update(['created_at' => '2026-10-25 02:15:00', 'created_ts' => null, 'day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'assumed']);
+        // The clock of a website tells the time in its own zone.
+        ($this->at)('2026-10-31T23:15:00Z', $site);
+        Carbon::setTestNow(Carbon::now()->setTimezone($site));
+        $young = ($this->admin)();
+        ($this->at)('2026-11-01T00:15:02Z', $site);
+        Carbon::setTestNow(Carbon::now()->setTimezone($site));
+        $old = ($this->admin)();
+
+        expect([$young['waiting']['old'], $young['refund_requests'][0]['old'], $young['refund_requests'][0]['age_seconds']])->toBe([0, false, 7 * 86400 - 3600])
+            ->and([$old['waiting']['old'], $old['refund_requests'][0]['old']])->toBe([1, true]);
+    })->with('websites');
+
     it('works before the migration ran, and the migration fills its rows once', function () {
         $migration = require afinaPath(AFINA_REQUEST_ZONE_MIGRATION);
         $log = new class extends AbstractLogger {

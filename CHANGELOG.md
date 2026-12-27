@@ -25,6 +25,7 @@
   repeat in autumn, or off by the difference after a change of the website's time zone. Both times are kept as UTC seconds too
   (`created_ts`, `decided_ts` of `afina_refund_requests`), with the zone of the request (`day_zone`). **Upgrade:** run migration
   `2027_01_21_000001_add_afina_finance_refund_request_seconds`; until it ran, requests work as before. Published events stay.
+  A waiting request of the repeated hour that has no seconds is counted as old by the zone of the request, as its age is shown.
 - Fixed: when aFina recorded or last changed a document, when its deadline was waived, when its personal data was erased and when a later reading was
   recorded were told off by the website's difference from UTC, one or two hours in Bratislava. No stored value is changed.
 - Fixed: after a change of the website's time zone an unchanged order was published again as `OrderUpdated` with another creation time, which

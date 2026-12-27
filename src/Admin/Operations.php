@@ -1217,8 +1217,19 @@ final class Operations
         $total = (clone $query)->count();
         $waiting = $this->db()->table('afina_refund_requests')->where('status', RefundRequestRecord::REQUESTED);
         $cutoff = $now->copy()->subDays($oldDays);
-        $old = Schema::hasColumn('afina_refund_requests', 'created_ts')
-            ? EventTime::maybePassed((clone $waiting)->whereNotNull('created_at'), 'created_at', $cutoff) : (clone $waiting)->where('created_at', '<', $cutoff);
+        $ageOf = static fn (object $r): ?int => ($created = EventTime::told($r, 'created_at')) === null ? null
+            : (int) Carbon::instance($created)->diffInSeconds($now, true);
+        $isOld = static fn (?int $age): bool => $age !== null && $age > $oldDays * 86400;
+
+        if (Schema::hasColumns('afina_refund_requests', ['created_ts', 'day_zone'])) {
+            $dated = (clone $waiting)->whereNotNull('created_at');
+            // The few without seconds are read in the zone of each request, as their age below is.
+            $old = (clone $dated)->where('created_ts', '<', $cutoff->getTimestamp())->count()
+                + (clone $dated)->whereNull('created_ts')->get(['created_at', 'day_zone'])->filter(static fn (object $r) => $isOld($ageOf($r)))->count();
+        } else {
+            $old = (clone $waiting)->where('created_at', '<', $cutoff)->count();
+        }
+
         // Raw SQL gets no table prefix of its own: the grammar names the alias as the query does (evo_q on Evolution).
         [$statusColumn, $idColumn] = [$query->getGrammar()->wrap('q.status'), $query->getGrammar()->wrap('q.id')];
         $rows = $query->orderByRaw("CASE WHEN {$statusColumn} = ? THEN 0 ELSE 1 END", [RefundRequestRecord::REQUESTED])
@@ -1234,10 +1245,9 @@ final class Operations
             'limit' => $limit,
             'has_more' => $page * $limit < $total,
             'old_after_days' => $oldDays,
-            'waiting' => ['count' => (clone $waiting)->count(), 'old' => $old->count()],
-            'refund_requests' => $rows->map(function (object $r) use ($now, $oldDays, $refunds) {
-                $age = $r->status === RefundRequestRecord::REQUESTED && ($created = EventTime::told($r, 'created_at')) !== null
-                    ? (int) Carbon::instance($created)->diffInSeconds($now, true) : null;
+            'waiting' => ['count' => (clone $waiting)->count(), 'old' => $old],
+            'refund_requests' => $rows->map(function (object $r) use ($ageOf, $isOld, $refunds) {
+                $age = $r->status === RefundRequestRecord::REQUESTED ? $ageOf($r) : null;
                 $refund = $r->refund_uuid === null ? null : $refunds->get($r->refund_uuid);
                 $evidence = $r->evidence === null ? [] : json_decode((string) $r->evidence, true);
 
@@ -1266,7 +1276,7 @@ final class Operations
                     'error' => $r->error_code === null ? null : (string) $r->error_code,
                     'created_at' => self::time(EventTime::told($r, 'created_at')),
                     'age_seconds' => $age,
-                    'old' => $age !== null && $age > $oldDays * 86400,
+                    'old' => $isOld($age),
                 ];
             })->all(),
         ];
