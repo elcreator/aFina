@@ -228,7 +228,8 @@ final class BuyerMails
     }
 
     /**
-     * The e-mails aFina is to send or to have sent now, the longest due first.
+     * The e-mails aFina is to send or to have sent now, the longest due first. Only about orders of the shop: aFina
+     * cannot read those of another type, whose ids may be the same.
      *
      * @internal for BuyerMailRun
      * @param list<string> $providers services aFina can call
@@ -238,7 +239,7 @@ final class BuyerMails
     {
         $now = self::now();
 
-        return !$this->installed() ? [] : $this->table()->where('status', BuyerMail::WAITING)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)
+        return !$this->installed() ? [] : $this->table()->where('status', BuyerMail::WAITING)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)->where('local_type', 'order')
             ->where(static fn (Builder $q) => $q->where('sender', BuyerMail::AFINA)
                 ->orWhere(static fn (Builder $q) => $q->where('sender', BuyerMail::SERVICE)->whereIn('provider', $providers)))
             ->orderBy('due_ts')->orderBy('id')->limit($limit)->get()->map(BuyerMail::fromRow(...))->all();

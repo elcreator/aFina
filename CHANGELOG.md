@@ -11,7 +11,7 @@
   language, with placeholders such as `{{ params.INVOICE_NUMBER }}`. A thank you for a payment has no text until the shop writes one. An e-mail
   whose answer was lost is never sent again by itself; it asks a person in Reviews. A package can replace the sending
   (`BuyerMail\BuyerMailTransport`), let aFina call its service (`BuyerMail\SendsBuyerMail`) and tell that an invoice is paid (`documentIssued(paid:)`).
-  **Upgrade:** run migration `2027_01_28_000001_add_sending_to_afina_buyer_mails`. The command `afina:buyer-mails:send` runs every minute through the CMS scheduler.
+  **Upgrade:** stop workers during the update and run migration `2027_01_28_000001_add_sending_to_afina_buyer_mails`. The command `afina:buyer-mails:send` runs every minute through the CMS scheduler.
 - Fixed: after a change of the website's time zone a refund was told at another time, and one the provider keeps pending looked older or
   younger than it was, so it could be handed to an operator too early. When a refund was recorded is also kept as UTC seconds
   (`created_ts`), with its zone (`day_zone`). `afina.payment.list` and the Payments tab tell it as `zone` and `zone_from`. A day of

@@ -194,7 +194,6 @@ it('looks at the document and the order again right before it sends', function (
     'void in the service' => [fn (string $id) => afinaDocRegistry()->observe($id, DocumentObservation::voided(new ObservedBy('tests.poll', seenAt: '2027-01-15T09:00:00.000Z'))), BuyerMail::DOCUMENT_GONE],
     'erased' => [fn () => (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'dpo', 'request'), BuyerMail::ERASED],
     'an order the shop does not have' => [fn () => $this->orders->orders = [], BuyerMail::ORDER_UNKNOWN],
-    'another order under the id' => [fn () => $this->orders->orders['42'] = afinaMailOrder('43'), BuyerMail::ORDER_UNKNOWN],
     'an order without an address' => [fn () => $this->orders->orders['42'] = afinaMailOrder('42', null), BuyerMail::NO_ADDRESS],
 ]);
 
@@ -265,6 +264,17 @@ it('closes the review with what a person found out, and sends nothing', function
     (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'dpo', 'request');
     expect(DB::table(BuyerMails::TABLE)->where('uuid', $mail->id)->value('review_reason'))->toBeNull();
 })->with([['was_sent', BuyerMail::SENT, null], ['not_sent', BuyerMail::FAILED, BuyerMail::NOT_SENT]]);
+
+it('never takes the order of another shop or type for the one of the e-mail', function () {
+    $foreign = ($this->issued)(($this->document)());
+    $this->orders->orders['42'] = afinaMailOrder('43');
+    $renewal = $this->mails->documentIssued(($this->document)(links: [DocumentLink::order('scommerce', '42', 'x_renewal')]), afinaMailOrder(), orderType: 'x_renewal');
+    ($this->run)();
+
+    expect($this->transport->messages)->toBe([])
+        ->and($this->mails->find($foreign->id))->toMatchObject(['status' => BuyerMail::WAITING, 'errorCode' => 'OTHER_ORDER'])
+        ->and($this->mails->find($renewal->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => null, 'attempts' => 0]);
+});
 
 it('lets one broken order wait without holding the others', function () {
     $this->orders->orders['43'] = new RuntimeException('shop is down');

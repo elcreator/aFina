@@ -22,30 +22,6 @@ final class SiteMailer extends Mail
         return $this->answerLost;
     }
 
-    /**
-     * Runs $send without the entry of an accepted e-mail, for a mailer of the site's own.
-     *
-     * @template T
-     * @param callable(): T $send
-     * @return T
-     */
-    public static function quietly(callable $send): mixed
-    {
-        // Before EVO 3.5.8 there is no such entry.
-        if (!property_exists(Mail::class, 'loggingMailSentEvent')) {
-            return $send();
-        }
-
-        $previous = Mail::$loggingMailSentEvent;
-        Mail::$loggingMailSentEvent = true;
-
-        try {
-            return $send();
-        } finally {
-            Mail::$loggingMailSentEvent = $previous;
-        }
-    }
-
     public function SetError($msg)
     {
         $error = $this->smtp?->getError() ?? [];

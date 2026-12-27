@@ -63,6 +63,7 @@ final class AfinaFakeSmtp extends SMTP
 final class AfinaMailCms extends Container
 {
     public bool $debug = false;
+    public string $method = 'smtp';
     /** @var list<string> */
     public array $events = [];
     public ?AfinaFakeSmtp $smtp = null;
@@ -77,7 +78,7 @@ final class AfinaMailCms extends Container
 
     public function getConfig(string $name, mixed $default = null): mixed
     {
-        return ['email_method' => 'smtp', 'emailsender' => 'shop@example.test', 'site_name' => 'Shop', 'evo_charset' => 'UTF-8', 'smtp_secure' => 'none', 'smtp_port' => 25, 'manager_language' => 'en'][$name] ?? $default;
+        return ['email_method' => $this->method, 'emailsender' => 'shop@example.test', 'site_name' => 'Shop', 'evo_charset' => 'UTF-8', 'smtp_secure' => 'none', 'smtp_port' => 25, 'manager_language' => 'en'][$name] ?? $default;
     }
 
     public function getPhpCompat(): object

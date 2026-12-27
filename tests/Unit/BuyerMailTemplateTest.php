@@ -149,12 +149,20 @@ it('puts the site mailer back when sending throws', function () {
         ->and($this->cms->getMail()::class)->toBe(EvolutionCMS\Mail::class)->and($this->cms->getMail())->not->toBe($this->cms->getMail());
 });
 
-it('uses a mailer of the site itself and leaves it as it was', function () {
+it('does not use a mailer the site put in place, which could log the link, and leaves it as it was', function () {
     $own = (new class extends EvolutionCMS\Mail {})->init($this->cms);
     $this->cms->instance('MODxMailer', $own);
+    $this->cms->smtp = new AfinaFakeSmtp(['.' => '']);
 
-    expect($this->transport->send(($this->message)(name: 'F-1.pdf', pdf: 'x'))->status)->toBe(BuyerMail::SENT)
-        ->and($this->cms->getMail())->toBe($own)->and($own->getAttachments())->toBe([])->and($own->getToAddresses())->toBe([])->and($this->cms->events)->toBe([]);
+    expect($this->transport->send(($this->message)(['DOCUMENT_URL' => AFINA_MAIL_LINK]))->status)->toBe(BuyerMail::UNCONFIRMED)
+        ->and($this->cms->getMail())->toBe($own)->and($own->getToAddresses())->toBe([])->and($this->cms->events)->toBe([]);
+});
+
+it('sends nothing and logs nothing in the debug mode of EVO', function () {
+    $this->cms->debug = true;
+    $this->cms->method = 'mail';
+
+    expect($this->transport->send(($this->message)(['DOCUMENT_URL' => AFINA_MAIL_LINK])))->toMatchObject(['code' => 'SENDMAIL_FAILED', 'retry' => true])->and($this->cms->events)->toBe([]);
 });
 
 it('does not hand over an address the CMS would split, or an e-mail without a text', function () {

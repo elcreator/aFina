@@ -31,7 +31,7 @@ whether it is on and who sends. Everything is off by default, and only a person 
 
 The sender is `afina` (the site's mail), `service` (yours) or none. The settings are read once, when the e-mail is decided;
 a later change does not touch it. With `afina`, the command `afina:buyer-mails:send` sends what is due every minute; it needs
-the [CMS scheduler](../operations.md) and the shop's order source.
+the [CMS scheduler](../operations.md) and the shop's order source, and sends only about orders of the type `order`.
 
 ## The texts
 
@@ -110,7 +110,8 @@ public function send(MailClaim $claim, OrderSnapshot $order): MailOutcome
 
 The e-mail is claimed already and aFina reports the end. An exception counts as a lost answer.
 
-To send aFina's own e-mails through a mail service that keeps the texts itself, bind your class to `BuyerMailTransport`. It gets
+aFina uses the site's mail settings but not a mailer class the site put in place of EVO's. To send aFina's own e-mails in another
+way, such as a mail service that keeps the texts itself, bind your class to `BuyerMailTransport`. It gets
 the purpose, the languages, the values above, the recipient and the PDF, and answers with the same `MailOutcome`.
 
 When the shop chose `service` and yours cannot send, the e-mail is `failed` with your code. aFina never sends instead.

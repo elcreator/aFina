@@ -80,17 +80,20 @@ final class BuyerMailRun
         try {
             $order = $orders->get($mail->order->localId);
         } catch (NotFoundException) {
-            $order = null;
-        }
-
-        if ($order === null || OrderIdentity::of($order, $mail->order->localType)->toArray() !== $mail->order->toArray()) {
             $this->mails->skip($mail->id, BuyerMail::ORDER_UNKNOWN);
 
             return;
         }
 
+        if (OrderIdentity::of($order)->toArray() !== $mail->order->toArray()) {
+            // The id belongs to another shop or environment, whose orders cannot be read here.
+            $this->mails->postpone($mail->id, 'OTHER_ORDER', self::PREPARE_SECONDS);
+
+            return;
+        }
+
         if ($mail->sender === BuyerMail::SERVICE) {
-            $claim = $this->mails->claim($mail->id, $mail->provider, $order, $mail->order->localType);
+            $claim = $this->mails->claim($mail->id, $mail->provider, $order);
             $claim !== null && $this->settle($claim, static fn () => $services[$mail->provider]->send($claim, $order));
 
             return;
@@ -108,7 +111,7 @@ final class BuyerMailRun
             return;
         }
 
-        $claim = $this->mails->claim($mail->id, BuyerMail::AFINA, $order, $mail->order->localType);
+        $claim = $this->mails->claim($mail->id, BuyerMail::AFINA, $order);
         $claim !== null && $this->settle($claim, fn () => $this->transport->send(new BuyerMailMessage($mail->id, $mail->purpose,
             MailTemplateSetting::languages($order->lang, self::site('s_lang_default'), self::site('lang_code')), $claim->recipient, ...$prepared)));
     }
@@ -137,7 +140,7 @@ final class BuyerMailRun
     {
         $params = [
             'ORDER_NUMBER' => (string) ($order->reference ?? $order->localId),
-            'CUSTOMER_NAME' => (string) ($order->customer?->name ?? $order->customer?->company ?? ''),
+            'CUSTOMER_NAME' => (string) ($order->customer->name ?? $order->customer->company ?? ''),
             'SHOP_NAME' => self::site('site_name'),
         ];
 

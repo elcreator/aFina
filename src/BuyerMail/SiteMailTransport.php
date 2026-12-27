@@ -2,9 +2,10 @@
 
 namespace Elcreator\aFina\BuyerMail;
 
-use EvolutionCMS\Mail;
-
-/** The built-in transport: the texts of {@see MailTemplateSetting}, sent with the site's mail settings. */
+/**
+ * The built-in transport: the texts of {@see MailTemplateSetting}, sent with the site's mail settings. A mailer the site
+ * put in place of EVO's is not used, as it could log the e-mail or call a lost answer a refusal.
+ */
 final class SiteMailTransport implements BuyerMailTransport
 {
     private const MAILER = 'MODxMailer';
@@ -34,27 +35,26 @@ final class SiteMailTransport implements BuyerMailTransport
         $subject = MailTemplate::render($template['subject'], $message->params, false);
         $body = MailTemplate::render($template['body'], $message->params, true);
         $evo = ($this->evo)();
-        $own = $evo->getMail();
         // sendmail() takes its mailer from the container, and files only from the site's folder: so it gets one that is ready.
-        $mailer = $own::class === Mail::class ? (new SiteMailer())->init($evo) : clone $own;
+        $mailer = (new SiteMailer())->init($evo);
         $mailer->AltBody = MailTemplate::plain($body);
 
         if ($message->attachmentName !== null && !$mailer->addStringAttachment($message->attachment, $message->attachmentName, 'base64', 'application/pdf')) {
             return MailOutcome::refused('NOT_ATTACHED', true);
         }
 
-        $shared = $evo->isShared(self::MAILER);
+        $own = $evo->isShared(self::MAILER) ? $evo->make(self::MAILER) : null;
         $evo->instance(self::MAILER, $mailer);
 
         try {
-            $sent = SiteMailer::quietly(static fn () => $evo->sendmail(['to' => $message->recipient, 'subject' => $subject, 'body' => $body]));
+            $sent = $evo->sendmail(['to' => $message->recipient, 'subject' => $subject, 'body' => $body]);
         } finally {
-            $shared ? $evo->instance(self::MAILER, $own) : $evo->forgetInstance(self::MAILER);
+            $own !== null ? $evo->instance(self::MAILER, $own) : $evo->forgetInstance(self::MAILER);
         }
 
         return match (true) {
             $sent === true => MailOutcome::sent(),
-            $mailer instanceof SiteMailer && $mailer->answerLost() => MailOutcome::unknown('SMTP_NO_ANSWER'),
+            $mailer->answerLost() => MailOutcome::unknown('SMTP_NO_ANSWER'),
             default => MailOutcome::refused('SENDMAIL_FAILED', true),
         };
     }
