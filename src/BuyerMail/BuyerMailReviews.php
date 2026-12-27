@@ -100,12 +100,18 @@ final class BuyerMailReviews implements ResolvesWithAction
             self::NOT_SENT => ['status' => BuyerMail::FAILED, 'reason' => BuyerMail::NOT_SENT],
             default => null,
         };
+        // Only what was read is settled: a proposal that came meanwhile is asked about again.
         $row = $this->query()->where('uuid', $id)->where('status', $open->status);
+
+        foreach (array_keys(BuyerMails::NO_PROPOSAL) as $column) {
+            $open->{$column} === null ? $row->whereNull($column) : $row->where($column, $open->{$column});
+        }
+
 
         if ($row->update(BuyerMails::NO_PROPOSAL + ($end === null ? [] : $end + [
             'reviewed_ts' => Carbon::now()->getTimestamp(), 'reviewed_by' => mb_strcut($actor, 0, 64), 'review_reason' => $reason === '' ? null : mb_strcut($reason, 0, 2000),
         ])) !== 1) {
-            throw new ReviewException('The review is unknown or decided already.');
+            throw new ReviewException('The review changed meanwhile or is decided already. Look at it again.');
         }
     }
 

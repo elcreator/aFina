@@ -266,6 +266,25 @@ it('shows a proposal of an agent in Reviews, where only a person decides', funct
     expect($this->transport->messages)->toHaveCount(2)->and($this->reviews->openCount())->toBe(0);
 });
 
+it('keeps a proposal that replaced the one a person was deciding', function (string $action, bool $unclear) {
+    $mail = ($this->ended)(...($unclear ? [MailOutcome::unknown('NO_ANSWER')] : []));
+    $this->mails->proposeResend($mail->id, 'mcp:7', 'first');
+    // The agent writes between the read and the update of the decision.
+    $seen = false;
+    DB::listen(function ($query) use ($mail, &$seen) {
+        if (!$seen && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'proposed_ts') && in_array($mail->id, $query->bindings, true)) {
+            $seen = true;
+            $this->mails->proposeResend($mail->id, 'mcp:8', 'second');
+        }
+    });
+
+    expect(fn () => $this->reviews->resolveWith($mail->id, $action, 'manager:7', 'no'))->toThrow(ReviewException::class, 'changed meanwhile')
+        ->and($seen)->toBeTrue()->and($this->reviews->find($mail->id)->details['proposal_reason'])->toBe('second');
+
+    $this->reviews->resolveWith($mail->id, $action, 'manager:7', 'no');
+    expect($this->reviews->openCount())->toBe(0);
+})->with(['declined' => ['decline', false], 'was sent' => ['was_sent', true]]);
+
 it('sends nothing when a person declines, and closes a proposal that is settled otherwise', function () {
     $mail = ($this->ended)();
     $this->mails->proposeResend($mail->id, 'mcp:7', 'x');
