@@ -8,8 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * The claim of a document service on an order and the leases of finance webhook receipts and poll checkpoints, as whole
- * seconds since 1970 UTC (Support\EventTime), so a change of the website's time zone cannot end them early.
+ * The claim of a document service on an order and the leases of poll checkpoints, as whole seconds since 1970 UTC (Support\EventTime), so a change of the website's time zone cannot end them early.
  *
  * Existing rows are read in the website's present zone. In the hour the clocks repeat in autumn the seconds stay NULL and
  * readers take the later moment. Only empty seconds are filled, so a run that stopped halfway continues.
@@ -18,7 +17,6 @@ return new class extends Migration {
     /** Table => [older column, seconds]. */
     private const COLUMNS = [
         'afina_document_issuers' => ['claimed_at', 'claimed_ts'],
-        'afina_finance_webhook_receipts' => ['lease_until', 'lease_until_ts'],
         'afina_checkpoints' => ['lease_until', 'lease_until_ts'],
     ];
 

@@ -76,9 +76,10 @@ change of the zone cannot end the lease early only if the package writes both co
 - **Rows it cannot tell.** A local time in the repeated hour has two moments. The seconds of such a row stay empty, the row is
   named in the log, and the safe moment of the two counts. To list them later:
   `SELECT id, state, created_at, last_dispatched_at FROM afina_operations WHERE created_ts IS NULL OR (last_dispatched_at IS NOT NULL AND last_dispatched_ts IS NULL)`.
-- **Claims and receipts** came later, with the migration `2027_01_20_000001_add_afina_claim_and_receipt_lease_seconds`. Until it ran, no
+- **Claims and receipts** came later, with the migrations `2027_01_20_000001_add_afina_claim_and_poll_lease_seconds` and
+  `2027_01_20_000002_add_afina_finance_receipt_lease_seconds`. Until they ran, no
   service gets an order to issue for (`ISSUER_NOT_READY`), payment webhook receipts are stored but not processed, and a connection
-  cannot be deleted or its polling handed over. It does not log the rows of the repeated hour; the later moment counts for them.
+  cannot be deleted or its polling handed over. They do not log the rows of the repeated hour; the later moment counts for them.
 - **Not covered.** These still use the website's local time, so a change of the zone moves them by the difference:
   - The claim of a connector webhook (`afina_webhook_receipts`, counted from `updated_at`). After a move to the east a webhook that is still
     being processed can be started a second time. Change the zone while no webhook is being processed.
