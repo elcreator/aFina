@@ -17,6 +17,8 @@
         // A checkbox always has a value, and what a package fills in after connect is neither: its help says when to enter it.
         $field['type'] === 'bool' || $bound => null,
         $field['required'] => 'ui_required',
+        // Left empty it still has a value, so "optional" would hide what applies.
+        is_scalar($field['default'] ?? null) && $field['default'] !== '' => 'ui_default_value',
         default => 'ui_optional',
     };
     // The help stays outside the label, which would pass a click on it to the input. A structured field brings its inner fields' help.
@@ -29,7 +31,7 @@
 @endphp
 @if($guides !== [])<div>@endif
 <label id="af-field-{{ $field['key'] }}">
-    <span>{{ $field['label'] }}@if($mark !== null) <span class="af-small">({{ $ui->t($mark) }})</span>@endif</span>
+    <span>{{ $field['label'] }}@if($mark !== null) <span class="af-small">({{ $ui->t($mark, ['value' => (string) ($field['default'] ?? '')]) }})</span>@endif</span>
     @if($later)
         <input type="text" disabled placeholder="{{ $ui->t('ui_after_create_hint') }}">
     @elseif($field['secret'])

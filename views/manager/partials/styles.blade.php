@@ -76,5 +76,7 @@
     .af-small { font-size: .82rem; }
     .af-panel { background: var(--af-panel); border: 1px solid var(--af-border); border-radius: 6px; padding: .75rem 1rem; margin: 1rem 0; }
     .af-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .6rem 1rem; margin: .4rem 0 .8rem; }
-    .af-fields label { display: flex; flex-direction: column; gap: .15rem; font-size: .85rem; color: var(--af-muted); }
+    .af-tags { display: flex; flex-wrap: wrap; gap: .25rem; }
+    .af-tags .af-badge { border: 0; color: var(--af-text); cursor: pointer; }
+    .af-fields label, .af-field { display: flex; flex-direction: column; gap: .15rem; font-size: .85rem; color: var(--af-muted); }
 </style>

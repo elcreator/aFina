@@ -36,6 +36,7 @@ final class AfinaFormConnector implements ConnectorInterface
             ['key' => 'verify_tls', 'type' => 'bool', 'label' => 'Verify TLS', 'default' => true],
             ['key' => 'mode', 'type' => 'select', 'label' => 'Mode', 'required' => true, 'options' => ['a', 'b']],
             ['key' => 'note', 'type' => 'string', 'label' => 'Note'],
+            ['key' => 'retries', 'type' => 'int', 'label' => 'Retries', 'default' => 0],
             ['key' => 'hook_id', 'type' => 'string', 'label' => 'Hook ID', 'after_create' => true],
         ], [
             ['key' => 'api_key', 'type' => 'string', 'label' => 'API key', 'required' => true] + $secret,
@@ -153,7 +154,25 @@ it('starts with the package defaults and an empty required choice, so nothing is
     $add = afinaFormLabels((string) afinaManagerGet(['tab' => 'connections', 'add' => 'formerp'])->getContent());
 
     expect($add['Verify TLS'])->toMatch('~type="checkbox"[^>]*checked~')
-        ->and($add['Mode'])->toMatch('~<select[^>]* required~')->toContain('<option value=""></option>');
+        ->and($add['Mode'])->toMatch('~<select[^>]* required~')->toContain('<option value=""></option>')
+        // What applies when it is left empty, 0 as well.
+        ->and($add['Retries'])->toContain('(default: 0)')->toContain('value="0"')->not->toContain('(optional)');
+});
+
+it('answers a value outside a long list with the number of choices, not with all of them', function () {
+    $value = new ReflectionMethod(afinaConnections(), 'value');
+    $refusal = static function (array $options) use ($value): string {
+        try {
+            $value->invoke(afinaConnections(), new ConnectionField('zone', 'enum', options: $options), 'Mars', 'config.zone');
+        } catch (Throwable $e) {
+            return $e->getMessage();
+        }
+
+        return '';
+    };
+
+    expect($refusal(['a', 'b']))->toContain('is one of: a, b')
+        ->and($refusal(DateTimeZone::listIdentifiers()))->toContain('values the form lists')->not->toContain('Europe/Bratislava');
 });
 
 it('refuses a form without a required secret and stores nothing, while the console may bring it later', function () {

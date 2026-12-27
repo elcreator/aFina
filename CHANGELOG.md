@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Changed: a connection field with a default says which one applies when it is left empty, `(default: 2)`, instead of `(optional)`.
+- Changed: the countries, currency and domain of an invoicing rule are chosen from lists instead of typed, several values one after
+  another; the domains are the sites of sMultisite. The currency of money reported by hand is chosen from a list too. What is stored does not change.
+- Changed: the time zone of the business, asked with the start day of a change, is chosen from a list in the manager instead of typed.
+  A value refused for a field with more than 50 choices is answered with their number, not with all of them.
 - Fixed: on MariaDB with `explicit_defaults_for_timestamp` off (the default up to 10.9) the server gave a table's first required `timestamp`
   `ON UPDATE CURRENT_TIMESTAMP`, so a later update of the row replaced that time by the present one: `occurred_at` of
   `afina_facts`, `received_at` of `afina_webhook_receipts`, `woken_at` of `afina_wake_signals` and `asked_at` of

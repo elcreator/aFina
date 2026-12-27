@@ -21,7 +21,7 @@
     {{-- A later date goes through a preview; so does a change taken back. --}}
     <details class="af-act" @if($planned !== '') open @endif><summary>{{ $ui->t('ui_issuer_plan') }}</summary>
         <label>{{ $ui->t('ui_issuer_effective_on') }}<input type="date" name="effective_on" value="{{ $planned }}"></label>
-        <label>{{ $ui->t('ui_issuer_time_zone') }}<input type="text" name="time_zone" maxlength="64" placeholder="Europe/Bratislava" value="{{ $refused ? $old['time_zone'] ?? '' : '' }}"></label>
+        <label>{{ $ui->t('ui_issuer_time_zone') }}@include('aFina::manager.partials.time-zone-select', ['name' => 'time_zone', 'value' => $refused ? $old['time_zone'] ?? '' : ''])</label>
         <p class="af-small">{{ $ui->t('ui_issuer_plan_note') }}</p>
     </details>
 @endif
