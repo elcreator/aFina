@@ -751,6 +751,12 @@ final class Operations
         return new CorrectionAdmin($this->app, $this->access, $this->logger(), $this->gate);
     }
 
+    /** The E-mail tab and its test e-mail, with this manager, channel and gate. */
+    public function buyerMailAdmin(): BuyerMailAdmin
+    {
+        return new BuyerMailAdmin($this->app, $this->access, $this->gate);
+    }
+
     /** Previewing, dating, applying and taking back changes of settings, and their history, with this manager, channel and gate. */
     public function settingAdmin(): SettingAdmin
     {

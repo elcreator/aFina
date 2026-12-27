@@ -126,6 +126,12 @@ final class Tabs
     }
 
     /** @param array<string, string> $filters */
+    public function email(array $filters): array
+    {
+        return $this->operations->buyerMailAdmin()->tab($filters);
+    }
+
+    /** @param array<string, string> $filters */
     public function issuers(array $filters): array
     {
         $admin = $this->operations->issuerAdmin();

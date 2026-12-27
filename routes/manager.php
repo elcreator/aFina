@@ -58,6 +58,8 @@ Route::post('/reviews/preview', [ModuleController::class, 'reviewPreview'])->nam
 Route::post('/reviews/personal', [ModuleController::class, 'reviewPersonal'])->name('afina.manager.review_personal');
 Route::post('/setup/check', [ModuleController::class, 'setupCheck'])->name('afina.manager.setup_check');
 Route::post('/issuers/rules', [ModuleController::class, 'issuerRules'])->name('afina.manager.issuer_rules');
+Route::post('/email/preview', [ModuleController::class, 'emailPreview'])->name('afina.manager.email_preview');
+Route::post('/email/test', [ModuleController::class, 'emailTest'])->name('afina.manager.email_test');
 Route::post('/settings/preview', [ModuleController::class, 'settingPreview'])->name('afina.manager.setting_preview');
 Route::post('/settings/confirm', [ModuleController::class, 'settingConfirm'])->name('afina.manager.setting_confirm');
 Route::post('/settings/cancel', [ModuleController::class, 'settingCancel'])->name('afina.manager.setting_cancel');

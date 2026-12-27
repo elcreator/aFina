@@ -7,6 +7,9 @@ use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\ConnectionAdmin;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\BuyerMail\BuyerMail;
+use Elcreator\aFina\BuyerMail\BuyerMailSetting;
+use Elcreator\aFina\BuyerMail\MailTemplateSetting;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Documents\Issuers\IssuerRules;
 use Elcreator\aFina\Periods\AgentNoticeSetting;
@@ -33,7 +36,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'setup', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'settings', 'obligations', 'reviews', 'consumers', 'scommerce'];
+    public const TABS = ['overview', 'setup', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'email', 'settings', 'obligations', 'reviews', 'consumers', 'scommerce'];
 
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
@@ -45,6 +48,7 @@ final class ModuleController
         'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
         'documents' => ['order', 'number', 'deadline', 'changed', 'page'],
         'issuers' => ['environment', 'edit', 'order'],
+        'email' => ['purpose', 'language'],
         'obligations' => ['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'],
         'settings' => ['before', 'change'],
         'reviews' => ['source', 'code', 'page', 'case', 'details_page'],
@@ -55,6 +59,9 @@ final class ModuleController
     /** A change on these tabs may settle a finding of the setup checks. */
     private const SETTING_TABS = ['connections', 'mappings', 'issuers', 'reviews', 'consumers'];
 
+    /** Forms saved through the settings' own decision, without a save of their own. */
+    private const STORED_FORMS = ['agent_notice', 'buyer_mail', 'buyer_mail_template'];
+
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
@@ -63,7 +70,8 @@ final class ModuleController
         'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'setting_applied', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
-        'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
+        'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy',
+        'buyer_mail_test_sent'];
 
     public function index(Request $request): HttpResponse
     {
@@ -463,6 +471,28 @@ final class ModuleController
         ]);
     }
 
+    /** The E-mail tab with the typed subject and body rendered with sample values. Saves nothing. */
+    public function emailPreview(Request $request): HttpResponse
+    {
+        $in = $request->request->all();
+        $query = ['tab' => 'email'] + self::filters('email', $in);
+
+        try {
+            $data = $this->operations()->buyerMailAdmin()->tab(self::filters('email', $in), self::pick($in, ['subject', 'body']));
+        } catch (AdminFailure $e) {
+            return $this->page($request, $query, $e, $in);
+        }
+
+        return $this->page($request, $query, null, $in, data: $data);
+    }
+
+    public function emailTest(Request $request): HttpResponse
+    {
+        return $this->change($request, 'email', static fn (Operations $o, array $in) => [
+            $o->buyerMailAdmin()->test(self::pick($in, ['purpose', 'language'])), 'buyer_mail_test_sent',
+        ]);
+    }
+
     /**
      * The step before a save of a connection's settings or a mapping, and before taking a change back: what would
      * change and who is affected. Changes nothing.
@@ -498,10 +528,10 @@ final class ModuleController
                 return $this->settingDone($request, 'setting_planned');
             }
 
-            if ($form === 'agent_notice') {
+            if (in_array($form, self::STORED_FORMS, true)) {
                 $admin->apply($args, false);
 
-                return $this->settingDone($request, 'setting_applied');
+                return $this->settingDone($request, 'setting_applied', $form);
             }
 
             $admin->verify($args);
@@ -545,9 +575,18 @@ final class ModuleController
         ]);
     }
 
-    private function settingDone(Request $request, string $notice): HttpResponse
+    private function settingDone(Request $request, string $notice, string $form = ''): HttpResponse
     {
-        return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query(['tab' => 'settings', 'notice' => $notice]), 303, ['Cache-Control' => 'no-store']);
+        $tab = 'settings';
+        $filters = [];
+
+        if (str_starts_with($form, 'buyer_mail')) {
+            $tab = 'email';
+            parse_str(self::scalar($request->request->get('return')), $back);
+            $filters = self::filters($tab, $back);
+        }
+
+        return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query(['tab' => $tab] + $filters + ['notice' => $notice]), 303, ['Cache-Control' => 'no-store']);
     }
 
     /**
@@ -563,6 +602,7 @@ final class ModuleController
         $origin = match ($form) {
             'connection' => 'connections',
             'mapping', 'mapping_delete' => 'mappings',
+            'buyer_mail', 'buyer_mail_template' => 'email',
             default => 'settings',
         };
 
@@ -597,8 +637,33 @@ final class ModuleController
             'agent_notice' => ['settings' => [['kind' => AgentNoticeSetting::KIND, 'id' => AgentNoticeSetting::ID]
                 + (($address = trim(self::scalar($in['value'] ?? ''))) === '' ? ['remove' => true] : ['value' => $address])]],
             'revert' => ['revert' => self::scalar($in['change'] ?? '')],
+            'buyer_mail' => ['settings' => [['kind' => BuyerMailSetting::KIND, 'id' => BuyerMailSetting::ID, 'environment' => self::scalar($in['environment'] ?? ''),
+                'value' => self::buyerMailValue($in)]]],
+            'buyer_mail_template' => ['settings' => [['kind' => MailTemplateSetting::KIND, 'id' => self::scalar($in['purpose'] ?? '') . '.' . self::scalar($in['language'] ?? '')]
+                + (self::scalar($in['remove'] ?? '') === '1' ? ['remove' => true] : ['value' => [
+                    'subject' => self::scalar($in['subject'] ?? ''),
+                    'body' => str_replace("\r\n", "\n", self::scalar($in['body'] ?? '')),
+                ]])]],
             default => throw AdminFailure::invalid('form', 'There is nothing to preview.'),
         };
+    }
+
+    /**
+     * An unticked box sends nothing, so every purpose is named.
+     *
+     * @param array<string, mixed> $in `on_<purpose>` and `sender_<purpose>`
+     * @return array<string, array{on: bool, sender: ?string}>
+     */
+    private static function buyerMailValue(array $in): array
+    {
+        $value = [];
+
+        foreach (BuyerMail::PURPOSES as $purpose) {
+            $sender = self::scalar($in['sender_' . $purpose] ?? '');
+            $value[$purpose] = ['on' => self::scalar($in['on_' . $purpose] ?? '') === '1', 'sender' => $sender === '' ? null : $sender];
+        }
+
+        return $value;
     }
 
     /**
@@ -638,7 +703,10 @@ final class ModuleController
             }
         };
 
-        foreach (['change', 'connection', 'domain', 'key', 'source', 'value', 'json', 'action', 'expected_revision', 'config'] as $field) {
+        $mail = ['environment', 'purpose', 'language', 'subject', 'body', 'remove',
+            ...array_map(static fn (string $p) => 'on_' . $p, BuyerMail::PURPOSES), ...array_map(static fn (string $p) => 'sender_' . $p, BuyerMail::PURPOSES)];
+
+        foreach (['change', 'connection', 'domain', 'key', 'source', 'value', 'json', 'action', 'expected_revision', 'config', ...$mail] as $field) {
             if (isset($in[$field])) {
                 $walk($field, $in[$field]);
             }

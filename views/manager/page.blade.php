@@ -2,7 +2,7 @@
     The aFina module page, rendered into the manager's main frame by a routing module, so it owns
     the whole document. On Evolution 3.6+ with evo-ui it lives in evo-ui's shell and theme; on 3.5
     it is a standalone page with its own plain styles. Server-rendered, no script but the copy button
-    of the OAuth redirect URI and the Connect window: reads are links and GET forms, every change is a POST form carrying the
+    of the OAuth redirect URI, the Connect window and the E-mail tab's editor: reads are links and GET forms, every change is a POST form carrying the
     session's CSRF token.
 
     View data: $ui (Ui), $tab, $filters, $data, $badges (tab => count), $canManage, $notice, $count, $note (?array: a package's own words after a change), $failure (?AdminFailure),
