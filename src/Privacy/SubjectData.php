@@ -759,8 +759,15 @@ final class SubjectData
             $hashes = []; // no address was kept without a pepper
         }
 
-        return $db->table(BuyerMails::TABLE)->where(fn (Builder $q) => $this->orLocal($q->whereIn('occasion', $documents->pluck('uuid')->all())->orWhereIn('address_hash', $hashes), $locals))
-            ->orderBy('id')->get()->map(static function (object $row) {
+        $rows = $db->table(BuyerMails::TABLE)->where(fn (Builder $q) => $this->orLocal($q->whereIn('occasion', $documents->pluck('uuid')->all())->orWhereIn('address_hash', $hashes), $locals))
+            ->orderBy('id')->get()->keyBy('id');
+
+        // One sent again has no address until it is claimed, but what a person wrote.
+        for ($new = $rows; $new->isNotEmpty() && $db->getSchemaBuilder()->hasColumn(BuyerMails::TABLE, 'resend_of'); $rows = $rows->union($new)) {
+            $new = $new->pluck('uuid')->chunk(500)->flatMap(static fn ($ids) => $db->table(BuyerMails::TABLE)->whereIn('resend_of', $ids->all())->get())->keyBy('id')->diffKeys($rows);
+        }
+
+        return $rows->sortKeys()->values()->map(static function (object $row) {
                 unset($row->token, $row->address_hash);
 
                 return $row;

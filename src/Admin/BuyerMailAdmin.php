@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
- * What the E-mail tab of the module shows, and its test e-mail. Reading needs VIEW; the settings and texts are
+ * What the E-mail tab of the module shows ({@see BuyerMailLog} gives the log), and its test e-mail. Reading needs VIEW; the settings and texts are
  * changed through {@see SettingAdmin} like any versioned setting, so nothing is written here.
  */
 final class BuyerMailAdmin
@@ -33,7 +33,7 @@ final class BuyerMailAdmin
 
     private const ENVIRONMENTS = ['live', 'test'];
 
-    public function __construct(private Container $app, private Access $access, private ?WriteGate $gate = null)
+    public function __construct(private Container $app, private Access $access, private ?WriteGate $gate = null, private ?BuyerMailLog $log = null)
     {
     }
 
@@ -48,7 +48,7 @@ final class BuyerMailAdmin
     }
 
     /**
-     * @param array<string, string> $filters `purpose`, `language`
+     * @param array<string, string> $filters `purpose`, `language`, and of the log `log_*` and `page`
      * @param array<string, string>|null $draft `subject` and `body` as typed, to preview them instead of the stored text
      * @return array<string, mixed>
      */
@@ -79,7 +79,26 @@ final class BuyerMailAdmin
             'unable' => self::unable($purposes, $services),
             'sender_missing' => $this->siteConfig('emailsender') === '' && self::usesAfina($purposes),
             'template' => $this->template($filters, $draft),
-        ];
+        ] + $this->log($filters);
+    }
+
+    /**
+     * @param array<string, string> $filters
+     * @return array{log: ?array<string, mixed>, log_failure: ?AdminFailure} a refused filter leaves the rest of the tab
+     */
+    private function log(array $filters): array
+    {
+        $wanted = ['limit' => Operations::PAGE_LIMIT, 'page' => $filters['page'] ?? ''];
+
+        foreach (['order', 'document', 'purpose', 'status', 'environment'] as $key) {
+            $wanted[$key] = $filters['log_' . $key] ?? '';
+        }
+
+        try {
+            return ['log' => $this->log?->list($wanted), 'log_failure' => null];
+        } catch (AdminFailure $e) {
+            return ['log' => null, 'log_failure' => $e];
+        }
     }
 
     /**

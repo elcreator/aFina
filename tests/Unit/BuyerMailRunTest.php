@@ -258,7 +258,7 @@ it('closes the review with what a person found out, and sends nothing', function
 
     expect(fn () => $this->reviews->resolve($mail->id, 'manager:7', ''))->toThrow(ReviewException::class)
         ->and(fn () => $this->reviews->resolveWith($mail->id, 'again', 'manager:7', ''))->toThrow(ReviewException::class)
-        ->and(array_map(static fn ($a) => $a->peopleOnly, $this->reviews->find($mail->id)->actions))->toBe([true, true]);
+        ->and(array_map(static fn ($a) => $a->peopleOnly, $this->reviews->find($mail->id)->actions))->toBe([true, true, true]);
 
     $this->reviews->resolveWith($mail->id, $action, 'manager:7', 'asked Jana');
     Carbon::setTestNow(Carbon::now()->addHour());

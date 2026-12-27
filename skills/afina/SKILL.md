@@ -177,6 +177,14 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
    `reason` and `confirm=true`. It runs in the background; check progress with
    `afina.scommerce.backfill.get`, stop it with `cancel=true` and a `reason`.
 
+### "The buyer did not get the invoice"
+
+1. `afina.buyer_mail.list` with the `order`. `sent` means that the mail server or the service took the e-mail, not that it was
+   read: ask to look in the spam folder too. `skipped` and `failed` say why in `reason_text`; `unconfirmed` means nobody knows.
+2. No row: e-mails were not on for this order, or its service e-mails buyers outside aFina. Say so, do not guess.
+3. To have it sent again, call `afina.buyer_mail.propose` with the reason. Nothing is sent: tell the owner to decide
+   in the Reviews tab. Do not propose again what they declined.
+
 ## Changing settings with a preview
 
 A change of connection settings, a mapping or a package's setting can be previewed, dated and taken back. Preview it
@@ -184,7 +192,8 @@ with `afina.setting.preview` and tell the owner the old and the new value, who i
 from when. Only after the owner agrees, or says to skip asking: `afina.setting.apply` (at once) or `afina.setting.plan`
 (a business day and the owner's time zone, never guessed) with the same settings and the token, `confirm=true`, and the
 owner's reason when they gave one; omit `reason` otherwise, never invent one. These wake no stopped work: to save one
-mapping so its deliveries run again, use `afina.mapping.save`. Never put a secret in `settings`.
+mapping so its deliveries run again, use `afina.mapping.save`. The settings `buyer_mail` and `buyer_mail_template` (which
+e-mails buyers get, and their texts) you may only preview: tell the owner the value you propose, they save it in the E-mail tab. Never put a secret in `settings`.
 
 ## Tools
 
@@ -202,6 +211,7 @@ mapping so its deliveries run again, use `afina.mapping.save`. Never put a secre
 | `afina.obligation.list` | read | `source`, `state` (outstanding by default, `all` or one state), `entity`, `connection`, `environment`, `order`, `period` (YYYY-MM), `code`, `page` (what still has to happen on the accounting side; delivery success is not an outcome; `unscoped` names the sources a filter left out; a `failed` source is unknown, not zero) |
 | `afina.refund_request.list` | read | `status`, `payment`, `page`, `limit` |
 | `afina.document.list` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `changed` (seen changed after issue), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
+| `afina.buyer_mail.list` | read | `order`, `document` (number or id), `purpose` (`invoice`, `proforma`, `correction`, `payment_thanks`), `status`, `environment`, `page`, `limit` (which e-mails buyers got and why others were not sent; masked addresses) |
 | `afina.operation.list` | read | none |
 | `afina.scommerce.payment_method.list` | read | none (sCommerce only) |
 | `afina.scommerce.backfill.get` | read | none (sCommerce only) |
@@ -228,6 +238,7 @@ mapping so its deliveries run again, use `afina.mapping.save`. Never put a secre
 | `afina.external_money.report` | destructive, money | `connection` or `service`*, `organization`, `kind`* (payment, credit, write_off), `remote_id`*, `amount`* (decimal string), `currency`*, `occurred_on`* (YYYY-MM-DD), `evidence`*, `reference`, `order`*, `reason` (optional; never invent one), `confirm`* (`afina_capture`; only what the owner read in the service, never guessed; it may open a review instead of counting) |
 | `afina.review.act` | destructive | `source`*, `id`*, `action`* (one of the review's `actions`), `inputs` (object by key, when the action lists `inputs`: ask the owner for each value, never guess), `preview` (true: only show what it would do; changes nothing), `preview_token` (needed for an action that lists `preview`: show the owner the preview first, then send its token with the same `inputs`), `reason` (optional; never invent one), `confirm`* (not for a preview) (`afina_manage`; an action with `people_only` you never run: the owner runs it in the manager, and you may preview it only if it also lists `preview`; in `periods` that is `post_original`, and every action once a person undid an agent's decision on that posting, also in later reviews; tell the owner a returned `notice`) |
 | `afina.review.propose` | write | `source`*, `id`*, `action`*, `reason`* (at most 300 bytes: what the proposal rests on, no customer data). Only for a review with `takes_proposals`; decides nothing, so tell the owner that they still have to choose in the Reviews tab |
+| `afina.buyer_mail.propose` | write | `id`*, `reason`* (at most 300 bytes, no customer data). Sends nothing: a person decides in the Reviews tab |
 | `afina.obligation.fulfil` | write | `source`*, `ref`* (as listed), `reason` and `evidence` (optional; ask the owner for both, never invent one), `confirm`* (`afina_manage`; records a statement, sends nothing and cannot authorize a refund or a document) |
 | `afina.obligation.reopen` | write | `source`*, `ref`*, `reason` (optional), `confirm`* (`afina_manage`) |
 | `afina.advice.record` | write | `subject`*, `connection` (both as listed), `answer`* (`asked`, `advised`, `withdraw`), `on`, `adviser`, `evidence`, `note`, `review_by` (ask the owner; omit what they skip, never invent), `confirm`* (`afina_manage`; records what the owner says, checks no credentials and changes no setting or check) |

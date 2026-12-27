@@ -60,6 +60,8 @@ Route::post('/setup/check', [ModuleController::class, 'setupCheck'])->name('afin
 Route::post('/issuers/rules', [ModuleController::class, 'issuerRules'])->name('afina.manager.issuer_rules');
 Route::post('/email/preview', [ModuleController::class, 'emailPreview'])->name('afina.manager.email_preview');
 Route::post('/email/test', [ModuleController::class, 'emailTest'])->name('afina.manager.email_test');
+Route::post('/email/resend', [ModuleController::class, 'emailResend'])->name('afina.manager.email_resend');
+Route::post('/email/was-sent', [ModuleController::class, 'emailWasSent'])->name('afina.manager.email_was_sent');
 Route::post('/settings/preview', [ModuleController::class, 'settingPreview'])->name('afina.manager.setting_preview');
 Route::post('/settings/confirm', [ModuleController::class, 'settingConfirm'])->name('afina.manager.setting_confirm');
 Route::post('/settings/cancel', [ModuleController::class, 'settingCancel'])->name('afina.manager.setting_cancel');

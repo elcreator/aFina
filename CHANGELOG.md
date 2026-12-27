@@ -12,6 +12,11 @@
   whose answer was lost is never sent again by itself; it asks a person in Reviews. A package can replace the sending
   (`BuyerMail\BuyerMailTransport`), let aFina call its service (`BuyerMail\SendsBuyerMail`) and tell that an invoice is paid (`documentIssued(paid:)`).
   **Upgrade:** stop workers during the update and run migration `2027_01_28_000001_add_sending_to_afina_buyer_mails`. The command `afina:buyer-mails:send` runs every minute through the CMS scheduler.
+- Added: the E-mail tab has a log of the e-mails to buyers: order, document, sender, masked address and how each ended or why it was not
+  sent; the Documents tab shows those of a document. A person can have one sent again, also from Reviews when nobody knows whether it was
+  sent; it is a row of its own that names the first (`BuyerMail::$resendOf`). Agents read the log with `afina.buyer_mail.list` and propose
+  with `afina.buyer_mail.propose`; only a person sends. An agent can no longer plan a change of `buyer_mail` or `buyer_mail_template`.
+  **Upgrade:** stop workers during the update and run migration `2027_01_30_000001_add_resend_to_afina_buyer_mails`; until it ran, no buyer e-mail is sent.
 - Fixed: after a change of the website's time zone a refund was told at another time, and one the provider keeps pending looked older or
   younger than it was, so it could be handed to an operator too early. When a refund was recorded is also kept as UTC seconds
   (`created_ts`), with its zone (`day_zone`). `afina.payment.list` and the Payments tab tell it as `zone` and `zone_from`. A day of

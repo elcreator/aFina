@@ -113,6 +113,10 @@
             </p>
             @if(($d['links'] ?? []) !== [])<p class="af-small">{{ $ui->t('ui_document_open_in') }}: @include('aFina::manager.partials.links', ['links' => $d['links']])</p>@endif
             @if(($d['buyer_link'] ?? null) !== null)<p class="af-small"><a href="{{ $d['buyer_link'] }}" target="_blank" rel="noopener noreferrer">{{ $ui->t('ui_document_buyer_link') }}</a> <span class="af-muted">{{ $ui->t('ui_document_buyer_link_note') }}</span></p>@endif
+            @if(($d['emails'] ?? []) !== [])
+                <p class="af-small">{{ $ui->t('ui_mail_log') }}: @foreach($d['emails'] as $m)@include('aFina::manager.partials.buyer-mail-state') · @endforeach
+                    <a href="{{ $ui->url(['tab' => 'email', 'log_document' => $d['id']]) }}#af-mail-log">{{ $ui->t('ui_mail_log_open') }}</a></p>
+            @endif
             @if(($d['corrections'] ?? null) !== null)@include('aFina::manager.partials.corrections')@endif
             @if($d['deadlines'] !== [])
                 <table class="af-table">
