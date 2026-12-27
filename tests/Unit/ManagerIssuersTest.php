@@ -553,3 +553,27 @@ it('still shows the tab while the settings history is not installed', function (
         (require afinaPath('database/migrations/2026_12_31_000270_create_afina_setting_history.php'))->up();
     }
 });
+
+it('offers the countries, currencies and sites of a rule by name and posts them as before', function () {
+    $html = ($this->html)();
+
+    expect(substr_count($html, 'data-af-values>'))->toBe(5)
+        ->and(substr_count($html, '<option value="UA">Ukraine (UA)</option>'))->toBe(3)
+        ->and($html)->toContain('<option value="EUR">EUR')->toContain('<option value="default">default</option>')
+        ->toContain('<option value="*">any known value</option>')
+        ->and(substr_count($html, '<option value="?">another site key…</option>'))->toBe(1)
+        ->and($html)
+        // The posted field, in the form the rules read.
+        ->toMatch('~<input type="text" name="country"[^>]*>~');
+
+    ($this->rule)('add', ['provider' => 'fakturoid', 'country' => 'UA, SK', 'currency' => 'EUR', 'domain' => 'default']);
+
+    expect($this->store->rules('test')->rules[0]['match'])->toBe(['country' => ['UA', 'SK'], 'currency' => ['EUR'], 'domain' => ['default']])
+        ->and(($this->html)(['edit' => '1']))->toMatch('~<input type="text" name="country"[^>]* value="UA, SK"~');
+});
+
+it('names every currency of the table once', function () {
+    $names = Elcreator\aFina\Events\CurrencyTable::names();
+
+    expect($names)->toHaveKeys(['EUR', 'UAH', 'JPY', 'KWD', 'CLF'])->and(array_filter($names, static fn ($name, $code) => !str_starts_with($name, $code), ARRAY_FILTER_USE_BOTH))->toBe([]);
+});

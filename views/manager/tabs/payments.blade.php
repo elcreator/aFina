@@ -44,7 +44,14 @@
                 </label>
                 <label>{{ $ui->t('ui_external_money_remote_id') }}<input type="text" name="remote_id" required maxlength="191" value="{{ $report['remote_id'] ?? '' }}" {{ $fixed }}></label>
                 <label>{{ $ui->t('ui_amount') }}<input type="text" name="amount" required maxlength="24" inputmode="decimal" placeholder="50.00" value="{{ $report['amount'] ?? '' }}" {{ $fixed }}></label>
-                <label>{{ $ui->t('ui_external_money_currency') }}<input type="text" name="currency" required maxlength="3" placeholder="EUR" value="{{ $report['currency'] ?? '' }}" {{ $fixed }}></label>
+                <label>{{ $ui->t('ui_external_money_currency') }}
+                    <select name="currency" required>
+                        <option value=""></option>
+                        @foreach(\Elcreator\aFina\Events\CurrencyTable::names($ui->locale()) as $code => $text)
+                            <option value="{{ $code }}" @selected(strtoupper($report['currency'] ?? '') === $code) @disabled($confirming && strtoupper($report['currency'] ?? '') !== $code)>{{ $text }}</option>
+                        @endforeach
+                    </select>
+                </label>
                 <label>{{ $ui->t('ui_external_money_day') }}<input type="date" name="occurred_on" required value="{{ $report['occurred_on'] ?? '' }}"></label>
                 <label>{{ $ui->t('ui_external_money_evidence') }}<input type="text" name="evidence" required maxlength="191" value="{{ $report['evidence'] ?? '' }}"></label>
                 <label>{{ $ui->t('ui_external_money_reference') }}<input type="text" name="reference" maxlength="191" value="{{ $report['reference'] ?? '' }}"></label>

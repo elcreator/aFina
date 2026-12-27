@@ -10,6 +10,18 @@
 - Fixed: on MySQL and MariaDB `afina_facts.occurred_at` and `afina_connections.throttled_until` hold UTC in a `TIMESTAMP` column, which
   could move or refuse a time the database session's clocks skip. Migration `2027_01_22_000002_change_afina_utc_timestamps_to_datetime`
   makes them `DATETIME(3)` with the same values. Run it with the database session time zone the application always used.
+- Fixed: reloading the page after a refused form (a connection that could not be saved, for example) said Method Not Allowed. It opens the form's tab again.
+- Changed: a connection field with a default says which one applies when it is left empty, `(default: 2)`, instead of `(optional)`.
+- Changed: the countries, currency and domain of an invoicing rule are chosen from lists instead of typed, several values one after
+  another; the domains are the sites of sMultisite. The currency of money reported by hand is chosen from a list too. What is stored does not change.
+- Changed: the time zone of the business, asked with the start day of a change, is chosen from a list in the manager instead of typed.
+  A value refused for a field with more than 50 choices is answered with their number, not with all of them.
+- Fixed: on MariaDB with `explicit_defaults_for_timestamp` off (the default up to 10.9) the server gave a table's first required `timestamp`
+  `ON UPDATE CURRENT_TIMESTAMP`, so a later update of the row replaced that time by the present one: `occurred_at` of
+  `afina_facts`, `received_at` of `afina_webhook_receipts`, `woken_at` of `afina_wake_signals` and `asked_at` of
+  `afina_order_addresses`. **Upgrade:** run migration `2027_01_19_000001_remove_afina_timestamp_on_update`; it keeps types and
+  values and cannot restore a time already replaced.
+
 - Fixed: a change of the website's time zone while a refund was in flight could make it look lost, release its amount and allow a
   second refund. When an operation was recorded and last sent, and until when it is leased, is now also kept as seconds since 1970 UTC
   (`created_ts`, `last_dispatched_ts`, `lease_until_ts` of `afina_operations`); see
@@ -38,7 +50,9 @@
 - Fixed: when aFina recorded or last changed a document, when its deadline was waived, when its personal data was erased and when a later reading was
   recorded were told off by the website's difference from UTC, one or two hours in Bratislava. No stored value is changed.
 - Fixed: after a change of the website's time zone an unchanged order was published again as `OrderUpdated` with another creation time, which
-  could also choose another version of the document service rules. An order keeps the creation time it was first recorded with.
+  could also choose another version of the document service rules. An order keeps the creation time it was first recorded with, unless
+  that time is edited in the shop, which is published as before. **Upgrade:** run migration
+  `2027_01_21_000002_add_afina_source_state_local_created_at`; until it ran, such an edit alone is not seen.
 - Fixed: `OrderQuery` with a period that begins or ends in the hour the clocks repeat could leave out orders of that hour. After a change of the
   website's time zone the period follows the creation time an order keeps.
 - Added: `EventTime::told()`, `Timestamp::fromLocal()`, `OrderSnapshot::withCreatedAt()` and `OrderIngest::recorded()`.

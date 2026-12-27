@@ -70,7 +70,8 @@ and a `list`/`openOrders` cursor are not interchangeable: each is refused by the
   `paymentStatuses` and `ids`. An empty list means no filter. The period follows
   `createdAt` of the snapshot, also after a change of the website's time zone. The shop stores the creation time in the website's
   local time, so in the hour the clocks repeat in autumn two adjoining periods may both give an order; neither leaves it out.
-  An order whose creation time was edited in the shop by a day or more is found by the edited time. `OrderPage::$nextCursor` is `null` on the last page.
+  An order whose creation time was edited in the shop tells the edited time and is found by it, and the edit is published as a
+  change of the order. `OrderPage::$nextCursor` is `null` on the last page.
 - `openOrders(OrderQuery)`: like `list`, without soft-deleted orders. It keeps payment statuses of an order not paid in
   full (`SCommerceAdapter::OPEN_PAYMENT_STATUSES`: pending, awaiting confirmation, partially paid, failed, cancelled,
   rejected, authorized, pending verification, expired) and leaves out the order statuses deleted, cancelled, returned

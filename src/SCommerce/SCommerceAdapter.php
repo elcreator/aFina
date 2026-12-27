@@ -68,7 +68,7 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
     {
         $row = $this->row($localId) ?? throw new NotFoundException("sCommerce order {$localId} does not exist.");
 
-        return $this->ingest->recorded([$this->mapper->snapshot($row)])[0];
+        return $this->ingest->recorded([$this->mapper->snapshot($row)], [$row])[0];
     }
 
     public function list(OrderQuery $query): OrderPage
@@ -183,7 +183,7 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
                 ->orderBy('id')->limit($query->limit + 1)->get());
             $drafts = $this->mapper->snapshots($rows);
 
-            foreach ($this->ingest->recorded($drafts) as $i => $order) {
+            foreach ($this->ingest->recorded($drafts, $rows) as $i => $order) {
                 if ($inPeriod === null || $inPeriod((string) $rows[$i]['created_at'], $drafts[$i]->createdAt, $order->createdAt)) {
                     $found[] = $order;
                 }
@@ -218,7 +218,7 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
             $shop = new \DateTimeImmutable($local, new \DateTimeZone('UTC'));
             $kept = $told === $read ? null : Timestamp::parse($told);
 
-            if ($kept !== null && !self::editedByDays($shop, $kept, Timestamp::parse($read))) {
+            if ($kept !== null) {
                 return ($from === null || $kept >= $from) && ($before === null || $kept < $before);
             }
 
@@ -226,17 +226,6 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
 
             return ($localFrom === null || $local >= $localFrom) && ($localBefore === null || $local < $localBefore);
         };
-    }
-
-    /**
-     * Whether the shop's creation time was edited by a day or more, not only read in another zone: it is about a day away in
-     * the present zone (23 hours when the clocks change between), or no zone on Earth (UTC-12 to UTC+14) explains the distance.
-     */
-    private static function editedByDays(\DateTimeImmutable $shop, \DateTimeImmutable $kept, ?\DateTimeImmutable $read): bool
-    {
-        $offset = $shop->getTimestamp() - $kept->getTimestamp();
-
-        return $offset < -12 * 3600 || $offset > 14 * 3600 || ($read !== null && abs($read->getTimestamp() - $kept->getTimestamp()) >= 23 * 3600);
     }
 
     /** As OrderMapper reads it: no `meta.integration.environment` or `live` is live, anything else is test. */
@@ -258,7 +247,9 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
     /** @return list<OrderSnapshot> as OrderIngest::recorded() gives them */
     private function snapshots(Collection $rows): array
     {
-        return $this->ingest->recorded($this->mapper->snapshots(self::attributes($rows)));
+        $rows = self::attributes($rows);
+
+        return $this->ingest->recorded($this->mapper->snapshots($rows), $rows);
     }
 
     /** @return list<array<string, mixed>> */
