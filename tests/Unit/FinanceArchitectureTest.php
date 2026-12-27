@@ -35,6 +35,6 @@ it('keeps Finance tables out of the kernel migrations', function () {
         $source = file_get_contents($file);
         $finance = str_contains(basename($file), 'finance');
 
-        expect(preg_match('/afina_(payments|transactions|finance_webhook_receipts|refund_requests)\b/', $source) === 1)->toBe($finance);
+        expect(preg_match('/afina_(payments|refunds|transactions|finance_webhook_receipts|refund_requests)\b/', $source) === 1)->toBe($finance);
     }
 });
