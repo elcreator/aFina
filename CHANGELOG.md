@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: reloading the page after a refused form (a connection that could not be saved, for example) said Method Not Allowed. It opens the form's tab again.
 - Changed: a connection field with a default says which one applies when it is left empty, `(default: 2)`, instead of `(optional)`.
 - Changed: the countries, currency and domain of an invoicing rule are chosen from lists instead of typed, several values one after
   another; the domains are the sites of sMultisite. The currency of money reported by hand is chosen from a list too. What is stored does not change.
