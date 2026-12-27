@@ -17,6 +17,7 @@ use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -50,6 +51,7 @@ final class DocumentIssuers
     private int $claimSeconds;
     /** @var array<string, bool> whether the columns of the version of the rules exist, by name */
     private array $columns = [];
+    private bool $claimable = false;
     private LoggerInterface $logger;
 
     /**
@@ -102,7 +104,7 @@ final class DocumentIssuers
 
         $identity = OrderIdentity::of($order, $orderType);
 
-        if (!$this->installed()) {
+        if (!$this->claimable()) {
             return $this->decision($identity, $provider, self::notReady());
         }
 
@@ -184,7 +186,7 @@ final class DocumentIssuers
         }
 
         // The audit of a decision got its columns later than the tables.
-        if (!$this->installed() || !$this->db()->getSchemaBuilder()->hasColumn(self::ACTIONS, 'from_reason')) {
+        if (!$this->claimable() || !$this->db()->getSchemaBuilder()->hasColumn(self::ACTIONS, 'from_reason')) {
             throw new IssuerException('Run the aFina migrations first.');
         }
 
@@ -202,7 +204,8 @@ final class DocumentIssuers
             }
 
             // Under the row lock: a claim waits for this transaction and then sees the new owner.
-            $busyUntil = $assigned && $row->claimed_at !== null ? Carbon::parse((string) $row->claimed_at)->addSeconds($this->claimSeconds) : null;
+            $claimed = $assigned ? EventTime::read($row, 'claimed_at', EventTime::LATER) : null;
+            $busyUntil = $claimed === null ? null : Carbon::instance($claimed)->addSeconds($this->claimSeconds)->setTimezone(SiteDay::zone());
 
             if ($busyUntil !== null && $busyUntil->greaterThan($now)) {
                 throw new IssuerException("{$row->provider} may be issuing for this order right now; try again after {$busyUntil->toDateTimeString()}.");
@@ -227,8 +230,8 @@ final class DocumentIssuers
             // Choosing the same service again does not end its duty.
             $kept = $duty !== '' && $provider === $row->provider ? ['rule' => IssuerDecision::REQUIRED, 'reason' => $duty] : [];
             $db->table(self::TABLE)->where('id', $row->id)->update($this->stored($kept + [
-                'rule' => 'operator', 'assigned_by' => $actor, 'assigned_at' => $now, 'claimed_at' => null, 'updated_at' => $now,
-            ] + self::assigned($provider, 'operator', $connectionId)));
+                'rule' => 'operator', 'assigned_by' => $actor, 'assigned_at' => $now, 'updated_at' => $now,
+            ] + EventTime::columns('claimed_at', null, EventTime::LATER) + self::assigned($provider, 'operator', $connectionId)));
             $db->table(self::ACTIONS)->insert($this->stored([
                 'id' => (string) Str::uuid(),
                 'issuer_id' => $row->id,
@@ -619,8 +622,7 @@ final class DocumentIssuers
                 'connection_id' => $mine && $decision['connection_id'] === '' ? $connectionId : $decision['connection_id'],
                 'assigned_by' => $actor,
                 'assigned_at' => $now,
-                'claimed_at' => $mine ? $now : null,
-            ] + $values;
+            ] + EventTime::columns('claimed_at', $mine ? $now : null, EventTime::LATER) + $values;
         }
 
         // One statement with its own commit: of two workers one inserts, the other waits for it and takes its row.
@@ -667,7 +669,8 @@ final class DocumentIssuers
 
             if ($row->provider === $provider) {
                 $row->connection_id = $row->connection_id === '' ? $connectionId : $row->connection_id;
-                $db->table(self::TABLE)->where('id', $row->id)->update(['claimed_at' => $now, 'connection_id' => $row->connection_id, 'updated_at' => $now]);
+                $db->table(self::TABLE)->where('id', $row->id)->update(EventTime::columns('claimed_at', $now, EventTime::LATER)
+                    + ['connection_id' => $row->connection_id, 'updated_at' => $now]);
             } elseif (CurrentDelivery::id() !== null) {
                 $db->table(self::SKIPS)->insertOrIgnore(['issuer_id' => $row->id, 'delivery_id' => CurrentDelivery::id()]);
             }
@@ -793,6 +796,12 @@ final class DocumentIssuers
     private function installed(): bool
     {
         return $this->db()->getSchemaBuilder()->hasTable(self::TABLE);
+    }
+
+    /** Whether a claim can be kept so that a change of the website's zone does not end it; without that nothing is issued. */
+    private function claimable(): bool
+    {
+        return $this->claimable = $this->claimable || $this->installed() && $this->db()->getSchemaBuilder()->hasColumn(self::TABLE, 'claimed_ts');
     }
 
     private function db(): DbConnection

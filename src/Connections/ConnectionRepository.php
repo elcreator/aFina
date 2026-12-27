@@ -10,6 +10,7 @@ use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\SettingDecision;
 use Elcreator\aFina\Settings\SettingRecorder;
 use Elcreator\aFina\Settings\SettingState;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
@@ -24,6 +25,7 @@ final class ConnectionRepository
 {
     private const TABLE = 'afina_connections';
     private const STATUS_REASON_BYTES = 255;
+    private const POLL_LEASE = ['lease_token', 'lease_until', 'lease_until_ts'];
 
     /**
      * Tables whose rows copy their connection's account key, by connection id ... Payments, transactions and
@@ -574,13 +576,10 @@ final class ConnectionRepository
 
             // Pollers take their lease on these rows under a row lock: holding them closes the gap
             // between the manager's blocker check and the delete.
-            $cursors = $this->db()->table('afina_checkpoints')->where('connection_id', $id)->lockForUpdate()->get(['lease_token', 'lease_until']);
-            $now = Carbon::now();
+            $cursors = $this->db()->table('afina_checkpoints')->where('connection_id', $id)->lockForUpdate()->get(self::POLL_LEASE);
 
-            foreach ($cursors as $cursor) {
-                if ($cursor->lease_token !== null && ($cursor->lease_until === null || !Carbon::parse((string) $cursor->lease_until)->lessThan($now))) {
-                    throw new ConnectionBusyException("Connection {$id}: a poller holds its checkpoint lease.");
-                }
+            if ($cursors->contains(self::pollLeaseLive(...))) {
+                throw new ConnectionBusyException("Connection {$id}: a poller holds its checkpoint lease.");
             }
 
             $this->recordSettings($connection, $this->settingState($connection), new SettingState(null, $connection->configRevision()), $decision);
@@ -645,8 +644,15 @@ final class ConnectionRepository
         return $this->db()->table('afina_checkpoints')
             ->where('connection_id', $id)
             ->whereNotNull('lease_token')
-            ->where(static fn ($q) => $q->whereNull('lease_until')->orWhere('lease_until', '>=', Carbon::now()))
-            ->exists();
+            ->get(self::POLL_LEASE)
+            ->contains(self::pollLeaseLive(...));
+    }
+
+    /** A lease without an end counts as live, and of two ends the later: two pollers must never run at once. */
+    private static function pollLeaseLive(object $checkpoint): bool
+    {
+        return $checkpoint->lease_token !== null
+            && ($checkpoint->lease_until === null || EventTime::read($checkpoint, 'lease_until', EventTime::LATER) >= Carbon::now());
     }
 
     private function context(string $id): string

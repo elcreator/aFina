@@ -361,6 +361,7 @@ it('gives an order from before the update to the service whose document it has',
 
     $before = $issuers->claim(afinaIssuerOrder(), 'fakturoid');
     (require afinaPath('database/migrations/2026_12_30_000001_create_afina_document_issuers.php'))->up();
+    (require afinaPath('database/migrations/2027_01_20_000001_add_afina_claim_and_receipt_lease_seconds.php'))->up();
     $after = $issuers->claim(afinaIssuerOrder(), 'fakturoid');
 
     expect($before)->toMatchObject(['status' => 'unresolved', 'code' => 'ISSUER_NOT_READY'])
