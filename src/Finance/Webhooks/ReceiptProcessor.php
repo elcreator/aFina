@@ -43,8 +43,8 @@ final class ReceiptProcessor
     public const DISMISSED = 'dismissed';
 
     public const TABLE = 'afina_finance_webhook_receipts';
-    /** The columns of a receipt nobody processes. */
-    public const NO_LEASE = ['lease_token' => null, 'lease_until' => null, 'lease_until_ts' => null];
+    /** The columns of a receipt nobody processes; noLease() where the receipt may never have been claimed. */
+    private const NO_LEASE = ['lease_token' => null, 'lease_until' => null, 'lease_until_ts' => null];
     private const MAX_ATTEMPTS = 10;
 
     public function __construct(
@@ -228,6 +228,17 @@ final class ReceiptProcessor
         $until = EventTime::read($receipt, 'lease_until', EventTime::LATER);
 
         return $until === null || $until < $now;
+    }
+
+    /**
+     * The columns that end a lease, without the seconds while their migration has not run: receipts are stored and
+     * quarantined then too.
+     *
+     * @return array<string, null>
+     */
+    public static function noLease(): array
+    {
+        return DB::getSchemaBuilder()->hasColumn(self::TABLE, 'lease_until_ts') ? self::NO_LEASE : array_diff_key(self::NO_LEASE, ['lease_until_ts' => null]);
     }
 
     private function settle(int $id, string $token, string $status, ?string $error = null, int $retryIn = 0): bool

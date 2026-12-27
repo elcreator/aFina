@@ -10,6 +10,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerException;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
+use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Support\EventTime;
 use Illuminate\Container\Container;
@@ -205,6 +206,26 @@ describe('the lease of a webhook receipt', function () {
         expect($this->processor->processDue())->toBe(1)
             ->and(($this->row)()->status)->toBe('done');
     });
+
+    it('quarantines a retry with another body when the migration has not run, and an operator can close it', function (string $decision) {
+        $payment = afinaFinancePay();
+        $migration = require afinaPath(AFINA_RECEIPT_ZONE_MIGRATION);
+        $migration->down();
+
+        try {
+            expect(afinaFinanceDeliver(afinaFinanceBody('evt_early', 'payment.captured', $payment))->status)->toBe(200)
+                ->and(afinaFinanceDeliver(afinaFinanceBody('evt_early', 'payment.captured', $payment, ['amount_minor' => 1])))
+                ->toMatchObject(['status' => 200, 'outcome' => 'quarantined'])
+                ->and(($this->row)())->toMatchObject(['status' => 'quarantined', 'last_error_code' => 'body_hash_mismatch', 'lease_token' => null, 'lease_until' => null]);
+
+            $quarantine = Container::getInstance()->make(ReceiptQuarantine::class);
+            $decision === 'dismissed' ? $quarantine->dismiss((int) ($this->row)()->id, 'operator', 'Sent twice') : $quarantine->replay((int) ($this->row)()->id, 'operator');
+
+            expect(($this->row)()->status)->toBe($decision);
+        } finally {
+            $migration->up();
+        }
+    })->with(['dismissed', 'retry']);
 
     it('writes both columns when it claims', function () {
         afinaSiteZone('Europe/Bratislava');
