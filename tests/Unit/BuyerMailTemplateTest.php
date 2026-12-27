@@ -63,7 +63,7 @@ it('refuses a text it cannot fill in', function (string $body, string $why, stri
     'Blade' => ['{{ $user }}', '{{'],
     'raw Blade' => ['{!! params.TOTAL !!}', '{!!'],
     'PHP' => ['<?php echo 1;', '<?'],
-    'more space than PCRE takes' => ['{{' . str_repeat(' ', MailTemplateSetting::MAX_BODY - 30) . 'params.IBAN }}', 'It has `{{`'],
+    'more space than PCRE takes' => ['{{' . str_repeat(' ', MailTemplateSetting::MAX_BODY - 30) . 'params.IBAN }}', 'cannot be used'],
     'an empty text' => [' ', 'bytes of HTML'],
     'a pasted picture' => ['<img src="data:image/png;base64,' . str_repeat('A', MailTemplateSetting::MAX_BODY) . '">', 'bytes of HTML'],
 ]);

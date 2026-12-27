@@ -212,6 +212,15 @@ it('shows ordinary addresses, ids and switches', function () {
         ->and(SettingRedactor::redact(['pin_token' => 1234])->hidden)->toBe(['/pin_token']);
 });
 
+it('shows a long or token-like text only of a kind that publishes its texts, and never a known secret', function () {
+    $value = ['long' => str_repeat('a b ', 2001), 'opaque' => str_repeat('a1', 20), 'named' => 'the meadow brook lane'];
+
+    expect(SettingRedactor::redact($value)->hidden)->toBe(['/long', '/opaque'])
+        ->and(SettingRedactor::redact($value, openText: 9000)->hidden)->toBe([])
+        ->and(SettingRedactor::redact($value, openText: 8000)->hidden)->toBe(['/long'])
+        ->and(SettingRedactor::redact($value, ['meadow brook lane'], ['/long'], 9000)->hidden)->toBe(['/long', '/named']);
+});
+
 it('records a change past aFina of a hidden value only', function (array $config, array $places) {
     $c = afinaFakeConnection();
     $key = ConnectionSettingKind::key($c);
