@@ -14,6 +14,12 @@ final class Timestamp
             ->format('Y-m-d\TH:i:s.v\Z');
     }
 
+    /** A time that a column keeps in the website's local time, as `Carbon::now()` is stored. */
+    public static function fromLocal(mixed $value): ?string
+    {
+        return $value === null ? null : self::format(new \DateTimeImmutable((string) $value));
+    }
+
     public static function now(): string
     {
         return self::format(new \DateTimeImmutable());

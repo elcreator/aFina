@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Obligations;
 use Carbon\Carbon;
 use Elcreator\aFina\Documents\DeadlineStore;
 use Elcreator\aFina\Documents\WatchedDeadline;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Review\ReviewLink;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
@@ -191,7 +192,7 @@ final class DeadlineObligations implements ObligationSource
                 remedy: $state === ObligationState::OVERDUE || $state === ObligationState::DUE ? 'aFina::global.obligation_remedy_deadline' : '',
                 amountMinor: $scope->amounts && $r->total_minor !== null ? (int) $r->total_minor : null,
                 currency: $scope->amounts && $r->total_minor !== null ? (string) $r->currency : null,
-                details: ['time_zone' => (string) $r->time_zone, 'fulfilled_at' => DeadlineStore::time($r->fulfilled_at), 'waived_at' => DeadlineStore::time($r->waived_at)],
+                details: ['time_zone' => (string) $r->time_zone, 'fulfilled_at' => DeadlineStore::time($r->fulfilled_at), 'waived_at' => Timestamp::fromLocal($r->waived_at)],
                 evidence: $r->evidence === null ? null : (string) $r->evidence,
             );
         }, $rows);

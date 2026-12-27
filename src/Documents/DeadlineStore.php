@@ -273,7 +273,7 @@ final class DeadlineStore
             self::time($row->fulfilled_at),
             $row->fulfilled_status === null ? null : (string) $row->fulfilled_status,
             $row->evidence === null ? null : (string) $row->evidence,
-            self::time($row->waived_at),
+            Timestamp::fromLocal($row->waived_at),
             $row->waive_reason === null ? null : (string) $row->waive_reason,
             $row->waived_by === null ? null : (string) $row->waived_by,
             self::time($row->not_applicable_at ?? null),

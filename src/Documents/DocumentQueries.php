@@ -216,16 +216,16 @@ final class DocumentQueries
                     $f->profile === null ? null : (string) $f->profile,
                     $f->source_url === null ? null : (string) $f->source_url,
                     (string) $f->uuid,
-                    self::time($f->erased_at),
+                    Timestamp::fromLocal($f->erased_at),
                 ))->values()->all(),
                 $json($r->identifiers) ?? [],
                 array_map(static fn (array $d) => DocumentDeadline::fromArray($d), $json($r->deadlines) ?? []),
                 $checks,
                 $r->retention_basis === null ? null : (string) $r->retention_basis,
                 $r->retain_until === null ? null : substr((string) $r->retain_until, 0, 10),
-                (string) self::time($r->created_at),
-                (string) self::time($r->updated_at),
-                self::time($r->restricted_at),
+                (string) Timestamp::fromLocal($r->created_at),
+                (string) Timestamp::fromLocal($r->updated_at),
+                Timestamp::fromLocal($r->restricted_at),
                 $periods === null ? null : array_map(ServicePeriod::fromArray(...), $periods),
             );
         }, $rows);
@@ -247,7 +247,7 @@ final class DocumentQueries
         return $this->db()->getSchemaBuilder()->hasTable('afina_documents');
     }
 
-    /** Stored in UTC without a zone. */
+    /** A column stored in UTC without a zone; the times of a row and of an erasure are local, see Timestamp::fromLocal(). */
     private static function time(mixed $value): ?string
     {
         return $value === null ? null : Timestamp::format(Carbon::parse((string) $value, 'UTC'));
