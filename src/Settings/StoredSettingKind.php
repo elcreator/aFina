@@ -31,6 +31,12 @@ abstract class StoredSettingKind implements SettingKind
         return '';
     }
 
+    /** Bytes of text that are published and so never a secret, see {@see SettingState}. */
+    protected function openText(): int
+    {
+        return 0;
+    }
+
     /** The value that counts now, null when nothing is set. */
     public function value(SettingKey $key): mixed
     {
@@ -42,12 +48,12 @@ abstract class StoredSettingKind implements SettingKind
         $file = $this->fileValue($key);
 
         if ($file !== null) {
-            return new SettingState($file, 0, SettingState::FILE, $this->label($key), $this->where($key));
+            return new SettingState($file, 0, SettingState::FILE, $this->label($key), $this->where($key), openText: $this->openText());
         }
 
         $row = $this->row($key)->when($lock, static fn ($q) => $q->lockForUpdate())->first();
 
-        return new SettingState($row?->value === null ? null : json_decode($row->value, true, 512, JSON_THROW_ON_ERROR), (int) ($row->version ?? 0), SettingState::MANAGER, $this->label($key));
+        return new SettingState($row?->value === null ? null : json_decode($row->value, true, 512, JSON_THROW_ON_ERROR), (int) ($row->version ?? 0), SettingState::MANAGER, $this->label($key), openText: $this->openText());
     }
 
     public function write(SettingKey $key, mixed $value, SettingState $current, SettingDecision $decision): void
@@ -61,7 +67,7 @@ abstract class StoredSettingKind implements SettingKind
             throw new SettingException(SettingException::STALE, 'The setting was changed meanwhile.', $key);
         }
 
-        $this->recorder->record($key, $current, new SettingState($value, $current->version + 1, SettingState::MANAGER, $current->label), $decision);
+        $this->recorder->record($key, $current, new SettingState($value, $current->version + 1, SettingState::MANAGER, $current->label, openText: $this->openText()), $decision);
     }
 
     public function applied(SettingKey $key, SettingDecision $decision): void

@@ -112,7 +112,8 @@ final class MailTemplate
     {
         $parts = [];
 
-        foreach (preg_split(self::TAG, $text, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [] as $i => $part) {
+        // A text PCRE gives up on stays one part, which problem() refuses.
+        foreach (preg_split(self::TAG, $text, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [$text] as $i => $part) {
             if ($i % 2 === 0) {
                 $parts[] = ['text', $part];
             } elseif (preg_match('/params\.([A-Z_]+)/', $part, $m) === 1) {

@@ -19,8 +19,8 @@ final class MailTemplateSetting extends StoredSettingKind
 {
     public const KIND = 'buyer_mail_template';
     public const MAX_SUBJECT = 200;
-    /** Bytes. The history of settings keeps no longer text (SettingRedactor). */
-    public const MAX_BODY = 8000;
+    /** Bytes. */
+    public const MAX_BODY = 100 * 1024;
 
     private const LANGUAGE = '/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/D';
 
@@ -132,6 +132,12 @@ final class MailTemplateSetting extends StoredSettingKind
         foreach (DB::table('afina_settings')->where('kind', self::KIND)->orderBy('id')->pluck('setting_id') as $id) {
             yield new SettingKey(self::KIND, (string) $id);
         }
+    }
+
+    /** Every buyer gets these texts. */
+    protected function openText(): int
+    {
+        return self::MAX_BODY;
     }
 
     protected function fileValue(SettingKey $key): mixed

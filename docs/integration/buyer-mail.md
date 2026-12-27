@@ -41,7 +41,8 @@ What aFina sends itself is written in the setting `buyer_mail_template`, one per
 new SettingKey(MailTemplateSetting::KIND, 'invoice.en'); // ['subject' => 'Invoice {{ params.INVOICE_NUMBER }}', 'body' => '<p>...</p>']
 ```
 
-- The body is HTML of at most 8000 bytes; the plain-text part is made from it. Values are escaped.
+- The body is HTML of at most 100 KB (`MailTemplateSetting::MAX_BODY`); the plain-text part is made from it. Values are escaped.
+- Every buyer gets the text, so the history of settings shows it as it is. Do not write a password or a key into it.
 - `{{ params.NAME }}` is replaced by a value. `{% if params.NAME %}...{% endif %}` stays only when there is one. There is no else, no nesting and
   no code, and a name the purpose does not have is refused when the text is saved.
 - The language is the one of the order, else the site's, else `en`. Without a saved text the one in `lang/<language>/buyer_mail.php` counts.

@@ -348,7 +348,7 @@ final class SettingChanges
         $kind = $this->kinds->get($key->kind);
         $current = $kind->read($key);
         $last = $this->history->latest($key);
-        $shown = SettingRedactor::redact($current->value, $current->secrets, $last->hidden ?? []);
+        $shown = SettingRedactor::redact($current->value, $current->secrets, $last->hidden ?? [], $current->openText);
         $open = $this->history->open($key);
         $problem = null;
         $value = null;
@@ -370,7 +370,7 @@ final class SettingChanges
 
         $hiddenMask = $problem?->reason === SettingException::HIDDEN;
         // A value that could not be filled in is still searched: a form must not carry the secret typed beside the mask.
-        $proposed = SettingRedactor::redact($value === null && $problem !== null ? $submitted : $value, $current->secrets, $shown->hidden);
+        $proposed = SettingRedactor::redact($value === null && $problem !== null ? $submitted : $value, $current->secrets, $shown->hidden, $current->openText);
         $diff = $hiddenMask ? [] : SettingRedactor::diff($current->value, $value, $shown, $proposed);
 
         if ($problem === null && $later) {
@@ -607,7 +607,7 @@ final class SettingChanges
      */
     private function base(SettingKey $key, SettingState $state, array $hidden, bool $strict = true): string
     {
-        $shown = SettingRedactor::redact($state->value, $state->secrets, $hidden);
+        $shown = SettingRedactor::redact($state->value, $state->secrets, $hidden, $state->openText);
 
         return hash('sha256', json_encode([$strict || $shown->hidden !== [] ? $state->version : null, $state->managedBy, SettingRedactor::fingerprint($shown->value),
             $strict ? $this->recorder->seal($key, $state->value, $shown->hidden) : []], JSON_THROW_ON_ERROR));

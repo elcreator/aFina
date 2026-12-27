@@ -18,7 +18,7 @@ final class SettingRedactor
     /** For JSON made of a setting: deeper than the 512 levels one may have itself, as a fingerprint doubles them. */
     public const DEPTH = 2048;
 
-    /** Longer text cannot be checked and is hidden. */
+    /** Longer text cannot be checked and is hidden, unless it is open ({@see SettingState}). */
     private const MAX_CHECKED = 8000;
 
     /** The value as the database gives it back, so a stored and a new one compare. */
@@ -30,11 +30,12 @@ final class SettingRedactor
     /**
      * @param list<string> $secrets known secret values
      * @param list<string> $always places hidden in earlier versions
+     * @param int $openText as in {@see SettingState}
      */
-    public static function redact(mixed $value, array $secrets = [], array $always = []): RedactedValue
+    public static function redact(mixed $value, array $secrets = [], array $always = [], int $openText = 0): RedactedValue
     {
         $hidden = [];
-        $value = self::walk($value, '', null, $secrets, array_flip($always), $hidden);
+        $value = self::walk($value, '', null, $secrets, array_flip($always), $openText, $hidden);
 
         return new RedactedValue($value, $hidden);
     }
@@ -132,13 +133,13 @@ final class SettingRedactor
      * @param array<string, int> $always
      * @param list<string> $hidden
      */
-    private static function walk(mixed $value, string $path, ?string $name, array $secrets, array $always, array &$hidden): mixed
+    private static function walk(mixed $value, string $path, ?string $name, array $secrets, array $always, int $openText, array &$hidden): mixed
     {
         if ($value === null || $value === '' || $value === [] || is_bool($value)) {
             return $value;
         }
 
-        if (isset($always[$path]) || ($name !== null && SecretMask::isSecretName($name)) || (!is_array($value) && self::secret((string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), is_string($value) ? $value : (string) $value, $secrets))) {
+        if (isset($always[$path]) || ($name !== null && SecretMask::isSecretName($name)) || (!is_array($value) && self::secret((string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), is_string($value) ? $value : (string) $value, $secrets, $openText))) {
             $hidden[] = $path;
 
             return SecretMask::MASK;
@@ -146,7 +147,7 @@ final class SettingRedactor
 
         if (is_array($value)) {
             foreach ($value as $key => $item) {
-                $value[$key] = self::walk($item, $path . '/' . self::escape((string) $key), is_string($key) ? $key : null, $secrets, $always, $hidden);
+                $value[$key] = self::walk($item, $path . '/' . self::escape((string) $key), is_string($key) ? $key : null, $secrets, $always, $openText, $hidden);
             }
         }
 
@@ -154,12 +155,16 @@ final class SettingRedactor
     }
 
     /** @param list<string> $secrets */
-    private static function secret(string $json, string $text, array $secrets): bool
+    private static function secret(string $json, string $text, array $secrets, int $openText): bool
     {
         foreach ($secrets as $secret) {
             if (strlen($secret) >= 4 && ($text === $secret || (strlen($secret) >= 6 && (str_contains($text, $secret) || str_contains($json, $secret))))) {
                 return true;
             }
+        }
+
+        if (strlen($text) <= $openText) {
+            return false;
         }
 
         if (strlen($text) > self::MAX_CHECKED) {
