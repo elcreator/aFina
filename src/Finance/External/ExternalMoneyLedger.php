@@ -21,6 +21,7 @@ use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Elcreator\aFina\Support\RowTimes;
 
 /**
  * Adopts money an accountant recorded in an accounting service once, and keeps what happens to it there after.
@@ -1531,13 +1532,14 @@ final class ExternalMoneyLedger
         $shown = (string) ($row->shown ?? '');
         $same = $shown !== '' && $fresh->code === $code && $shown === $this->shownBy($fresh);
 
-        return $same ? [] : ['code' => $code, 'revision' => (int) $row->revision + 1, 'opened_at' => $fresh->opened_at ?? Carbon::now()] + $this->nothingWaits();
+        return $same ? [] : ['code' => $code, 'revision' => (int) $row->revision + 1] + ($fresh->opened_at === null ? RowTimes::at(self::TABLE, 'opened_at', Carbon::now()) : [])
+            + $this->nothingWaits();
     }
 
     /** @return array<string, mixed> */
     private function closed(): array
     {
-        return ['code' => null, 'opened_at' => null, 'candidates' => null] + $this->nothingWaits();
+        return ['code' => null, 'candidates' => null] + RowTimes::at(self::TABLE, 'opened_at', null) + $this->nothingWaits();
     }
 
     /** @return array<string, null> */

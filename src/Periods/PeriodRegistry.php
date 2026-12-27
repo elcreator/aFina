@@ -16,6 +16,7 @@ use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Elcreator\aFina\Support\RowTimes;
 
 /**
  * Where connectors report the periods of their ledgers and check each posting against them. Optional: a connector
@@ -347,7 +348,8 @@ final class PeriodRegistry
             $byAgent = $agent && self::tracks($row);
             $decision = !$byAgent ? null : $db->table(PeriodQueries::DECISIONS)->insertGetId(['posting_id' => $row->id, 'action' => $action, 'code' => $review->code,
                 'rejection_open' => (bool) $row->rejection_open, 'route_date' => $date === null ? null : self::json($date->toArray()),
-                'reference' => $action === PeriodReviews::LINK_EXTERNAL ? $reference : null, 'evidence' => $evidence, 'decided_at' => Carbon::now()] + $who);
+                'reference' => $action === PeriodReviews::LINK_EXTERNAL ? $reference : null, 'evidence' => $evidence]
+                + RowTimes::at(PeriodQueries::DECISIONS, 'decided_at', Carbon::now(), true) + $who);
             $row = $this->update($db, $row, $who + ['evidence' => $evidence, 'rejection_open' => false, 'review_code' => null, 'undecided' => false, 'decision_id' => $decision,
                 'held_until' => $byAgent && $action === PeriodReviews::POST_ADJUSTMENT ? $this->queries->holdUntil() : null,
                 'route_date' => $date === null ? null : self::json($date->toArray())] + match ($action) {
@@ -504,7 +506,8 @@ final class PeriodRegistry
         }
 
         if ($code !== null) {
-            $db->table(PeriodQueries::REVIEWS)->insert(['posting_id' => $row->id, 'code' => $code, 'findings' => self::json($findings), 'findings_hash' => $hash, 'opened_at' => Carbon::now()]);
+            $db->table(PeriodQueries::REVIEWS)->insert(['posting_id' => $row->id, 'code' => $code, 'findings' => self::json($findings), 'findings_hash' => $hash]
+                + RowTimes::at(PeriodQueries::REVIEWS, 'opened_at', Carbon::now()));
         }
     }
 
@@ -593,7 +596,8 @@ final class PeriodRegistry
     private function log(DbConnection $db, object $row, string $event, array $data, ?string $actor = null, ?string $reason = null, ?int $attempt = null): void
     {
         $db->table(PeriodQueries::LOG)->insert(['posting_id' => $row->id, 'event' => $event, 'attempt' => $attempt ?? (int) $row->attempt, 'data' => self::json($data),
-            'actor' => $actor, 'reason' => $reason === '' ? null : $reason, 'created_at' => Carbon::now()]);
+            'actor' => $actor, 'reason' => $reason === '' ? null : $reason]
+            + RowTimes::at(PeriodQueries::LOG, 'created_at', Carbon::now(), true));
     }
 
     /** Whether the migration that keeps agents' decisions has run; the outcome of a write must be recorded before that too. */

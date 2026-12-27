@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Fixed: the report of pending polls compared the creation time of a never-read entity, kept in the website's local time, with a UTC
+  cut-off, so it came early or late by the zone's offset. Where the offset is not zero, such a group of entities gets a new reference
+  once, and what was stated about the old one does not carry over.
+- Fixed: the title of a settlement review cut the start of its period as UTC, so January of a zone east of UTC read as 31 December.
+  The zone of a period is kept (`day_zone`); give `SettlementImporter::import()` the start as a `DateTime` in a named zone to set it.
+- Fixed: after a change of the website's time zone the reviews of postings, settlements and external money, and the decisions of agents,
+  were shown and counted at another time, and the history of a posting was too. When a review was opened (`opened_ts`), an agent decided
+  (`decided_ts`) and a step was logged (`created_ts` of `afina_posting_log`) is kept as UTC seconds too; the decisions and the log keep
+  their zone (`day_zone`), and `PeriodQueries::history()` returns it as `zone` and `zone_from`. Accounting dates do not change.
+  **Upgrade:** with the workers stopped, run migrations `2027_01_23_000001_add_afina_decision_and_review_times` and
+  `2027_01_23_000002_add_afina_settlement_period_zone`; until they ran, all works as before.
 - Fixed: after a change of the website's time zone a quarantined payment webhook receipt could be told at another time, and one waiting
   for its account binding could be timed out or released early or late. When a receipt arrived and was quarantined, replayed and
   dismissed is also kept as UTC seconds (`received_ts`, `quarantined_ts`, `replayed_ts`, `dismissed_ts`), with its zone (`day_zone`);

@@ -103,6 +103,10 @@ it('holds an adjustment an agent decided, and sends it once the hold is over', f
         ->and([$item->code, $item->subject, $item->details['agent'], $item->details['reason'], $item->details['evidence'], $item->details['adjustment_date']])
         ->toBe([AgentDecisions::ADJUSTMENT, 'order:42', 'mcp:5', 'the owner said so', 'mail of 2027-01-19', '2027-01-20'])
         ->and($item->createdAt->format('Y-m-d H:i'))->toBe('2027-01-20 10:00')->and($item->details)->toHaveKey('held_until');
+    $decision = DB::table(PeriodQueries::DECISIONS)->first();
+    $log = DB::table(PeriodQueries::LOG)->orderByDesc('id')->first();
+    expect([(int) $decision->decided_ts, $decision->day_zone_from, $item->details['zone']])->toBe([Carbon::now()->getTimestamp(), 'recorded', $decision->day_zone])
+        ->and([(int) $log->created_ts, $log->day_zone_from])->toBe([Carbon::now()->getTimestamp(), 'recorded']);
 
     // A connector written before the hold parks with the code it gets.
     expect(fn () => DeliveryOutcome::park($held->reviewCode, 'waits', []))->not->toThrow(Throwable::class);
