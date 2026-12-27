@@ -42,7 +42,7 @@ beforeEach(function () {
 });
 
 afterEach(function () {
-    unset($_SESSION['_token'], $_SESSION['mgrValidated']);
+    unset($_SESSION['_token'], $_SESSION['mgrValidated'], AfinaTestCore::$config['s_lang_default']);
 });
 
 function afinaMailManager(string $email = 'boss@shop.test'): void
@@ -137,6 +137,43 @@ it('previews what was typed with sample values in a sandbox and saves nothing', 
 
     expect($html)->toContain('<strong>No 2027-0001</strong>')->toContain('sandbox')->toContain('srcdoc="&lt;p&gt;Jane Buyer')
         ->not->toContain('<script>alert(1)')->and(($this->template)())->toBeNull();
+});
+
+it('previews and tests a language without a text in the text its buyers get', function () {
+    AfinaTestCore::$config['s_lang_default'] = 'sk';
+    ($this->save)(['form' => 'buyer_mail_template', 'purpose' => 'invoice', 'language' => 'sk', 'subject' => 'Faktúra {{ params.INVOICE_NUMBER }}', 'body' => '<p>Ďakujeme</p>']);
+    afinaMailManager();
+    $transport = new AfinaFakeMailTransport();
+    $this->app->instance(BuyerMailTransport::class, $transport);
+    afinaManagerPost('emailTest', ['purpose' => 'invoice', 'language' => 'de']);
+
+    expect(($this->html)(['purpose' => 'invoice', 'language' => 'de']))->toContain('<strong>Faktúra 2027-0001</strong>')
+        ->and($transport->messages[0]->languages)->toBe(['de', 'sk', 'en']);
+});
+
+it('previews dates and amounts as the language of the text writes them', function () {
+    $preview = fn (string $language) => html_entity_decode((string) afinaManagerPost('emailPreview', ['purpose' => 'proforma', 'language' => $language, 'subject' => 'x',
+        'body' => '<p>{{ params.TOTAL }} {{ params.DUE_DATE }}</p>'])->getContent());
+
+    expect(preg_replace('/[\s\x{00A0}\x{202F}]+/u', ' ', $preview('sk')))->toContain('123,00 € 29. 1. 2027');
+})->skip(!class_exists(NumberFormatter::class), 'needs ext-intl');
+
+it('saves a text as long as the limit allows, and no longer one', function () {
+    $body = '<p>' . str_repeat('ž', intdiv(MailTemplateSetting::MAX_BODY - 7, 2)) . '</p>';
+    $fields = ['form' => 'buyer_mail_template', 'purpose' => 'invoice', 'language' => 'en', 'subject' => 'x'];
+
+    expect(($this->save)($fields + ['body' => $body])->headers->get('Location'))->toContain('notice=setting_applied')
+        ->and(($this->template)()['body'])->toBe($body);
+
+    ($this->save)($fields + ['body' => $body . str_repeat('x', 20)]);
+    expect(($this->template)()['body'])->toBe($body);
+});
+
+it('puts a placeholder into the rich editor once the focus went into its frame', function () {
+    $this->app->instance(BuyerMailAdmin::EDITOR, static fn (string $id) => "<i>editor {$id}</i>");
+
+    // The script itself is tried on the stand; here only that it watches the frame.
+    expect(($this->html)())->toContain("addEventListener('blur'")->toContain("active.tagName === 'IFRAME'");
 });
 
 it('shows the CMS editor to a manager and the plain textarea without one', function () {

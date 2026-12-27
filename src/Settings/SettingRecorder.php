@@ -54,8 +54,8 @@ final class SettingRecorder
     private function add(SettingKey $key, SettingState $before, SettingState $after, SettingDecision $decision, ?SettingRevision $last): int
     {
         $last = $this->caughtUp($key, $before, $last);
-        $was = SettingRedactor::redact($before->value, $before->secrets, $last->hidden ?? []);
-        $is = SettingRedactor::redact($after->value, [...$before->secrets, ...$after->secrets], [...($last->hidden ?? []), ...$was->hidden]);
+        $was = SettingRedactor::redact($before->value, $before->secrets, $last->hidden ?? [], $before->openText);
+        $is = SettingRedactor::redact($after->value, [...$before->secrets, ...$after->secrets], [...($last->hidden ?? []), ...$was->hidden], $after->openText);
 
         return $this->append($key, $after, $is, SettingRedactor::diff($before->value, $after->value, $was, $is), $decision, $last);
     }
@@ -81,7 +81,7 @@ final class SettingRecorder
             return null;
         }
 
-        $found = SettingRedactor::redact($state->value, $state->secrets, $last->hidden ?? []);
+        $found = SettingRedactor::redact($state->value, $state->secrets, $last->hidden ?? [], $state->openText);
 
         $moved = $last === null ? [] : $this->moved($last, $state, $last->version, $found->hidden);
 
@@ -106,7 +106,7 @@ final class SettingRecorder
             return $state->value === null;
         }
 
-        $found = SettingRedactor::redact($state->value, $state->secrets, $last->hidden);
+        $found = SettingRedactor::redact($state->value, $state->secrets, $last->hidden, $state->openText);
 
         return $this->moved($last, $state, $last->version, $found->hidden) === [] && SettingRedactor::same($last->redacted(), $found);
     }
@@ -208,7 +208,8 @@ final class SettingRecorder
         $marks = $this->seal($key, $state->value, $value->hidden);
         $diff = $diff === null ? null : $json($diff);
 
-        if ($diff !== null && strlen($diff) > self::MAX_DIFF_BYTES) {
+        // Both sides of an open text, each letter of two bytes written as six.
+        if ($diff !== null && strlen($diff) > max(self::MAX_DIFF_BYTES, 8 * $state->openText)) {
             $diff = $json([['path' => '', 'change' => 'changed', 'old' => null, 'new' => null, 'omitted' => true]]);
         }
 

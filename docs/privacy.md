@@ -27,9 +27,10 @@ The [link a buyer opens a document with](legal-documents.md) is removed with the
 export masks it (`buyer_url`): it opens the document without a login. aFina cannot close the page itself; that is done in the service that issued the document.
 
 The ledger of [e-mails to buyers](integration/buyer-mail.md) (`afina_buyer_mails`) keeps no address in clear: a masked one
-(`j***@example.com`) and a keyed hash, for e-mails that are to be sent or were claimed. An erasure removes both and gives up what still waits. The row stays, so
-the e-mail is not sent again. What a person or an agent wrote when they closed the review of a lost e-mail, had one sent again or
-proposed it is removed too, and it cannot be sent again. No text and no link is kept.
+(`j***@example.com`) and a keyed hash, for e-mails that are to be sent or were claimed. An erasure removes both and gives up what could still be sent. The row stays, so
+the e-mail is not sent again. Nothing is decided or sent later either to an erased address, about an erased order or to an erased customer
+account; an order is told from a customer with the same number. What a person or an agent wrote when they closed the
+review of a lost e-mail, had one sent again or proposed it is removed too, and it cannot be sent again. No text and no link is kept.
 
 The note a manager left on a [decision about a correction](legal-documents.md#decisions-by-hand) is blanked with the document; the
 evidence they named stays, as proof of the settlement, so it should hold a reference and no name.

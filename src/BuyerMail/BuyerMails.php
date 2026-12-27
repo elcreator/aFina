@@ -95,6 +95,7 @@ final class BuyerMails
      * @param ?string $zone the IANA zone the issue is told in; null for the website's
      * @param ?bool $paid whether the service shows the invoice as paid; null: not known, then it is once it no longer $awaitsPayment
      * @throws BuyerMailException for an unknown document or another order, or inside a transaction
+     * @throws ErasurePepperException when it cannot be told whether the buyer was erased; nothing is decided then
      */
     public function documentIssued(string $documentId, OrderSnapshot $order, bool $backfill = false, bool $madeByPerson = false, ?\DateTimeInterface $causedAt = null,
         bool $awaitsPayment = false, ?string $zone = null, string $orderType = 'order', ?bool $paid = null): BuyerMail
@@ -150,6 +151,7 @@ final class BuyerMails
      *        while the order has a service that issues, or may get one
      * @param ?string $zone the IANA zone the payment is told in; null for the website's
      * @throws BuyerMailException inside a transaction
+     * @throws ErasurePepperException when it cannot be told whether the buyer was erased; nothing is decided then
      */
     public function paymentCaptured(string $paymentId, OrderSnapshot $order, string $provider, string $connectionId, \DateTimeInterface $capturedAt, bool $backfill = false,
         ?bool $invoiceFollows = null, ?string $zone = null, string $orderType = 'order'): BuyerMail
@@ -171,7 +173,7 @@ final class BuyerMails
             fn () => match (true) {
                 $backfill || self::isHistory($capturedAt) => BuyerMail::HISTORY,
                 $this->barred($identity, null) => BuyerMail::ISSUER_BARS,
-                $this->invoiceMailed($identity) || $this->invoiceExpected($identity, $invoiceFollows) => BuyerMail::INVOICE_COVERS,
+                $this->invoiceCovers($identity) || $this->invoiceExpected($identity, $invoiceFollows) => BuyerMail::INVOICE_COVERS,
                 default => null,
             });
     }
@@ -183,6 +185,7 @@ final class BuyerMails
      * @param string $by the provider whose service sends, or BuyerMail::AFINA
      * @param OrderSnapshot $order the order as it is now: it holds the recipient
      * @throws BuyerMailException for another order, or inside a transaction
+     * @throws ErasurePepperException when it cannot be told whether the buyer was erased; it can be claimed later
      */
     public function claim(string $id, string $by, OrderSnapshot $order, string $orderType = 'order'): ?MailClaim
     {
@@ -215,6 +218,20 @@ final class BuyerMails
             'attempts' => DB::raw('attempts + 1'),
         ] + $this->kept((string) $address)) === 1;
 
+        // Asked again after the write: an erasure that ended meanwhile did not see the address, and an invoice may have been decided.
+        $why = match (true) {
+            !$won => null,
+            $this->erased($mail->order, $order, $address) => BuyerMail::ERASED,
+            $mail->purpose === BuyerMail::PAYMENT_THANKS && $this->invoiceCovers($mail->order) => BuyerMail::INVOICE_COVERS,
+            default => null,
+        };
+
+        if ($why !== null) {
+            $this->claimed($id, $token, [BuyerMail::SENDING])->update(self::skipped($why) + ['token' => null, 'lease_until_ts' => null]);
+
+            return null;
+        }
+
         return $won ? new MailClaim($id, $token, (string) $address, $this->find($id) ?? $mail) : null;
     }
 
@@ -223,17 +240,20 @@ final class BuyerMails
      * more is closed.
      *
      * @internal for claim() and BuyerMailRun
+     * @throws ErasurePepperException when it cannot be told whether the buyer was erased
      */
     public function stillWanted(BuyerMail $mail, OrderSnapshot $order): bool
     {
         $document = $mail->purpose === BuyerMail::PAYMENT_THANKS ? null : $this->documents->find($mail->occasion);
+        $address = self::address($order);
         $why = match (true) {
+            $this->erased($mail->order, $order, $address) => BuyerMail::ERASED,
             // The order may have got its issuer since the decision.
             $this->barred($mail->order, $document?->provider) => BuyerMail::ISSUER_BARS,
-            $mail->purpose === BuyerMail::PAYMENT_THANKS => $this->invoiceMailed($mail->order) ? BuyerMail::INVOICE_COVERS : null,
+            $mail->purpose === BuyerMail::PAYMENT_THANKS => $this->invoiceCovers($mail->order) ? BuyerMail::INVOICE_COVERS : null,
             $document === null || self::gone($document) || $this->seenGone($document->id) => BuyerMail::DOCUMENT_GONE,
             default => null,
-        } ?? (self::address($order) === null ? BuyerMail::NO_ADDRESS : null);
+        } ?? ($address === null ? BuyerMail::NO_ADDRESS : null);
 
         $why !== null && $this->skip($mail->id, $why);
 
@@ -432,6 +452,30 @@ final class BuyerMails
             + $of(BuyerMail::WAITING)->where('give_up_ts', '<=', $now)->update(self::skipped(BuyerMail::TOO_LATE));
     }
 
+    /**
+     * Removes the address and what a review said from e-mails to an erased buyer and gives up those that could still be sent.
+     *
+     * @internal for an erasure (Privacy\SubjectData)
+     * @param list<int|string> $ids row ids
+     */
+    public static function forget(DbConnection $db, array $ids): void
+    {
+        $none = ['address_masked' => null, 'address_hash' => null]
+            + ($ids !== [] && $db->getSchemaBuilder()->hasColumn(self::TABLE, 'review_reason') ? ['review_reason' => null] : []);
+        $resends = $ids !== [] && $db->getSchemaBuilder()->hasColumn(self::TABLE, 'resent_ts');
+        $none += $resends ? ['resend_reason' => null, 'erased_ts' => self::now()] + self::NO_PROPOSAL : [];
+
+        foreach (array_chunk($ids, 500) as $chunk) {
+            // Also one that a person has sent again since the rows were read.
+            $again = $resends ? $db->table(self::TABLE)->whereIn('resend_of', $db->table(self::TABLE)->whereIn('id', $chunk)->pluck('uuid')->all())->pluck('id')->all() : [];
+            $rows = static fn () => $db->table(self::TABLE)->whereIn('id', [...$chunk, ...$again]);
+            $rows()->where(static fn (Builder $q) => $q->where('status', BuyerMail::WAITING)
+                ->orWhere(static fn (Builder $q) => $q->where('status', BuyerMail::FAILED)->where('reason', BuyerMail::SERVICE_CANNOT)))
+                ->update(self::skipped(BuyerMail::ERASED) + ['error_code' => null]);
+            $rows()->update($none);
+        }
+    }
+
     public function installed(): bool
     {
         return $this->db()->getSchemaBuilder()->hasColumn(self::TABLE, self::LAST_COLUMN);
@@ -455,16 +499,21 @@ final class BuyerMails
         $key = $order->toArray() + ['purpose' => $purpose, 'occasion' => $occasion, 'resend_of' => ''];
         $row = $this->table()->where($key)->first();
 
+        $address = self::address($snapshot);
+
         if ($row !== null) {
-            return $this->again($row, $provider, $connectionId, $paidBy, $paid);
+            return $this->forgotten($row, $order, $snapshot, $address) ?? $this->again($row, $provider, $connectionId, $paidBy, $paid);
         }
 
         $now = self::now();
         $set = $this->settings->of($order->environment, $purpose);
         $why = !$set['on'] ? BuyerMail::OFF : ($set['sender'] === null ? BuyerMail::NO_SENDER : $skip());
         $problem = $why === null && $set['sender'] === BuyerMail::SERVICE ? $this->problem($order->environment, $provider, $connectionId, $purpose) : null;
-        $address = self::address($snapshot);
-        $why ??= $problem === null && $address === null ? BuyerMail::NO_ADDRESS : null;
+        $why ??= match (true) {
+            $this->erased($order, $snapshot, $address) => BuyerMail::ERASED,
+            $problem === null && $address === null => BuyerMail::NO_ADDRESS,
+            default => null,
+        };
 
         $outcome = match (true) {
             $why !== null => self::skipped($why),
@@ -479,7 +528,41 @@ final class BuyerMails
         ] + EventTime::zone($zone));
         $row = $this->table()->where($key)->first() ?? throw new BuyerMailException('The decision about the e-mail was not stored.');
 
-        return BuyerMail::fromRow($row);
+        // Asked again after the write: an erasure that ended meanwhile did not see the row.
+        return $this->forgotten($row, $order, $snapshot, $address) ?? BuyerMail::fromRow($row);
+    }
+
+    /** The e-mail given up because its buyer was erased; null when that is not so, or nothing is to be sent anyway. */
+    private function forgotten(object $row, OrderIdentity $order, OrderSnapshot $snapshot, #[\SensitiveParameter] ?string $address): ?BuyerMail
+    {
+        $open = $row->status === BuyerMail::WAITING || ($row->status === BuyerMail::FAILED && $row->reason === BuyerMail::SERVICE_CANNOT);
+
+        if (!$open || !$this->erased($order, $snapshot, $address)) {
+            return null;
+        }
+
+        self::forget($this->db(), [$row->id]);
+
+        return $this->find((string) $row->uuid);
+    }
+
+    /** Whether the address, the order or the account that placed it was erased (Privacy\SubjectData). */
+    private function erased(OrderIdentity $order, OrderSnapshot $snapshot, #[\SensitiveParameter] ?string $address): bool
+    {
+        if ($address !== null && $this->erasures->isErased($address)) {
+            return true;
+        }
+
+        // An erasure names the account of a customer by either type.
+        $locals = [[$order->localType, $order->localId], ...($snapshot->customerId === null ? [] : [['customer', $snapshot->customerId], ['evo_user', $snapshot->customerId]])];
+
+        foreach ($locals as [$type, $id]) {
+            if ($this->erasures->isLocalErased($type, $id, $order->source)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** A later call about the same document or payment. */
@@ -527,6 +610,39 @@ final class BuyerMails
         }
 
         return false;
+    }
+
+    /**
+     * Whether an invoice of the order is or will be e-mailed, also one that is recorded while its package has not asked
+     * yet. That one is looked for first: once it is decided, the ledger has it.
+     */
+    private function invoiceCovers(OrderIdentity $order): bool
+    {
+        return $this->invoiceUndecided($order) || $this->invoiceMailed($order);
+    }
+
+    private function invoiceUndecided(OrderIdentity $order): bool
+    {
+        $set = $this->settings->of($order->environment, BuyerMail::INVOICE);
+
+        if (!$set['on'] || $set['sender'] === null) {
+            return false;
+        }
+
+        $since = self::now() - self::GIVE_UP_SECONDS;
+        $open = [];
+
+        foreach ($this->documents->forOrder($order->localId, $order->environment, $order->source, $order->localType) as $document) {
+            $first = $document->linksOf(DocumentLink::ORDER)[0] ?? null;
+
+            if ($document->kind === LegalDocument::INVOICE && $document->direction === LegalDocument::OUTBOUND && $document->status() === DocumentStatus::ISSUED && !self::gone($document)
+                && [$first?->source, $first?->localType, $first?->id] === [$order->source, $order->localType, $order->localId]
+                && EventTime::seconds(new \DateTimeImmutable($document->issuedAt ?? $document->createdAt), EventTime::LATER) > $since) {
+                $open[] = $document->id;
+            }
+        }
+
+        return $open !== [] && $this->table()->where($order->toArray())->where('purpose', BuyerMail::INVOICE)->whereIn('occasion', $open)->count() < count($open);
     }
 
     private function invoiceMailed(OrderIdentity $order): bool

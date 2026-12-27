@@ -193,7 +193,6 @@ it('looks at the document and the order again right before it sends', function (
     'cancelled' => [fn (string $id) => DB::table('afina_documents')->where('uuid', $id)->update(['lifecycle' => DocumentStatus::CANCELLED]), BuyerMail::DOCUMENT_GONE],
     'void in the service' => [fn (string $id) => afinaDocRegistry()->observe($id, DocumentObservation::voided(new ObservedBy('tests.poll', seenAt: '2027-01-15T09:00:00.000Z'))), BuyerMail::DOCUMENT_GONE],
     'erased' => [fn () => (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'dpo', 'request'), BuyerMail::ERASED],
-    'an order the shop does not have' => [fn () => $this->orders->orders = [], BuyerMail::ORDER_UNKNOWN],
     'an order without an address' => [fn () => $this->orders->orders['42'] = afinaMailOrder('42', null), BuyerMail::NO_ADDRESS],
 ]);
 
@@ -276,6 +275,36 @@ it('never takes the order of another shop or type for the one of the e-mail', fu
         ->and($this->mails->find($renewal->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => null, 'attempts' => 0]);
 });
 
+it('leaves an e-mail to the shop that has its order when this one has none with the id', function () {
+    $mail = ($this->issued)(($this->document)());
+    $here = $this->orders->orders;
+    $this->orders->orders = [];
+    ($this->run)();
+
+    expect($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => BuyerMail::RETRY, 'errorCode' => BuyerMail::ORDER_UNKNOWN, 'attempts' => 0]);
+
+    $this->orders->orders = $here;
+    Carbon::setTestNow(Carbon::now()->addSeconds(900));
+    ($this->run)();
+    expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT);
+});
+
+it('thanks for a payment that was told while the e-mail was prepared', function () {
+    $id = ($this->document)();
+    ($this->issued)($id, paid: false);
+    $told = false;
+    // The connector's worker tells of the payment after the due e-mails were read, right before the claim.
+    DB::connection()->beforeExecuting(function (string $sql) use (&$told, $id) {
+        if (!$told && str_contains($sql, 'attempts + 1')) {
+            $told = true;
+            ($this->issued)($id, paid: true);
+        }
+    });
+    ($this->run)();
+
+    expect($told)->toBeTrue()->and($this->transport->messages)->toHaveCount(1)->and($this->transport->messages[0]->params['PAID'])->toBeTrue();
+});
+
 it('lets one broken order wait without holding the others', function () {
     $this->orders->orders['43'] = new RuntimeException('shop is down');
     $broken = $this->mails->documentIssued(($this->document)(links: [DocumentLink::order('scommerce', '43')]), afinaMailOrder('43'));
@@ -310,21 +339,23 @@ it('calls a service that can be called, and leaves the others to their packages'
         ->and($this->mails->find($called->id)->status)->toBe(BuyerMail::UNCONFIRMED)->and($this->transport->messages)->toBe([]);
 });
 
-it('sends the thanks only with a text the shop wrote', function () {
+it('sends the thanks with our text, or with the one the shop wrote', function () {
     $texts = new MailTemplateSetting($this->app->make(SettingRecorder::class));
     $cms = new AfinaMailCms();
     $this->transport = new SiteMailTransport($texts, static fn () => $cms);
-    $mail = $this->mails->paymentCaptured('pay_1', afinaMailOrder(), 'fakturoid', 'c1', Carbon::now(), invoiceFollows: false);
+    $thanks = fn (string $payment) => $this->mails->paymentCaptured($payment, afinaMailOrder(), 'fakturoid', 'c1', Carbon::now(), invoiceFollows: false);
+    $mail = $thanks('pay_1');
     ($this->run)();
 
-    expect($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'errorCode' => 'NO_TEMPLATE']);
+    expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT)
+        ->and($cms->smtp->text())->toContain('Subject: Thank you for your payment for order ' . (afinaMailOrder()->reference ?? '42'));
 
     $key = MailTemplateSetting::key('payment_thanks', 'en');
     DB::transaction(static fn () => $texts->write($key, ['subject' => 'Thanks', 'body' => 'Order {{ params.ORDER_NUMBER }}'], $texts->read($key), new Elcreator\aFina\Settings\SettingDecision('manager:1')));
-    Carbon::setTestNow(Carbon::now()->addSeconds(300));
+    $mail = $thanks('pay_2');
     ($this->run)();
 
-    expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT)->and($cms->smtp->text())->toContain('Subject: Thanks');
+    expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT)->and($cms->smtp->text())->toContain("Subject: Thanks\r\n");
 });
 
 it('is wired: the command every minute, the review, and a transport a package can replace', function () {

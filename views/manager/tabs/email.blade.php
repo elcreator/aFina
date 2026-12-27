@@ -159,7 +159,15 @@
     <script>
     (function () {
         var last = document.getElementById('af-mail-body'), subject = document.getElementById('af-mail-subject');
-        [last, subject].forEach(function (el) { el.addEventListener('focus', function () { last = el; }); });
+        var body = last;
+        [body, subject].forEach(function (el) { el.addEventListener('focus', function () { last = el; }); });
+        // A rich editor lives in a frame: entering it takes the focus from this window, not to the textarea.
+        window.addEventListener('blur', function () {
+            setTimeout(function () {
+                var active = document.activeElement;
+                if (active && active.tagName === 'IFRAME' && body.form.contains(active)) { last = body; }
+            }, 0);
+        });
         document.querySelectorAll('[data-insert]').forEach(function (button) {
             button.addEventListener('click', function () {
                 var rich = window.tinymce && window.tinymce.get('af-mail-body');

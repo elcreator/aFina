@@ -6,9 +6,9 @@
   once. A package whose service can e-mail buyers asks `BuyerMail\BuyerMails` first ([E-mailing the buyer](docs/integration/buyer-mail.md)); one that does
   not works as before. The setting `buyer_mail`, one per environment, has everything off by default, and only a person applies it. `afina:subject:find|export|erase` cover the ledger as `buyer_mails`. **Upgrade:** run migration
   `2027_01_27_000001_create_afina_buyer_mails`; until it ran, packages that ask are told not to send.
-- Added: with `afina` as the sender aFina e-mails invoices, proformas and corrections itself: HTML through the site's mail, with the PDF of the
+- Added: with `afina` as the sender aFina e-mails invoices, proformas, corrections and thanks for a payment itself: HTML through the site's mail, with the PDF of the
   document or the buyer's link, and nothing of it in the EVO Event Log. The texts are the setting `buyer_mail_template`, one per purpose and
-  language, with placeholders such as `{{ params.INVOICE_NUMBER }}`. A thank you for a payment has no text until the shop writes one. An e-mail
+  language, up to 100 KB, with placeholders such as `{{ params.INVOICE_NUMBER }}`. Each has an English text until the shop writes its own. Dates and amounts are written as the language of the text does (`15. 1. 2027`, `123,00 €`) when PHP has `intl`. An e-mail
   whose answer was lost is never sent again by itself; it asks a person in Reviews. A package can replace the sending
   (`BuyerMail\BuyerMailTransport`), let aFina call its service (`BuyerMail\SendsBuyerMail`) and tell that an invoice is paid (`documentIssued(paid:)`).
   **Upgrade:** stop workers during the update and run migration `2027_01_28_000001_add_sending_to_afina_buyer_mails`. The command `afina:buyer-mails:send` runs every minute through the CMS scheduler.
