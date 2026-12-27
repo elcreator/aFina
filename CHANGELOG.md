@@ -31,7 +31,8 @@
   recorded were told off by the website's difference from UTC, one or two hours in Bratislava. No stored value is changed.
 - Fixed: after a change of the website's time zone an unchanged order was published again as `OrderUpdated` with another creation time, which
   could also choose another version of the document service rules. An order keeps the creation time it was first recorded with.
-- Fixed: `OrderQuery` with a period that begins or ends in the hour the clocks repeat could leave out orders of that hour.
+- Fixed: `OrderQuery` with a period that begins or ends in the hour the clocks repeat could leave out orders of that hour. After a change of the
+  website's time zone the period follows the creation time an order keeps.
 - Added: `EventTime::told()`, `Timestamp::fromLocal()`, `OrderSnapshot::withCreatedAt()` and `OrderIngest::recorded()`.
 - Added: `EventTime::columns()` and `EventTime::maybePassed()` write and query a moment kept in both columns, `EventTime::fixed()` reads
   a deadline by its seconds alone, and

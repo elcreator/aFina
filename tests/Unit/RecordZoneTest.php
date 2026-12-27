@@ -310,6 +310,57 @@ describe('an order of the shop', function () {
             ->and(($this->ids)(new OrderQuery(createdBefore: $second)))->toBe(['1', '2', '3']);
     })->with('second pass');
 
+    it('is found by the creation time it keeps when the website moved, on complete pages', function (string $from, string $to) {
+        Carbon::setTestNow(Carbon::parse('2027-01-20T12:00:00Z'));
+        [$start, $end] = [new DateTimeImmutable('2027-01-10T12:00:00Z'), new DateTimeImmutable('2027-01-11T12:00:00Z')];
+        $local = static fn (DateTimeImmutable $at, string $zone): string => $at->setTimezone(new DateTimeZone($zone))->format('Y-m-d H:i:s');
+        afinaSiteZone($from);
+        // Outside and inside by turns, so that a page has to read on.
+        $created = [1 => $start->modify('-1 second'), 2 => $start, 3 => $end, 4 => $start->modify('+30 minutes'), 5 => $start->modify('-30 minutes'),
+            6 => $end->modify('+30 minutes'), 7 => $end->modify('-1 second'), 8 => $end->modify('+13 hours')];
+
+        foreach ($created as $id => $at) {
+            ($this->order)($id, $local($at, $from));
+            $this->ingest->ingest($this->adapter->row((string) $id));
+        }
+
+        afinaSiteZone($to);
+        // Never recorded: read in the zone of now.
+        ($this->order)(9, $local($start, $to));
+        ($this->order)(10, $local($end, $to));
+
+        foreach (['list', 'openOrders'] as $method) {
+            foreach ([1, 2, 3, 50] as $limit) {
+                [$pages, $cursor] = [[], null];
+
+                do {
+                    $page = $this->adapter->{$method}(new OrderQuery(createdFrom: $start, createdBefore: $end, cursor: $cursor, limit: $limit));
+                    $pages[] = array_map(static fn (OrderSnapshot $s) => $s->localId, $page->items);
+
+                    foreach ($page->items as $order) {
+                        expect(Timestamp::parse($order->createdAt) >= $start && Timestamp::parse($order->createdAt) < $end)->toBeTrue();
+                    }
+                } while (($cursor = $page->nextCursor) !== null);
+
+                expect($pages)->toBe(array_chunk(['2', '4', '7', '9'], $limit));
+            }
+        }
+
+        expect(($this->ids)(new OrderQuery(createdBefore: $start)))->toBe(['1', '5'])
+            ->and(($this->ids)(new OrderQuery(createdFrom: $end)))->toBe(['3', '6', '8', '10']);
+    })->with('moves');
+
+    it('is found by the local time of the shop when that was edited by days', function () {
+        afinaSiteZone('Europe/Bratislava');
+        ($this->order)(1, '2027-01-01 10:00:00');
+        $this->ingest->ingest($this->adapter->row('1'));
+        DB::table('s_orders')->update(['created_at' => '2027-01-05 10:00:00']);
+        $between = new DateTimeImmutable('2027-01-03T00:00:00Z');
+
+        expect(($this->ids)(new OrderQuery(createdFrom: $between)))->toBe(['1'])
+            ->and(($this->ids)(new OrderQuery(createdBefore: $between)))->toBe([]);
+    });
+
     it('keeps an exact period outside the repeated hour', function () {
         afinaSiteZone('Europe/Bratislava');
         ($this->order)(1, '2026-12-31 23:59:59');

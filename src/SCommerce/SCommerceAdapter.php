@@ -16,6 +16,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\ProductMatch;
 use Elcreator\aFina\Commerce\ProductProviderInterface;
 use Elcreator\aFina\Commerce\SkuQuery;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -123,9 +124,10 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
         $orders = $this->orders();
         $this->whereEnvironment($orders, $query->environment);
 
-        foreach (['>=' => $query->createdFrom, '<' => $query->createdBefore] as $operator => $time) {
+        // A day more on each side, as no zone is that far from UTC: page() leaves the orders of the period.
+        foreach (['>=' => [$query->createdFrom, '-1 day'], '<' => [$query->createdBefore, '+1 day']] as $operator => [$time, $day]) {
             if ($time !== null) {
-                $orders->where('created_at', $operator, self::localBound($time, $operator === '<'));
+                $orders->where('created_at', $operator, $time->setTimezone(new \DateTimeZone('UTC'))->modify($day)->format('Y-m-d H:i:s'));
             }
         }
 
@@ -172,11 +174,59 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
 
     private function page(Builder $orders, OrderQuery $query): OrderPage
     {
-        $rows = $orders->orderBy('id')->limit($query->limit + 1)->get();
-        $more = $rows->count() > $query->limit;
-        $rows = $rows->take($query->limit);
+        $inPeriod = self::period($query);
+        $found = [];
+        $after = null;
 
-        return new OrderPage($this->snapshots($rows), $more ? self::encodeCursor(['k' => 'list', 'i' => (int) $rows->last()->getKey()]) : null);
+        do {
+            $rows = self::attributes((clone $orders)->when($after !== null, static fn ($q) => $q->where('id', '>', $after))
+                ->orderBy('id')->limit($query->limit + 1)->get());
+            $drafts = $this->mapper->snapshots($rows);
+
+            foreach ($this->ingest->recorded($drafts) as $i => $order) {
+                if ($inPeriod === null || $inPeriod((string) $rows[$i]['created_at'], $drafts[$i]->createdAt, $order->createdAt)) {
+                    $found[] = $order;
+                }
+            }
+
+            $after = $rows === [] ? null : (int) end($rows)['id'];
+        } while (count($found) <= $query->limit && count($rows) > $query->limit);
+
+        $items = array_slice($found, 0, $query->limit);
+
+        return new OrderPage($items, count($found) > $query->limit ? self::encodeCursor(['k' => 'list', 'i' => (int) end($items)->localId]) : null);
+    }
+
+    /**
+     * Whether an order is in the period of the query: one recorded before the website's zone changed by the creation time it
+     * keeps, any other by the local time of the shop. Null without a period.
+     *
+     * @return null|\Closure(string, string, string): bool the shop's local time, the creation time it reads as now, the one the snapshot tells
+     */
+    private static function period(OrderQuery $query): ?\Closure
+    {
+        [$from, $before] = [$query->createdFrom, $query->createdBefore];
+
+        if ($from === null && $before === null) {
+            return null;
+        }
+
+        $localFrom = $from === null ? null : self::localBound($from, false);
+        $localBefore = $before === null ? null : self::localBound($before, true);
+
+        return static function (string $local, string $read, string $told) use ($from, $before, $localFrom, $localBefore): bool {
+            $shop = new \DateTimeImmutable($local, new \DateTimeZone('UTC'));
+            $kept = $told === $read ? null : Timestamp::parse($told);
+
+            // A day or more apart it is no other zone: the shop's own time was edited, and the order is found by that one.
+            if ($kept !== null && abs($kept->getTimestamp() - $shop->getTimestamp()) < 86400) {
+                return ($from === null || $kept >= $from) && ($before === null || $kept < $before);
+            }
+
+            $local = $shop->format('Y-m-d H:i:s');
+
+            return ($localFrom === null || $local >= $localFrom) && ($localBefore === null || $local < $localBefore);
+        };
     }
 
     /** As OrderMapper reads it: no `meta.integration.environment` or `live` is live, anything else is test. */
@@ -198,9 +248,13 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
     /** @return list<OrderSnapshot> as OrderIngest::recorded() gives them */
     private function snapshots(Collection $rows): array
     {
-        $rows = array_values(array_map(static fn (Model $order) => $order->getAttributes(), $rows->all()));
+        return $this->ingest->recorded($this->mapper->snapshots(self::attributes($rows)));
+    }
 
-        return $this->ingest->recorded($this->mapper->snapshots($rows));
+    /** @return list<array<string, mixed>> */
+    private static function attributes(Collection $rows): array
+    {
+        return array_values(array_map(static fn (Model $order) => $order->getAttributes(), $rows->all()));
     }
 
     private function softDeletes(): bool
