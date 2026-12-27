@@ -52,10 +52,14 @@ documents of an order when several are installed: [One invoicing service per ord
   names the provision of each), an open end elsewhere until configured. Ask your accountant which other periods apply.
   aFina deletes no document (`DocumentRetention::mayDelete()` is for whatever may
   later). A data subject erasure keeps the legal original, receipts and evidence (GDPR Art. 6(1)(c), 17(3)(b)),
-  restricts the document (its files then need `afina_manage` too), blanks the recipient, the checks and status actors and
-  reasons, and removes visual renderings.
+  restricts the document (its files then need `afina_manage` too), blanks the recipient, the buyer's link, the checks and
+  status actors and reasons, and removes visual renderings.
 - **Who sees what.** `afina_view` lists documents without the recipient; `afina_documents_view` adds the recipient
   and reasons on the manager pages and the downloads. Agents (`afina.document.list`) never get recipient data or files.
+- **The buyer's link.** Where the issuing service has a page for the document that opens without a login, its package may give aFina
+  the address. The shop can show it [on the order page and in e-mails](scommerce-adapter.md#your-invoice-on-the-order-page-and-in-e-mails), and
+  the Documents tab shows it to holders of `afina_documents_view`. Whoever has it can open the document, so it is stored
+  encrypted with aFina's secret key and is in no event, log, export or agent answer.
 
 ## After issue
 

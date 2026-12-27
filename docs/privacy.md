@@ -23,6 +23,9 @@ as `overflow`, with a `next` cursor to page on. The row content is never include
 and without `--force`) print or return the list, the admin and MCP subject tools return it, and each erasure keeps it
 in `afina_erasures.needs_review`.
 
+The [link a buyer opens a document with](legal-documents.md) is removed with the recipient, and a package cannot set it again. An
+export masks it (`buyer_url`): it opens the document without a login. aFina cannot close the page itself; that is done in the service that issued the document.
+
 The note a manager left on a [decision about a correction](legal-documents.md#decisions-by-hand) is blanked with the document; the
 evidence they named stays, as proof of the settlement, so it should hold a reference and no name.
 What a person wrote when they recorded an [obligation](obligations.md) as done by hand (`afina_obligation_marks`: reason,

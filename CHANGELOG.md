@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: `php artisan afina:secret:rotate` encrypts stored credentials and document links with the current key, a step
+  before a key in `AFINA_SECRET_PREVIOUS` is removed; what else needs the old key is in [Secrets](docs/connections.md#secrets). The docs named such a run, but no command did it.
+- Added: a legal document keeps the link its buyer may open without a login, such as the public page of an invoice.
+  A package sets it with `DocumentRegistry::setBuyerLink()`, and a shop template lists the documents of an order with
+  `SCommerce\BuyerDocuments` ([order page and e-mail](docs/scommerce-adapter.md#your-invoice-on-the-order-page-and-in-e-mails)). Whoever has the link can open
+  the document, so it is stored encrypted and is in no event, log, export or agent answer, the Documents tab shows it only with
+  `afina_documents_view`, and an erasure removes it. **Upgrade:** run migration `2027_01_24_000001_add_afina_document_buyer_url`; until it ran,
+  no link is kept and the list is empty.
 - Fixed: the report of pending polls compared the creation time of a never-read entity, kept in the website's local time, with a UTC
   cut-off, so it came early or late by the zone's offset. Where the offset is not zero, such a group of entities gets a new reference
   once, and what was stated about the old one does not carry over.

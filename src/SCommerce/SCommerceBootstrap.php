@@ -81,6 +81,7 @@ final class SCommerceBootstrap
             $app->bound('config') ? (array) $app['config']->get('cms.settings.aFina', []) : [],
             $app->make(ElectronicReasons::class),
         ));
+        $app->singleton(BuyerDocuments::class, static fn ($app) => new BuyerDocuments(self::logger($app)));
 
         // One mapper for ingest and reads, so both fingerprint alike.
         if (!$app->bound(OrderMapper::class)) {

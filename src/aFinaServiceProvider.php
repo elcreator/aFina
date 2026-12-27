@@ -514,7 +514,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
             DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class, Console\ServicePeriodsExportCommand::class,
-            Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\AgentHoldNoticesCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
+            Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\AgentHoldNoticesCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class, Console\SecretRotateCommand::class,
             Console\SettingsActivateCommand::class, Console\GuidanceReportCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::everyMinute($this->app, 'afina:settings:activate');

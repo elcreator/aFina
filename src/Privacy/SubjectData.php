@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Privacy;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Documents\BuyerLink;
 use Elcreator\aFina\Documents\DeadlineStore;
 use Elcreator\aFina\Documents\DocumentContract;
 use Elcreator\aFina\Documents\DocumentFile;
@@ -15,6 +16,7 @@ use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Reconciliation\UnlinkedEntities;
+use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
@@ -46,7 +48,7 @@ use Illuminate\Support\Str;
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
  * document (only afina_manage then downloads its files), blanks the copies of personal data aFina made
- * (recipient, recipient checks, reasons and actors of statuses and later observations, deadline waiver reasons, notes on correction decisions) and removes
+ * (recipient, the buyer's link, recipient checks, reasons and actors of statuses and later observations, deadline waiver reasons, notes on correction decisions) and removes
  * the bytes of visual renderings.
  */
 final class SubjectData
@@ -112,6 +114,9 @@ final class SubjectData
         foreach (array_keys(self::REVIEWED) as $location) {
             $review[$location] = $this->scan($db, $location, $rows[$location], $match, null, self::REVIEW_LIMIT, true);
         }
+
+        // Opens the document without a login, so it goes into no output; that there is one is told.
+        $rows['documents'] = array_map(static fn (array $r) => isset($r[BuyerLink::COLUMN]) ? [BuyerLink::COLUMN => SecretMask::MASK] + $r : $r, $rows['documents']);
 
         return ['identifiers' => $identifiers, 'rows' => $rows, 'needs_review' => $review];
     }
@@ -725,7 +730,8 @@ final class SubjectData
     {
         $only = static fn (Builder $q, string $table) => $scope === null ? $q : $q->whereIn('id', $scope[$table] ?? []);
         $db->table('afina_documents')->where('id', $document['id'])
-            ->update(['recipient' => null, 'checks' => null, 'restricted_at' => $document['restricted_at'] ?? $now, 'updated_at' => $now]);
+            ->update(['recipient' => null, 'checks' => null, 'restricted_at' => $document['restricted_at'] ?? $now, 'updated_at' => $now]
+                + (array_key_exists(BuyerLink::COLUMN, $document) ? [BuyerLink::COLUMN => null] : []));
         $only($db->table('afina_document_statuses')->where('document_id', $document['id']), 'statuses')->update(['reason' => null, 'actor' => null]);
         $scope === null ? DeadlineStore::forget($db, (int) $document['id'])
             : (DeadlineStore::installed($db) && $only($db->table(DeadlineStore::TABLE)->where('document_id', $document['id']), 'deadlines')->update(['waive_reason' => null]));

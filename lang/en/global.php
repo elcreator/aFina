@@ -522,6 +522,8 @@ return [
     'ui_observed_followed' => 'Followed by another document',
     'ui_document_links' => 'Linked',
     'ui_document_open_in' => 'Open',
+    'ui_document_buyer_link' => 'Page for the buyer',
+    'ui_document_buyer_link_note' => 'Opens without a login. Give this link only to the buyer.',
     'ui_document_identifiers' => 'Identifiers',
     'ui_document_deadlines' => 'Deadlines',
     'ui_deadline_filter_approaching' => 'Approaching',
