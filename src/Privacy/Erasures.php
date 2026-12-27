@@ -119,6 +119,12 @@ final class Erasures
         return $this->exists([$identifier, self::normalize($identifier)]);
     }
 
+    /** Whether hash() of an identifier, kept instead of it, is among the marks. */
+    public function isHashErased(string $hash): bool
+    {
+        return DB::table('afina_erasure_marks')->where('keyed', true)->where('identifier_hash', $hash)->exists();
+    }
+
     /**
      * Whether any of $strings names an erased subject of connection $connectionId. Only identifiers that name a person
      * count: emails, and external ids or dedup keys of that connection. A string under 6 characters or of digits only,
