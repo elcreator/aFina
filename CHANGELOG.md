@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Changed: a connection field with a default says which one applies when it is left empty, `(default: 2)`, instead of `(optional)`.
+- Changed: the countries, currency and domain of an invoicing rule are chosen from lists instead of typed, several values one after
+  another; the domains are the sites of sMultisite. The currency of money reported by hand is chosen from a list too. What is stored does not change.
+- Changed: the time zone of the business, asked with the start day of a change, is chosen from a list in the manager instead of typed.
+  A value refused for a field with more than 50 choices is answered with their number, not with all of them.
 - Fixed: a change of the website's time zone while a refund was in flight could make it look lost, release its amount and allow a
   second refund. When an operation was recorded and last sent, and until when it is leased, is now also kept as seconds since 1970 UTC
   (`created_ts`, `last_dispatched_ts`, `lease_until_ts` of `afina_operations`); see

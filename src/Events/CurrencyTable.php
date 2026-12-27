@@ -24,6 +24,27 @@ final class CurrencyTable
         return self::table()[$currency] ?? null;
     }
 
+    /**
+     * The codes with their names, sorted by code: in the language when ext-intl is there, else the codes alone.
+     *
+     * @return array<string, string>
+     */
+    public static function names(string $locale = 'en'): array
+    {
+        $bundle = class_exists(\ResourceBundle::class) ? \ResourceBundle::create($locale, 'ICUDATA-curr') : null;
+        $named = $bundle?->get('Currencies');
+        $names = [];
+
+        foreach (array_keys(self::table()) as $code) {
+            $name = $named instanceof \ResourceBundle ? $named->get($code)?->get(1) : null;
+            $names[$code] = is_string($name) && $name !== $code ? "{$code} ({$name})" : $code;
+        }
+
+        ksort($names);
+
+        return $names;
+    }
+
     /** @return array<string, int> */
     private static function table(): array
     {
