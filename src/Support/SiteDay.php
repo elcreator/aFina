@@ -18,10 +18,14 @@ final class SiteDay
         return SiteTimezone::resolve(function_exists('evo') ? evo()->getConfig('site_timezone') : null);
     }
 
-    /** The calendar day (`2027-01-31`) a moment falls on at the website. */
-    public static function of(\DateTimeInterface $at): string
+    /**
+     * The calendar day (`2027-01-31`) a moment falls on at the website.
+     *
+     * @param string|null $zone an IANA name to take the day in instead, such as the one kept with an event (EventTime)
+     */
+    public static function of(\DateTimeInterface $at, ?string $zone = null): string
     {
-        return \DateTimeImmutable::createFromInterface($at)->setTimezone(new \DateTimeZone(self::zone()))->format('Y-m-d');
+        return \DateTimeImmutable::createFromInterface($at)->setTimezone(new \DateTimeZone($zone ?? self::zone()))->format('Y-m-d');
     }
 
     /** The day it is at the website now. */

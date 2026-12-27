@@ -1182,7 +1182,9 @@ final class ExternalMoneyLedger
             $capture = $this->payments->capture(new InternalCapture((string) $row->source, $reference, $money, (string) $row->environment,
                 (string) $row->ledger_kind, $order->source, $order->localId, (string) $row->method_code, $order->localType,
                 $row->occurred_at === null ? null : Timestamp::format(Carbon::parse((string) $row->occurred_at, 'UTC')), null, null,
-                'external:' . $row->uuid));
+                'external:' . $row->uuid,
+                // Without a zone of the movement: the website's, as a guess. The movement's own day stays its UTC day, see zoneOf().
+                dayZone: $row->day_zone ?? null, dayZoneAssumed: ($row->day_zone ?? null) === null));
 
             // Only an older snapshot (MySQL) that missed a take-out this call waited for finds the refunded capture again.
             if ($capture->duplicate()) {

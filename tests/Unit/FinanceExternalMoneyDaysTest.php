@@ -747,6 +747,7 @@ it('adopts money that waited at a time on its day in the zone kept, after the we
     expect([$row->state, $row->occurred_on, $row->day_zone])->toBe([ExternalMoneyLedger::ADOPTED, '2026-12-06', $from])
         ->and(afinaDayIn($from, $row->occurred_at))->toBe('2026-12-06')
         ->and(afinaDayIn($from, DB::table('afina_transactions')->value('occurred_at')))->toBe('2026-12-06')
+        ->and((array) DB::table('afina_transactions')->first(['day_zone', 'day_zone_from']))->toBe(['day_zone' => $from, 'day_zone_from' => 'recorded'])
         ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('id')->pluck('occurred_at')->map(static fn ($at) => afinaDayIn($from, $at))->unique()->values()->all())
         ->toBe(['2026-12-06']);
 })->with(AFINA_DAY_MOVES);
@@ -796,6 +797,21 @@ it('makes the time of a day in UTC for a row from before the days were kept', fu
 
     expect(afinaDayRow()->day_zone)->toBeNull()
         ->and(substr((string) afinaDayRow()->reported_occurred_at, 0, 19))->toBe('2026-12-06 00:00:00');
+});
+
+it('keeps the zone of the website, as assumed, with a payment adopted from a movement without a zone', function () {
+    $migration = afinaDaySiteMigration();
+    $migration->down();
+    afinaDayObserve(null, 4000, ['occurredAt' => '2026-12-04T00:00:00.000Z']);
+    $migration->up();
+    afinaDayZone('America/Los_Angeles');
+    afinaDayAdopt(afinaDayReview());
+    $payment = DB::table('afina_transactions')->first();
+
+    expect([$payment->day_zone, $payment->day_zone_from])->toBe(['America/Los_Angeles', 'assumed'])
+        ->and(substr((string) $payment->occurred_at, 0, 19))->toBe('2026-12-04 00:00:00')
+        // The movement counts its UTC day, the 4th; west of UTC the payment shows the day before.
+        ->and(Elcreator\aFina\Support\EventTime::dayOf($payment, 'occurred_at'))->toBe('2026-12-03');
 });
 
 it('refuses a payment whose day has not begun in the zone kept, changes nothing, and takes it once it has', function () {

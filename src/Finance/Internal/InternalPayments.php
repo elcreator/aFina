@@ -19,6 +19,7 @@ use Elcreator\aFina\Finance\Payments\TransactionJournal;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -276,7 +277,7 @@ final class InternalPayments
             'correlation_id' => $context->correlationId,
             'causation_id' => $context->causationId,
             'event_id' => $eventId,
-        ]);
+        ], EventTime::zone($capture->dayZone, $capture->dayZoneAssumed ? EventTime::ASSUMED : EventTime::RECORDED));
 
         if ($capture->treatment?->role === CaptureTreatment::REVIEW) {
             TreatmentDecisions::ask((int) $payment->id, $now);

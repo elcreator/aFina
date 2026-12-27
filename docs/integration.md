@@ -120,6 +120,7 @@ ask `ConnectionRepository::installed()` first: on a fresh install the migrations
   Guard each one with `Schema::hasTable()` so a re-run is harmless. The `afina_` prefix is reserved for the kernel:
   never create, alter, read or write `afina_*` tables; use the repositories and services described below, and the
   [read APIs](integration/analytics-edge.md#reading-kernel-state) for what you show or decide on.
+- **Times.** Store when something happened as described in [Times and their zone](#times-and-their-zone).
 - **Permissions.** aFina registers `afina_view`, `afina_manage`, `afina_documents_view`, `afina_refund` and
   `afina_capture` (`Elcreator\aFina\Security\Permissions`). The example packages add no permissions of their own:
   their manager and MCP features check `Permissions::VIEW` for reading and `Permissions::MANAGE` for changes. Money
@@ -128,6 +129,43 @@ ask `ConnectionRepository::installed()` first: on a fresh install the migrations
 - **Translations.** Ship `lang/en/global.php` and load it under your package name. Messages the operator sees, such
   as remedies and mapping errors, are passed to aFina as full keys like `aExample::global.error_unmapped_product` and
   translated only when shown.
+
+### Times and their zone
+
+A stored time must mean the same everywhere, and an event keeps the time zone it is told in. aFina and its packages store
+both the same way, and `Elcreator\aFina\Support\EventTime` writes and reads them:
+
+| Column | Type | What it holds |
+| --- | --- | --- |
+| `<name>_ts` | `bigInteger`, nullable | The moment: whole seconds since 1970 UTC. |
+| `day_zone` | `string(64)`, nullable | The zone of a real event (a payment, order, document, decision), an IANA name. Not an offset. Leases and retries have none. |
+| `day_zone_from` | `string(8)`, nullable | `recorded`: kept when the event was recorded. `assumed`: a guess for an older row. NULL: not known. |
+
+```php
+$table->insert(['happened_ts' => EventTime::seconds($at, EventTime::EARLIER)] + EventTime::zone());
+$at = EventTime::read($row, 'happened', EventTime::EARLIER);   // UTC, null without a time
+$day = SiteDay::of($at, EventTime::zoneOf($row));              // the day in the kept zone
+$day = EventTime::dayOf($row, 'occurred_at');                  // the same of a column that holds UTC
+```
+
+- `zone()` gives the website's zone of now. Pass the zone of the source when it tells one: the bank of a business in
+  California may be in Texas, and its 1 January stays 1 January. An `InternalCapture` takes it as `dayZone`.
+- Never take the day of a stored event in the website's zone of today; the setting may have changed.
+- A day the service or a person told is stored as that day. `SiteDay::at($day, $zone)` gives a time for it.
+- `EARLIER` and `LATER` say where a fraction of a second goes, and which moment counts when a row allows more than one.
+  Choose the side on which nothing is sent, paid or released twice: a lease is read with `LATER`.
+- A table that already has `<name>` in the website's local time keeps it and still writes it for older readers. Without
+  `<name>_ts`, `read()` takes `<name>` in the zone of the row, else the website's. Where the row keeps
+  the zone of its source, pass the website's as the fourth argument, as `<name>` was written in that one.
+  `stale()` tells that an older worker changed only `<name>`. It cannot tell a change of a second or less from rounding,
+  so `read()` then takes both moments and `$side` chooses. Stop the workers during such an update.
+- `moments($local, $zone)` gives both moments of the hour the clocks repeat in autumn. The text alone cannot tell them
+  apart: list such old rows for a person when you convert them.
+- The zone goes into no event payload and no hash. [Accounting dates](accounting-periods.md) keep a time zone of their own.
+
+aFina keeps the zone with payments and refunds (`afina_transactions`, whose `occurred_at` is UTC) and with money
+recorded by hand in the shop. The day of money recorded by hand is its `paid_on`, not the day of its `occurred_at`. A payment adopted from an accounting service has the zone of its
+[movement](external-money.md#days-and-time-zones).
 
 ## 3. Connectors and connections
 
