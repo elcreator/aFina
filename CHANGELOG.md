@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: reloading the page after a refused form (a connection that could not be saved, for example) said Method Not Allowed. It opens the form's tab again.
 - Fixed: a change of the website's time zone while a refund was in flight could make it look lost, release its amount and allow a
   second refund. When an operation was recorded and last sent, and until when it is leased, is now also kept as seconds since 1970 UTC
   (`created_ts`, `last_dispatched_ts`, `lease_until_ts` of `afina_operations`); see
