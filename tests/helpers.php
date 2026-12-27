@@ -594,9 +594,3 @@ function afinaRowId(string $label): string
 {
     return str_pad($label, 36, '-');
 }
-
-/** @return array<string, mixed> a frozen protocol fixture */
-function afinaFixture(string $name): array
-{
-    return \Elcreator\aFina\Events\Jcs::decode(file_get_contents(afinaPath("tests/fixtures/protocol/{$name}.json")));
-}
