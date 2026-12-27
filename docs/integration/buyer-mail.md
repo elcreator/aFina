@@ -41,22 +41,24 @@ What aFina sends itself is written in the setting `buyer_mail_template`, one per
 new SettingKey(MailTemplateSetting::KIND, 'invoice.en'); // ['subject' => 'Invoice {{ params.INVOICE_NUMBER }}', 'body' => '<p>...</p>']
 ```
 
-- The body is HTML of at most 8000 bytes; the plain-text part is made from it. Values are escaped.
+- The body is HTML of at most 100 KB (`MailTemplateSetting::MAX_BODY`); the plain-text part is made from it. Values are escaped.
+- Every buyer gets the text, so the history of settings shows it as it is. Do not write a password or a key into it.
 - `{{ params.NAME }}` is replaced by a value. `{% if params.NAME %}...{% endif %}` stays only when there is one. There is no else, no nesting and
   no code, and a name the purpose does not have is refused when the text is saved.
 - The language is the one of the order, else the site's, else `en`. Without a saved text the one in `lang/<language>/buyer_mail.php` counts.
-- `payment_thanks` has no text of ours: until the shop saves one, the e-mail waits with `NO_TEMPLATE`.
 
 | Name | In | Value |
 | --- | --- | --- |
 | `ORDER_NUMBER`, `CUSTOMER_NAME`, `SHOP_NAME` | all | |
 | `INVOICE_NUMBER` | `invoice`, `correction` | of a correction: the invoice it corrects |
 | `PROFORMA_NUMBER`, `CORRECTION_NUMBER` | their own | |
-| `TOTAL`, `ISSUE_DATE` | documents | `123.00 EUR`, `2027-01-15` |
-| `DUE_DATE` | `invoice`, `proforma` | `2027-01-29` |
+| `TOTAL`, `ISSUE_DATE` | documents | as the language of the text writes them: `123,00 €`, `15. 1. 2027` in Slovak |
+| `DUE_DATE` | `invoice`, `proforma` | likewise |
 | `DOCUMENT_URL` | documents | the [buyer's link](../legal-documents.md), only when no PDF is attached |
 | `ATTACHED` | documents, in `{% if %}` only | the PDF is attached |
 | `PAID` | `invoice`, in `{% if %}` only | your package said so, see [below](#a-document-or-a-payment) |
+
+Without PHP's `intl`, or for a language it does not know, they are `123.00 EUR` and `2027-01-15`.
 
 A document with neither a PDF nor a link waits for one, up to 3 days after its issue.
 
@@ -112,7 +114,8 @@ The e-mail is claimed already and aFina reports the end. An exception counts as 
 
 aFina uses the site's mail settings but not a mailer class the site put in place of EVO's. To send aFina's own e-mails in another
 way, such as a mail service that keeps the texts itself, bind your class to `BuyerMailTransport`. It gets
-the purpose, the languages, the values above, the recipient and the PDF, and answers with the same `MailOutcome`.
+the purpose, the languages, the values above, the recipient and the PDF, and answers with the same `MailOutcome`. Its dates and
+amounts are plain (`2027-01-15`, `123.00 EUR`): `MailFormat::params($message->params, $language)` writes them for the language of your text.
 
 When the shop chose `service` and yours cannot send, the e-mail is `failed` with your code. aFina never sends instead.
 
@@ -144,6 +147,7 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
 - **`payment_id`** is the one of the `PaymentCaptured` event. Two packages that name another id thank twice.
 - **`invoiceFollows`** says whether an invoice for this payment is still to come. Leave it out when you do not know: with invoice
   e-mails on, aFina then expects one if a service issues for the order.
+  An invoice of the order recorded within the last 3 days for which nobody called `documentIssued()` yet counts as one to come, whatever you say here.
 
 `$mail->status` is `waiting` when the e-mail is to be sent. `$mail->isFor('example')` tells that your service is to send it,
 `$mail->dueAt` from when: come back yourself then, unless aFina [calls your service](#the-sender). Otherwise do not send; `$mail->reason` tells why:
@@ -158,8 +162,7 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
 | `invoice_covers` | The invoice of the order is or will be e-mailed, so there is no separate thanks. |
 | `service_cannot` | Your `problem()`, in `errorCode`. Call again when it is solved. |
 | `no_address`, `erased`, `document_gone` | The order has no valid address, the buyer was erased, the document was cancelled or restricted. |
-| `order_unknown` | The shop does not have the order. |
-| `retry` | It could not be sent yet and is tried again; `errorCode` tells why. |
+| `retry` | It could not be sent yet and is tried again; `errorCode` tells why, such as `order_unknown`: the shop has no such order, maybe another one with the same database has. |
 | `not_issued`, `not_mailed_kind`, `not_ready` | Nothing was recorded (`$mail->id` is empty): a draft, a kind that is never e-mailed such as a tax document for a received payment, or aFina's migrations have not run. |
 
 With `afina` as the sender, do not mail. If sending is also what finalizes the document in your service, mark it as sent there.
@@ -188,7 +191,8 @@ A claim not reported within 15 minutes becomes `unconfirmed` too. A person then 
 Codes hold no personal data; free text is stored as `UNREADABLE_CODE`.
 
 aFina keeps the address masked and as a keyed hash, only for e-mails that are to be sent or were claimed, and
-[an erasure](../privacy.md) removes both.
+[an erasure](../privacy.md) removes both. An erased buyer gets no e-mail about a later document or payment either. When erasures exist and aFina
+cannot read its erasure pepper, these calls throw `ErasurePepperException` and decide nothing: do not send, and try again later.
 
 ## Checklist
 

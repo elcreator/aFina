@@ -3,7 +3,6 @@
 namespace Elcreator\aFina\Privacy;
 
 use Carbon\Carbon;
-use Elcreator\aFina\BuyerMail\BuyerMail;
 use Elcreator\aFina\BuyerMail\BuyerMails;
 use Elcreator\aFina\Documents\BuyerLink;
 use Elcreator\aFina\Documents\DeadlineStore;
@@ -515,8 +514,10 @@ final class SubjectData
         }
 
         $removed = [];
-        $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed) {
+        $lateMails = static fn () => null;
+        $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed, &$lateMails) {
             [$identifiers, $rows, $locals, $externals] = $this->locate($db, $subject);
+            $lateMails = fn () => BuyerMails::forget($db, $this->buyerMails($db, $locals, $externals, collect($rows['documents']), collect($rows['source_state']))->pluck('id')->all());
             $match = self::probes($locals, $externals);
             $left = [];
             $review = [];
@@ -552,12 +553,8 @@ final class SubjectData
                 $summary['reconciliations'] += $db->table(ReconciliationQueries::RECORDS)->where('id', $id)->delete();
             }
 
-            foreach ($rows['buyer_mails'] as $mail) {
-                $row = $db->table(BuyerMails::TABLE)->where('id', $mail['id']);
-                (clone $row)->where('status', BuyerMail::WAITING)->update(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'settled_ts' => $now->getTimestamp()]);
-                $row->update(['address_masked' => null, 'address_hash' => null] + (array_key_exists('review_reason', $mail) ? ['review_reason' => null] : []));
-                $summary['buyer_mails']++;
-            }
+            BuyerMails::forget($db, array_column($rows['buyer_mails'], 'id'));
+            $summary['buyer_mails'] = count($rows['buyer_mails']);
 
             $rows['unlinked'] = $this->unlinked($db, $subject, $rows);
 
@@ -578,11 +575,15 @@ final class SubjectData
             foreach (array_chunk($entries, 200) as $chunk) {
                 $db->table('afina_erasure_review')->insert($chunk);
             }
-            $this->erasures->remember($erasureId, [...$identifiers, ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
+            // Its orders, so that no e-mail about one is decided later.
+            $typed = [...$locals, ...array_map(static fn (array $r) => [(string) $r['local_type'], (string) $r['local_id'], (string) $r['source']], [...$rows['source_state'], ...$rows['buyer_mails']])];
+            $this->erasures->remember($erasureId, [...$identifiers, ...array_map(static fn (array $l) => Erasures::local(...$l), $typed), ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
 
             return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
 
+        // An e-mail decided before the marks were committed was not among the rows; BuyerMails looks for marks after it writes.
+        $this->db()->transactionLevel() > 0 ? $this->db()->afterCommit($lateMails) : $lateMails();
         $this->deleteFiles($removed);
 
         return $result;
@@ -736,8 +737,8 @@ final class SubjectData
      *
      * @param list<array{0: string, 1: string, 2: string}> $locals
      * @param list<array{0: ?string, 1: string}> $externals
-     * @param \Illuminate\Support\Collection<int, object> $documents
-     * @param \Illuminate\Support\Collection<int, object> $states copies of its orders, also those found by the customer they name
+     * @param \Illuminate\Support\Collection<int, object|array<string, mixed>> $documents
+     * @param \Illuminate\Support\Collection<int, object|array<string, mixed>> $states copies of its orders, also those found by the customer they name
      */
     private function buyerMails(DbConnection $db, array $locals, array $externals, \Illuminate\Support\Collection $documents, \Illuminate\Support\Collection $states): \Illuminate\Support\Collection
     {
@@ -746,7 +747,8 @@ final class SubjectData
         }
 
         foreach ($states as $state) {
-            $locals[] = [(string) $state->local_type, (string) $state->local_id, (string) $state->source];
+            $state = (array) $state;
+            $locals[] = [(string) $state['local_type'], (string) $state['local_id'], (string) $state['source']];
         }
 
         $emails = array_filter(array_map(static fn (array $e) => Erasures::normalize($e[1]), $externals), Erasures::isEmail(...));

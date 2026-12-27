@@ -80,7 +80,8 @@ final class BuyerMailRun
         try {
             $order = $orders->get($mail->order->localId);
         } catch (NotFoundException) {
-            $this->mails->skip($mail->id, BuyerMail::ORDER_UNKNOWN);
+            // Without an order nothing tells whether the e-mail is about this shop or another one with the same database.
+            $this->mails->postpone($mail->id, BuyerMail::ORDER_UNKNOWN, self::PREPARE_SECONDS);
 
             return;
         }
@@ -112,6 +113,12 @@ final class BuyerMailRun
         }
 
         $claim = $this->mails->claim($mail->id, BuyerMail::AFINA, $order);
+
+        if ($claim !== null && isset($prepared['params']['PAID'])) {
+            // The payment may have been told after the due e-mails were read.
+            $prepared['params']['PAID'] = $claim->mail->paid;
+        }
+
         $claim !== null && $this->settle($claim, fn () => $this->transport->send(new BuyerMailMessage($mail->id, $mail->purpose,
             MailTemplateSetting::languages($order->lang, self::site('s_lang_default'), self::site('lang_code')), $claim->recipient, ...$prepared)));
     }

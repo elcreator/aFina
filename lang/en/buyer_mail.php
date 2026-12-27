@@ -29,4 +29,10 @@ return [
             . '{% if params.DOCUMENT_URL %}<p><a href="{{ params.DOCUMENT_URL }}">Open the document</a></p>{% endif %}'
             . '<p>{{ params.SHOP_NAME }}</p>',
     ],
+    'payment_thanks' => [
+        'subject' => 'Thank you for your payment for order {{ params.ORDER_NUMBER }}',
+        'body' => '<p>Hello,</p>'
+            . '<p>Thank you for your payment for order {{ params.ORDER_NUMBER }}.</p>'
+            . '<p>{{ params.SHOP_NAME }}</p>',
+    ],
 ];

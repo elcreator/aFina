@@ -19,6 +19,8 @@ final readonly class SettingState
      * @param int $version the setting's own revision number; every write through aFina raises it
      * @param string $where for a setting managed elsewhere: where to change it
      * @param list<string> $secrets secret values known to belong to the setting, hidden wherever they appear in the value
+     * @param int $openText for a setting whose texts are published, such as those of e-mails: up to so many bytes they are
+     *        shown and kept without looking for what may be a credential. 0: they are not
      */
     public function __construct(
         mixed $value,
@@ -27,6 +29,7 @@ final readonly class SettingState
         public string $label = '',
         public string $where = '',
         #[\SensitiveParameter] public array $secrets = [],
+        public int $openText = 0,
     ) {
         $this->value = SettingRedactor::stored($value);
     }

@@ -10,10 +10,13 @@ use Elcreator\aFina\BuyerMail\BuyerMailMessage;
 use Elcreator\aFina\BuyerMail\MailTemplate;
 use Elcreator\aFina\BuyerMail\MailTemplateSetting;
 use Elcreator\aFina\BuyerMail\SiteMailTransport;
+use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingDecision;
 use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Settings\SettingHistory;
 use Elcreator\aFina\Settings\SettingKey;
+use Elcreator\aFina\Settings\SettingKinds;
+use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingRecorder;
 use Illuminate\Support\Facades\DB;
 
@@ -21,6 +24,7 @@ const AFINA_MAIL_LINK = 'https://app.example.test/p/jZ81kQvPq2/F-1?a=1&b=2';
 
 beforeEach(function () {
     $this->app = afinaDocumentsWire(afinaBoot());
+    afinaIssuerSettingsWiring($this->app);
     $this->texts = new MailTemplateSetting($this->app->make(SettingRecorder::class));
     $this->check = fn (mixed $value, string $id = 'invoice.en') => $this->texts->validate($key = new SettingKey(MailTemplateSetting::KIND, $id), $value, $this->texts->read($key), false);
     $this->save = function (string $id, string $subject, string $body, string $actor = 'manager:1'): void {
@@ -59,6 +63,7 @@ it('refuses a text it cannot fill in', function (string $body, string $why, stri
     'Blade' => ['{{ $user }}', '{{'],
     'raw Blade' => ['{!! params.TOTAL !!}', '{!!'],
     'PHP' => ['<?php echo 1;', '<?'],
+    'more space than PCRE takes' => ['{{' . str_repeat(' ', MailTemplateSetting::MAX_BODY - 30) . 'params.IBAN }}', 'cannot be used'],
     'an empty text' => [' ', 'bytes of HTML'],
     'a pasted picture' => ['<img src="data:image/png;base64,' . str_repeat('A', MailTemplateSetting::MAX_BODY) . '">', 'bytes of HTML'],
 ]);
@@ -89,6 +94,35 @@ it('keeps every version of a text readable, and lets only a person change it', f
         ->and(array_map(static fn (SettingKey $k) => $k->id, iterator_to_array($this->texts->watched(), false)))->toBe(['invoice.sk']);
 });
 
+it('carries a text as long as real e-mails are through the preview, the history and a revert', function () {
+    $this->app->make(SettingKinds::class)->add($this->texts);
+    $changes = $this->app->make(SettingChanges::class);
+    $key = MailTemplateSetting::key('invoice', 'uk');
+    $apply = function (?array $value) use ($changes, $key) {
+        $proposal = [new SettingProposal($key, $value)];
+        $preview = $changes->preview($proposal);
+        expect($preview->items[0]->shownValue->value)->toBe($value)->and($preview->items[0]->shownValue->hidden)->toBe([]);
+
+        return $changes->apply($proposal, $preview->token, 'manager:1', 'new text');
+    };
+    // What real ones have: long addresses with a token, and words a credential could follow.
+    $start = '<style>p{color:#333}</style><img src="https://cdn.example.test/assets/images/newsletter/2027/january/header.png"><a href="https://example.test/u?token=abcdef0123456789">Basic plan</a>';
+    $body = $start . str_repeat('ї', intdiv(MailTemplateSetting::MAX_BODY - strlen($start) - 60, 2)) . '<p>{{ params.INVOICE_NUMBER }}</p>';
+    $body .= str_repeat('!', MailTemplateSetting::MAX_BODY - strlen($body));
+    [$first, $second] = [['subject' => 'A', 'body' => $body], ['subject' => 'B', 'body' => '!' . substr($body, 0, -1)]];
+    $apply($first);
+    $change = $apply($second);
+    $history = $this->app->make(SettingHistory::class);
+    $latest = $history->latest($key);
+
+    expect(strlen($body))->toBe(102400)->and($latest->hidden)->toBe([])->and($latest->value)->toBe($second)->and($this->texts->value($key))->toBe($second)
+        ->and($latest->diff)->toBe([['path' => '/subject', 'change' => 'changed', 'old' => 'A', 'new' => 'B'], ['path' => '/body', 'change' => 'changed', 'old' => $first['body'], 'new' => $second['body']]])
+        ->and($changes->revert($change->id)[0]->value)->toBe($first)
+        ->and(MailTemplate::render($body, ['INVOICE_NUMBER' => 'F-1'], true))->toContain('<p>F-1</p>')
+        ->and(MailTemplate::plain($body))->toContain('Basic plan (https://example.test/u?token=abcdef0123456789)', '{{ params.INVOICE_NUMBER }}')
+        ->and(fn () => ($this->check)(['subject' => 'x', 'body' => $body . '!']))->toThrow(SettingException::class, '1 to 102400 bytes');
+});
+
 it('takes the language of the order, then of the site, then English', function () {
     ($this->save)('invoice.sk', 'SK', 'b');
     ($this->save)('invoice.pt-br', 'PT', 'b');
@@ -98,7 +132,8 @@ it('takes the language of the order, then of the site, then English', function (
         ->and($this->texts->find('invoice', ['de', 'sk', 'en'])['language'])->toBe('sk')
         ->and($this->texts->find('invoice', ['pt-br', 'pt', 'en'])['subject'])->toBe('PT')
         ->and($this->texts->find('invoice', ['de', 'en'])['subject'])->toStartWith('Invoice {{')
-        ->and($this->texts->find('payment_thanks', ['en']))->toBeNull();
+        ->and($this->texts->find('payment_thanks', ['de', 'en'])['subject'])->toBe('Thank you for your payment for order {{ params.ORDER_NUMBER }}')
+        ->and($this->texts->find('payment_thanks', ['de']))->toBeNull();
 });
 
 it('ships texts that pass its own check in every language', function () {
@@ -123,6 +158,20 @@ it('sends HTML, its plain text and the PDF, and keeps all of it out of the Event
         ->and(base64_decode($html[1]))->toContain('Thank you for your payment', 'Shop &lt;&amp;&gt; Co')
         ->and($this->cms->getMail()::class)->toBe(EvolutionCMS\Mail::class);
 });
+
+it('writes amounts and dates in the language of the text it found, not the one asked for', function () {
+    ($this->save)('invoice.sk', 'Faktúra', '<p>{{ params.ISSUE_DATE }}</p>');
+    ($this->save)('invoice.en', 'Invoice', '<p>{{ params.TOTAL }} on {{ params.ISSUE_DATE }}</p>');
+    $said = function (array $languages): string {
+        $this->cms->smtp = new AfinaFakeSmtp();
+        $this->transport->send(($this->message)(['TOTAL' => '123.00 EUR', 'ISSUE_DATE' => '2027-01-15'], languages: $languages));
+        preg_match('~Content-Type: text/html.*?\r\n\r\n(.*?)\r\n\r\n~s', $this->cms->smtp->text(), $html);
+
+        return preg_replace('/[\p{Zs}\s]+/u', ' ', base64_decode($html[1]));
+    };
+
+    expect($said(['sk', 'en']))->toContain('15. 1. 2027')->and($said(['cs', 'en']))->toContain('€123.00 on Jan 15, 2027');
+})->skip(!class_exists(NumberFormatter::class), 'Needs ext-intl.');
 
 it('is the site mailer that logs, not the test', function () {
     $this->cms->sendmail(['to' => 'jana@example.test', 'subject' => 's', 'body' => AFINA_MAIL_LINK]);
@@ -167,7 +216,7 @@ it('sends nothing and logs nothing in the debug mode of EVO', function () {
 
 it('does not hand over an address the CMS would split, or an e-mail without a text', function () {
     expect($this->transport->send(($this->message)(to: '"a,b"@example.test')))->toMatchObject(['code' => 'ADDRESS_NOT_SUPPORTED', 'retry' => false])
-        ->and($this->transport->send(($this->message)(purpose: 'payment_thanks')))->toMatchObject(['code' => 'NO_TEMPLATE', 'retry' => true])
+        ->and($this->transport->send(($this->message)(purpose: 'payment_thanks', languages: ['de'])))->toMatchObject(['code' => 'NO_TEMPLATE', 'retry' => true])
         ->and($this->cms->smtp->received)->toBe([]);
 });
 

@@ -33,7 +33,8 @@ which the CMS scheduler runs. Mappings are compared when they are next used or c
 **Secrets never enter the history or a preview.** Values under secret-like names, values that look like a credential
 and the credentials of the connection, stored or saved together with the settings, are replaced by `********`. A place
 that was hidden once stays hidden in later versions. The price: a hidden value that changed cannot be restored from the
-history and has to be entered again.
+history and has to be entered again. Text longer than 8000 bytes cannot be checked and is hidden too. Texts that are published anyway,
+such as [those of e-mails](integration/buyer-mail.md#the-texts), are shown as they are.
 
 To tell whether a hidden value is still the same, a version keeps a mark of it: an HMAC under a key derived from
 `AFINA_SECRET`, bound to the setting and the place. It is not shown anywhere, and without the key no value can be guessed
@@ -197,6 +198,7 @@ final class RoutingRules extends StoredSettingKind
 
 Register it with `SettingKinds::add()` after that service is resolved. Then:
 
+- Only for texts everybody gets, override `openText()` with the bytes one may have: they are kept and shown without looking for credentials.
 - While the file sets rules, the file counts: the setting is shown, versioned and not changed here. An empty file leaves
   it to the manager.
 - The package reads the rules through `SettingUses::use()` with the order's time and keeps the version number beside
