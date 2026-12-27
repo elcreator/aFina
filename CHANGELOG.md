@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: a legal document keeps the link its buyer may open without a login, such as the public page of an invoice.
+  A package sets it with `DocumentRegistry::setBuyerLink()`, and a shop template lists the documents of an order with
+  `SCommerce\BuyerDocuments` ([order page and e-mail](docs/scommerce-adapter.md#your-invoice-on-the-order-page-and-in-e-mails)). Whoever has the link can open
+  the document, so it is in no event, log, export or agent answer, the Documents tab shows it only with
+  `afina_documents_view`, and an erasure removes it. **Upgrade:** run migration `2027_01_24_000001_add_afina_document_buyer_url`; until it ran,
+  no link is kept and the list is empty.
 - Fixed: reloading the page after a refused form (a connection that could not be saved, for example) said Method Not Allowed. It opens the form's tab again.
 - Changed: a connection field with a default says which one applies when it is left empty, `(default: 2)`, instead of `(optional)`.
 - Changed: the countries, currency and domain of an invoicing rule are chosen from lists instead of typed, several values one after

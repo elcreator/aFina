@@ -645,6 +645,14 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   copy too. `DocumentFiles::read()` returns a stream after checking the hash and size. A file whose bytes an
   erasure removed meanwhile is refused by `record()` and `attach()`: `put()` it again. Never link to a file
   directly: the manager offers downloads to managers with `afina_documents_view`.
+- **The buyer's link.** When your service gives the document a page that opens without a login, hand its address over:
+  `$registry->setBuyerLink($documentId, $url)`; `null` removes it. It is an https address of at most 2048 bytes without
+  a user name or password, and its query string is kept, since it may hold the key of the page. It may be set and changed
+  after issue and changes no hash or status, publishes nothing and wakes nothing. The answer is false when nothing changed, also for a
+  document an erasure restricted: it gets no link again. Treat the address as a secret, since it opens the document: keep it out of
+  logs, exceptions, events and `identifiers`. aFina shows it in [the shop's order page and e-mails](../scommerce-adapter.md#your-invoice-on-the-order-page-and-in-e-mails)
+  and on the Documents tab to those who may open the files; no event, `LegalDocument`, export or agent answer has it.
+  Link a correction to the order too (`DocumentLink::order()`), or the order page does not list it.
 - **Events.** `DocumentIssued` and `DocumentStatusChanged` (`DocumentContract::TYPES`) have the document as their
   subject (`LegalDocument::SOURCE`, `LegalDocument::ENTITY`, the document id) and list the linked orders, so
   subscribe to them like any event; read the recipient, number and history with `DocumentQueries`. A delivery parked

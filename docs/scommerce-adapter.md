@@ -353,6 +353,47 @@ nothing is electronic. In a mixed cart it speaks of the electronic lines only, s
 sCommerce's own order list shows the stored title. Its order page still says "Delivery not required", since the method is
 not one of its own.
 
+## "Your invoice" on the order page and in e-mails
+
+Some services give each invoice a page of its own that opens without a login. When the package of the service reports it
+([for package authors](integration/accounting-erp.md#recording-legal-documents)), `BuyerDocuments` lists the documents of an order with
+that address:
+
+> **Whoever has the link can open the document.** There is no login behind it. Show it only to the buyer of that order: on
+> an order page only after the shop checked that the visitor is that buyer, and in an e-mail only to the buyer's own
+> address. Never put it into a page that is cached for everybody, into analytics or into a log.
+
+```blade
+{{-- order page, after the shop checked whose order it is --}}
+@foreach(app(\Elcreator\aFina\SCommerce\BuyerDocuments::class)->of($order) as $document)
+    <p>
+        <a href="{{ $document['url'] }}" target="_blank" rel="noopener noreferrer">
+            {{ $document['kind'] === 'credit_note' ? 'Your credit note' : 'Your invoice' }} {{ $document['number'] }}
+        </a>
+        @if($document['issue_date'] !== null) ({{ $document['issue_date'] }}) @endif
+    </p>
+@endforeach
+
+{{-- e-mail to the buyer of the order --}}
+@php($documents = app(\Elcreator\aFina\SCommerce\BuyerDocuments::class)->of($order))
+@if($documents !== [])
+    <p>Your documents:</p>
+    <ul>
+        @foreach($documents as $document)
+            <li><a href="{{ $document['url'] }}">{{ $document['number'] ?? $document['kind'] }}</a></li>
+        @endforeach
+    </ul>
+@endif
+```
+
+- Each entry has `kind` (`invoice`, `credit_note`, `advance_invoice`, `tax_invoice`, `fiscal_receipt`, `other`), `number`,
+  `issue_date` (the legal date, `Y-m-d`) and `url`. A correction comes right after the document it corrects.
+- Only issued documents linked to this order, in its own environment (live or test), and only those with a link. Drafts,
+  cancelled documents, those last seen void or deleted in their service, received ones and those restricted by an erasure are left out.
+- The list is empty when there is nothing to show, and also when something fails, so the page always opens. An e-mail
+  sent before the invoice is issued has no link in it.
+- aFina sends no e-mail itself, and has no page of its own for the document.
+
 ## The address every order needs
 
 Without the payer's address an order cannot be invoiced, and nobody can tell where a digital product was sold

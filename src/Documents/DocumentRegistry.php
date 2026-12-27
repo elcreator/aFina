@@ -13,6 +13,7 @@ use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -171,6 +172,42 @@ final class DocumentRegistry
             self::wake($db, $wakes);
 
             return $this->reload($db, $row);
+        });
+    }
+
+    /**
+     * Keeps, replaces or removes (null) the address where the buyer opens the document without a login, such as the
+     * public page of an invoice in its service. It may be set at any time, also once the document is issued: it is no
+     * legal content, so no hash or status changes, no event is published and no delivery wakes. Whoever has it can open the document, so
+     * aFina gives it only to the shop's templates (SCommerce\BuyerDocuments) and to people who may open the document's files.
+     *
+     * @param string|null $url an https address of at most 2048 bytes without user name and password; its query string is kept
+     * @return bool whether something changed. False also for a document restricted by an erasure, which gets no link again
+     * @throws \InvalidArgumentException another kind of address; the message never contains it
+     * @throws DocumentException an unknown document, or the migrations did not run
+     */
+    public function setBuyerLink(string $documentId, #[\SensitiveParameter] ?string $url): bool
+    {
+        $url = $url === null ? null : BuyerLink::checked($url);
+
+        return $this->db()->transaction(function (DbConnection $db) use ($documentId, $url) {
+            $row = $this->lockById($db, $documentId);
+
+            if (!property_exists($row, BuyerLink::COLUMN)) {
+                throw new DocumentException('aFina cannot keep links of documents yet; run the migrations.');
+            }
+
+            if ($row->{BuyerLink::COLUMN} === $url || ($url !== null && $row->restricted_at !== null)) {
+                return false;
+            }
+
+            try {
+                $db->table('afina_documents')->where('id', $row->id)->update([BuyerLink::COLUMN => $url, 'updated_at' => Carbon::now()]);
+            } catch (QueryException $e) {
+                throw BuyerLink::withoutLink($e, $url);
+            }
+
+            return true;
         });
     }
 

@@ -7,6 +7,7 @@ use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Documents\BuyerLink;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\MoneyException;
@@ -1343,7 +1344,7 @@ final class Operations
 
     /**
      * Legal documents packages recorded, newest first: metadata, statuses with their history, what was seen of them
-     * later in their service, links and file metadata. The recipient, the recipient checks, actors and reasons only on
+     * later in their service, links and file metadata. The recipient, the buyer's link, the recipient checks, actors and reasons only on
      * the manager pages and only with afina_documents_view; never to agents.
      *
      * @param array<string, mixed> $a order, number, provider, environment, kind, deadline (approaching|overdue), changed (bool), page, limit
@@ -1389,8 +1390,11 @@ final class Operations
         $documents = $this->app->make(DocumentQueries::class)->hydrateMany($rows);
         $uuids = [];
 
+        $buyerLinks = [];
+
         foreach ($rows as $row) {
             $uuids[(int) $row->id] = (string) $row->uuid;
+            $buyerLinks[(string) $row->uuid] = $row->{BuyerLink::COLUMN} ?? null;
         }
 
         $watched = DeadlineStore::forDocuments($this->db(), $uuids);
@@ -1422,7 +1426,7 @@ final class Operations
                 'deadlines' => $watch ? array_map(static fn (WatchedDeadline $w) => $w->toArray($personal), $watched[$ids[$d->id]] ?? [])
                     : array_map(static fn (DocumentDeadline $x) => $x->toArray(), $d->deadlines),
                 'files' => array_map(static fn (DocumentFile $f) => $f->toArray() + (isset($stored[$f->id]) ? ['stored' => $stored[$f->id]] : []), $d->files),
-            ] + $d->toArray($personal) + $this->links($connections[$d->connectionId] ?? null, $d) + [
+            ] + $d->toArray($personal) + ($personal && $buyerLinks[$d->id] !== null ? ['buyer_link' => $buyerLinks[$d->id]] : []) + $this->links($connections[$d->connectionId] ?? null, $d) + [
                 'observations' => array_map(static fn (RecordedObservation $o) => $o->toArray($personal), $observed[$ids[$d->id]] ?? []),
                 'followed_by' => $followers[$d->id] ?? [],
             ] + ($corrections === null ? [] : ['corrections' => $corrections[$d->id] ?? null]) + [
