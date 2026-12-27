@@ -53,7 +53,8 @@ final class SettlementLedger
         return $this->db()->transaction(function (DbConnection $db) use ($request, $resume) {
             $period = $request->scope->toArray() + ['period_from' => $request->from, 'period_to' => $request->to];
             $zone = $db->getSchemaBuilder()->hasColumn(SettlementQueries::PERIODS, 'day_zone')
-                ? EventTime::zone(SettlementRequest::dayZone($request->zone, $request->from)) : [];
+                ? EventTime::zone(SettlementRequest::dayZone($request->zone, $request->from),
+                    $request->zone === null ? EventTime::ASSUMED : EventTime::RECORDED) : [];
             $db->table(SettlementQueries::PERIODS)->insertOrIgnore($period + $zone + ['uuid' => (string) Str::uuid(), 'created_at' => Carbon::now()]);
             // Should this reading be killed, the next one of the account checks the period.
             $db->table(SettlementQueries::PERIODS)->where($period)->update(['dirty' => true]);

@@ -288,6 +288,12 @@ it('sends two equal payments for two orders to the manager, and adopts the chose
 
     expect((int) $opened->opened_ts)->toBe(Carbon\Carbon::now()->getTimestamp())
         ->and($source->openCount(Carbon\Carbon::now()->subMinute()))->toBe(1);
+    $moment = $source->find($review->id)->createdAt->getTimestamp();
+    // The website moves: the moment stays.
+    afinaSiteZone('Pacific/Auckland');
+    expect($source->find($review->id)->createdAt->getTimestamp())->toBe($moment);
+    afinaSiteZone(null);
+    Carbon\Carbon::setTestNow(Carbon\Carbon::createFromTimestamp($moment));
 
     expect(fn () => $source->dismiss($review->id, 'manager:7', 'looks fine'))->toThrow(ReviewException::class);
 
