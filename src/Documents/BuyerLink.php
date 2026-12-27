@@ -56,7 +56,7 @@ final class BuyerLink
     }
 
     /**
-     * Encrypts the links of a previous key with the current one, so that the previous can be removed.
+     * Encrypts the links of a previous key with the current one.
      *
      * @return array{rewritten: int, current: int, unreadable: list<string>} unreadable: ids of documents, left as they are
      */

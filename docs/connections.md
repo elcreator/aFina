@@ -236,8 +236,10 @@ line until a key is there, as they do while the key file cannot be read by the c
 them fail. Overview and `afina.health` (`secret`: `env`, `file`, `missing`, `unreadable` or `invalid`, as the web
 server sees it) show the state, never the key. To rotate, set the new key in
 `AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); then run
-`php artisan afina:secret:rotate`, which encrypts the stored credentials and document links with the new key. Remove the
-old key only after that, and once no payment webhook is waiting or quarantined: their stored bodies keep the old key. Changing keys needs a
+`php artisan afina:secret:rotate`, which encrypts the stored credentials and document links with the new key. It does
+not rewrite everything: keep the old key while a payment webhook is waiting or quarantined (its stored body), and until
+the reconciled records were read again, since [their hidden texts](reconciliation.md) are compared by fingerprints of
+the key. A planned setting recorded under the old key cannot be compared after it is gone either. Changing keys needs a
 restart of long-running workers. All options are listed in the [Configuration reference](configuration.md).
 
 ## Video

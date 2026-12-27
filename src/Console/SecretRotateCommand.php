@@ -7,7 +7,7 @@ use Elcreator\aFina\Documents\BuyerLink;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
-/** Encrypts stored credentials and buyer links with the current key, so that a key of AFINA_SECRET_PREVIOUS can go. */
+/** Encrypts stored credentials and buyer links with the current key, one step before a previous key is removed (docs/connections.md, Secrets). */
 class SecretRotateCommand extends Command
 {
     protected $signature = 'afina:secret:rotate';
