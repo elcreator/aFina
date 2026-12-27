@@ -551,8 +551,7 @@ final class PaymentJournal
                 'amount_minor' => $money->amount_minor,
                 'currency' => $money->currency,
                 'reason' => $fact->reason,
-                'created_at' => $now,
-            ]);
+            ] + RowTimes::at('afina_refunds', 'created_at', $now, true));
         }
 
         $this->publisher->publish($event);
@@ -696,9 +695,8 @@ final class PaymentJournal
             'status' => RefundStatus::PENDING,
             'provider_refund_id' => $fact->providerFactId,
             'reason' => $fact->reason,
-            'created_at' => $now,
             'updated_at' => $now,
-        ]);
+        ] + RowTimes::at('afina_refunds', 'created_at', $now, true));
 
         return self::APPLIED;
     }

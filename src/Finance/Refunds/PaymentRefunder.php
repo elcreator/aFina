@@ -34,6 +34,7 @@ use Elcreator\aFina\Operations\OperationTimes;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
@@ -225,9 +226,10 @@ final class PaymentRefunder
      */
     private function expireProviderPending(Carbon $now, int $limit): array
     {
-        $before = $now->copy()->subDays($this->providerPendingMaxDays);
-        $ids = DB::table('afina_refunds')->whereNull('idempotency_key')->where('status', RefundStatus::PENDING)
-            ->where('created_at', '<', $before)->orderBy('id')->limit($limit)->pluck('id');
+        // A day is 24 hours, whatever the clocks do. The second: the seconds of a refund are rounded down, and it never expires early.
+        $before = $now->copy()->utc()->subDays($this->providerPendingMaxDays)->subSecond();
+        $pending = DB::table('afina_refunds')->whereNull('idempotency_key')->where('status', RefundStatus::PENDING);
+        $ids = RowTimes::until($pending, 'afina_refunds', 'created_at', $before)->orderBy('id')->limit($limit)->pluck('id');
         $changed = 0;
 
         foreach ($ids as $id) {
@@ -370,9 +372,8 @@ final class PaymentRefunder
                 'idempotency_key' => $key,
                 'request_key' => $in->idempotencyKey,
                 'lines' => self::encodeLines($in->lines),
-                'created_at' => $now,
                 'updated_at' => $now,
-            ]);
+            ] + RowTimes::at('afina_refunds', 'created_at', $now, true));
 
             return DB::table('afina_refunds')->where('idempotency_key', $key)->first();
         });

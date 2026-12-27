@@ -105,6 +105,23 @@ function afinaDecisionRefused(Closure $call): string
     return 'accepted';
 }
 
+it('tells when a refund that can settle a credit was recorded, before and after the migration of its seconds', function (array $row) {
+    afinaSiteZone('Europe/Bratislava');
+
+    try {
+        $refund = afinaDecisionRefund($this->payment, 3000);
+        DB::table('afina_refunds')->where('uuid', $refund)->update($row + ['created_at' => '2027-01-01 00:30:00']);
+        $credit = $this->ledger->record(afinaDecisionCredit($this, 'cn-1', 4000, 920));
+
+        expect($this->decisions->options($this->invoice)[$credit->id]['settle']['refunds'][0]['created_at'])->toBe('2026-12-31T23:30:00.000Z');
+    } finally {
+        afinaSiteZone(null);
+    }
+})->with([
+    'local time only' => [[]],
+    'with seconds, of a website that moved' => [['created_ts' => 1798759800, 'day_zone' => 'America/New_York', 'created_at' => '2026-12-31 18:30:00']],
+]);
+
 it('settles a credit with a refund made through aFina, which moves no money', function () {
     $refund = afinaDecisionRefund($this->payment, 3000);
     $credit = $this->ledger->record(afinaDecisionCredit($this, 'cn-1', 4000, 920));

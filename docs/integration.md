@@ -170,7 +170,7 @@ $day = EventTime::dayOf($row, 'occurred_at');                  // the same of a 
   apart: list such old rows for a person when you convert them.
 - The zone goes into no event payload and no hash. [Accounting dates](accounting-periods.md) keep a time zone of their own.
 
-aFina keeps the zone with payments (`afina_payments`), their captures and refunds (`afina_transactions`, whose `occurred_at` is UTC) and with money
+aFina keeps the zone with payments (`afina_payments`), their refunds (`afina_refunds`), the captured and refunded money (`afina_transactions`, whose `occurred_at` is UTC) and with money
 recorded by hand in the shop. The day of money recorded by hand is its `paid_on`, not the day of its `occurred_at`. A payment adopted from an accounting service has the zone of its
 [movement](external-money.md#days-and-time-zones).
 

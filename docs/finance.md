@@ -182,7 +182,7 @@ money went back: only a provider fact records a refund.
 - **Reading refunds.** `Finance\Refunds\RefundQueries::forPayment($paymentUuid)` lists every refund of a payment,
   oldest first, as `RefundRecord`s: `uuid`, `providerRefundId`, `status` (`requested`, `pending`, `unknown`,
   `confirmed` or `failed`), `amountMinor`, `currency`, `origin` (`afina`, or `provider` for a refund recorded from a
-  fact alone, such as one made in the dashboard), `createdAt`, `errorCode` (such as `refund_recorded_elsewhere`),
+  fact alone, such as one made in the dashboard), `createdAt` (UTC), `errorCode` (such as `refund_recorded_elsewhere`),
   `idempotencyKey` (the key the caller gave `PaymentRefunder`, so a package finds its own refund after a crash; null for
   a provider refund and one requested before the upgrade that added it) and `invoiceRef` (the subscription invoice the payment paid).
   `RefundQueries::forInvoice($invoiceRef, ?$connectionId)` lists the refunds of a subscription period's payment, a
@@ -348,7 +348,7 @@ payment of such a provider would wait for ever, and the order could not be paid 
   conflict and the operator reloads the review. Late captures stored before this column are backfilled from the payment's last
   change. `afina.payment.list` and the Payments tab show the mark (`late_capture`: when, outcome, `replaced`, `open`
   and the review) and, for a pending or partially captured payment, its lookups (`poll`: `attempts` in a row that
-  changed nothing and `next_at`). Times are in UTC; `zone` is the time zone kept with the payment and `zone_from` tells whether it was
+  changed nothing and `next_at`). Times are in UTC; `zone` is the time zone kept with the payment, or with each of its `refunds`, and `zone_from` tells whether it was
   `recorded` or `assumed`.
 - **Operator cancel.** A payment still open at a provider that implements the optional
   `Finance\Contracts\CancelsPayment` can be canceled by an operator, e.g. when the customer wants to pay another way
