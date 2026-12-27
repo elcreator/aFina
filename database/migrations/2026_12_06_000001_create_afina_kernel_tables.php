@@ -322,7 +322,7 @@ return new class extends Migration {
                 $table->string('environment', 32)->default('');
                 $identity($table, 'receipt_id', 191);
                 $table->json('money'); // {amount_minor, currency}
-                $table->timestamp('occurred_at', 3);
+                $table->timestamp('occurred_at', 3)->useCurrent();
                 $table->string('evidence_hash', 80)->default('');
                 $table->string('evidence_ref', 255)->default('');
                 $table->char('canonical_event_id', 36)->nullable(); // null while quarantined
@@ -376,7 +376,7 @@ return new class extends Migration {
                 $table->longText('body')->nullable(); // stored only when explicitly enabled
                 $table->string('state', 16); // received|processed|quarantined|failed
                 $table->string('reason', 255)->nullable();
-                $table->timestamp('received_at', 3);
+                $table->timestamp('received_at', 3)->useCurrent();
                 $table->timestamp('processed_at', 3)->nullable();
                 $table->timestamps(3);
 

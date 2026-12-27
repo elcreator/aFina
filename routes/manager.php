@@ -69,3 +69,6 @@ Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnec
 // (SameSite=Lax), so it runs as the manager who started, and the one-time state must belong to that manager.
 Route::get('/oauth/callback', [ModuleController::class, 'oauthCallback'])->name('afina.manager.oauth_callback');
 Route::get('/oauth/done', [ModuleController::class, 'oauthDone'])->name('afina.manager.oauth_done');
+// Last: a refused form is answered on its own POST address, which the manager keeps in the browser's address. Reloading
+// it opens the tab again, and changes nothing.
+Route::get('/{section}/{action}', [ModuleController::class, 'reload'])->where(['section' => '[a-z-]+', 'action' => '[a-z/-]+'])->name('afina.manager.reload');
