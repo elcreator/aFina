@@ -15,7 +15,8 @@ use Elcreator\aFina\Support\EventTime;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
-const AFINA_CLAIM_ZONE_MIGRATION = 'database/migrations/2027_01_20_000001_add_afina_claim_and_receipt_lease_seconds.php';
+const AFINA_CLAIM_ZONE_MIGRATION = 'database/migrations/2027_01_20_000001_add_afina_claim_and_poll_lease_seconds.php';
+const AFINA_RECEIPT_ZONE_MIGRATION = 'database/migrations/2027_01_20_000002_add_afina_finance_receipt_lease_seconds.php';
 
 afterEach(fn () => afinaSiteZone(null));
 
@@ -197,25 +198,31 @@ it('gives earlier rows their seconds in the present zone, leaves the repeated ho
     $id = static fn (int $n): string => "00000000-0000-4000-8000-00000000000{$n}";
     $times = [1 => '2027-01-01 00:30:00', 2 => '2026-10-25 02:30:00', 3 => null];
     $migration = require afinaPath(AFINA_CLAIM_ZONE_MIGRATION);
+    $receipts = require afinaPath(AFINA_RECEIPT_ZONE_MIGRATION);
     $migration->down();
+    $receipts->down();
 
     foreach ($times as $n => $time) {
         DB::table('afina_checkpoints')->insert(['id' => $id($n), 'consumer_id' => "poll{$n}", 'cursor_type' => 'updated_at', 'lease_until' => $time]);
         DB::table('afina_document_issuers')->insert(['id' => $id($n), 'environment' => 'test', 'source' => 'scommerce', 'local_type' => 'order', 'local_id' => (string) $n,
             'state' => 'assigned', 'provider' => 'zoho', 'connection_id' => '', 'rule' => 'only', 'code' => '', 'reason' => '', 'providers' => '[]',
             'claimed_at' => $time, 'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00']);
+        DB::table(ReceiptProcessor::TABLE)->insert(['id' => $n, 'connection_id' => $id($n), 'provider' => 'mock', 'provider_event_id' => "evt{$n}",
+            'body_hash' => 'sha256:' . str_repeat('0', 64), 'status' => 'processing', 'lease_until' => $time]);
     }
 
     // A run that stopped after its first column.
     Schema::table('afina_document_issuers', static fn ($t) => $t->bigInteger('claimed_ts')->nullable());
     $migration->up();
+    $receipts->up();
     $read = static fn (): array => array_map(static fn ($v) => $v === null ? null : gmdate('Y-m-d H:i:s', (int) $v), [
         ...DB::table('afina_document_issuers')->orderBy('id')->pluck('claimed_ts')->all(),
-        ...DB::table('afina_checkpoints')->orderBy('id')->pluck('lease_until_ts')->all()]);
+        ...DB::table('afina_checkpoints')->orderBy('id')->pluck('lease_until_ts')->all(),
+        ...DB::table(ReceiptProcessor::TABLE)->orderBy('id')->pluck('lease_until_ts')->all()]);
     $first = $read();
     $migration->up();
+    $receipts->up();
 
-    expect($first)->toBe(['2026-12-31 23:30:00', null, null, '2026-12-31 23:30:00', null, null])
-        ->and($read())->toBe($first)
-        ->and(Schema::hasColumn(ReceiptProcessor::TABLE, 'lease_until_ts'))->toBeTrue();
+    expect($first)->toBe(['2026-12-31 23:30:00', null, null, '2026-12-31 23:30:00', null, null, '2026-12-31 23:30:00', null, null])
+        ->and($read())->toBe($first);
 });
