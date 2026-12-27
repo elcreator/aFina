@@ -5,7 +5,7 @@
         $countries[$code] = "{$country} ({$code})";
     }
     $lists = ['country' => $countries, 'billing_country' => $countries, 'delivery_country' => $countries,
-        'currency' => \Elcreator\aFina\Events\CurrencyTable::names($ui->locale()), 'domain' => \Elcreator\aFina\Support\Sites::names()];
+        'currency' => \Elcreator\aFina\Events\CurrencyTable::names($ui->locale()), 'domain' => \Elcreator\aFina\SCommerce\Sites::names()];
 @endphp
 <div class="af-fields">
     <label>{{ $ui->t('ui_issuer_service') }}

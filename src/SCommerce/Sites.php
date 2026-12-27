@@ -1,6 +1,6 @@
 <?php
 
-namespace Elcreator\aFina\Support;
+namespace Elcreator\aFina\SCommerce;
 
 /** The sites of this installation: `default`, and those of sMultisite when it is installed. */
 final class Sites
