@@ -99,6 +99,16 @@ it('releases a receipt at the account binding by the moment it arrived, not by t
         ->and([($this->row)()->quarantined_at === null, ($this->row)()->quarantined_ts === null])->toBe(array_fill(0, 2, $status === 'received'));
 })->with(['an hour before seven days' => [7 * 24 - 1, 'received'], 'an hour after' => [7 * 24 + 1, 'quarantined']]);
 
+it('counts a receipt of the same second as the cutoff as too old, once', function () {
+    ($this->at)('2027-01-01T10:00:00.200Z', 'Europe/Bratislava');
+    ($this->orphan)();
+    $found = static fn (string $cutoff): array => array_map(static fn (bool $before): int => ReceiptTimes::arrived(DB::table(ReceiptTimes::TABLE), new DateTimeImmutable($cutoff), $before)->count(),
+        ['before' => true, 'after' => false]);
+
+    expect($found('2027-01-01T10:00:00.300Z'))->toBe(['before' => 1, 'after' => 0])
+        ->and($found('2027-01-01T10:00:00.000Z'))->toBe(['before' => 0, 'after' => 1]);
+});
+
 it('times out a receipt awaiting its binding by the moment it arrived, not by the local time', function (int $hours, int $moved) {
     ($this->at)('2027-01-01T00:00:00Z', 'America/New_York');
     ($this->orphan)();

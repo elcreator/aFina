@@ -54,7 +54,8 @@ final class ReceiptTimes
             return $query->where('received_at', $operator, $cutoff);
         }
 
-        return $query->where(static fn (Builder $q) => $q->where('received_ts', $operator, $cutoff->getTimestamp())
+        // Up to the next whole second: a receipt of the cutoff's own second counts as too old and is never released late.
+        return $query->where(static fn (Builder $q) => $q->where('received_ts', $operator, EventTime::seconds($cutoff, EventTime::LATER))
             ->orWhere(static fn (Builder $q) => $q->whereNull('received_ts')->where('received_at', $operator, $cutoff)));
     }
 }
