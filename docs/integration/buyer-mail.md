@@ -144,6 +144,7 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
 - **`payment_id`** is the one of the `PaymentCaptured` event. Two packages that name another id thank twice.
 - **`invoiceFollows`** says whether an invoice for this payment is still to come. Leave it out when you do not know: with invoice
   e-mails on, aFina then expects one if a service issues for the order.
+  An invoice of the order recorded within the last 3 days for which nobody called `documentIssued()` yet counts as one to come, whatever you say here.
 
 `$mail->status` is `waiting` when the e-mail is to be sent. `$mail->isFor('example')` tells that your service is to send it,
 `$mail->dueAt` from when: come back yourself then, unless aFina [calls your service](#the-sender). Otherwise do not send; `$mail->reason` tells why:
@@ -188,7 +189,8 @@ A claim not reported within 15 minutes becomes `unconfirmed` too. A person then 
 Codes hold no personal data; free text is stored as `UNREADABLE_CODE`.
 
 aFina keeps the address masked and as a keyed hash, only for e-mails that are to be sent or were claimed, and
-[an erasure](../privacy.md) removes both.
+[an erasure](../privacy.md) removes both. An erased buyer gets no e-mail about a later document or payment either. When erasures exist and aFina
+cannot read its erasure pepper, these calls throw `ErasurePepperException` and decide nothing: do not send, and try again later.
 
 ## Checklist
 
