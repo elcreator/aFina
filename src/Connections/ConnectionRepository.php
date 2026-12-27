@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Connections;
 
+use Elcreator\aFina\Support\ReceiptTimes;
 use Carbon\Carbon;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
@@ -502,9 +503,10 @@ final class ConnectionRepository
             $now = Carbon::now();
             $app = Container::getInstance();
             $days = max(1, (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.awaiting_binding_days', 7) : 7));
-            $db->table('afina_finance_webhook_receipts')->where('connection_id', $connection->id())
-                ->where('status', 'quarantined')->where('last_error_code', 'awaiting_binding')->where('received_at', '>=', $now->copy()->subDays($days))
-                ->update(['status' => 'received', 'last_error_code' => null, 'quarantined_at' => null, 'attempts' => 0, 'next_at' => $now, 'updated_at' => $now]);
+            ReceiptTimes::arrived($db->table('afina_finance_webhook_receipts'), $now->copy()->subDays($days), false, $db->getName())
+                ->where('connection_id', $connection->id())->where('status', 'quarantined')->where('last_error_code', 'awaiting_binding')
+                ->update(['status' => 'received', 'last_error_code' => null, 'attempts' => 0, 'next_at' => $now, 'updated_at' => $now]
+                    + ReceiptTimes::at('quarantined_at', null, $db->getName()));
 
             return true;
         });

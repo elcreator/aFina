@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: after a change of the website's time zone a quarantined payment webhook receipt could be told at another time, and one waiting
+  for its account binding could be timed out or released early or late. When a receipt arrived and was quarantined, replayed and
+  dismissed is also kept as UTC seconds (`received_ts`, `quarantined_ts`, `replayed_ts`, `dismissed_ts`), with its zone (`day_zone`);
+  the lists of receipts tell it as `zone` and `zone_from`. **Upgrade:** with the workers stopped, run migration
+  `2027_01_22_000001_add_afina_finance_receipt_times`; until it ran, receipts work as before.
+- Fixed: on MySQL and MariaDB `afina_facts.occurred_at` and `afina_connections.throttled_until` hold UTC in a `TIMESTAMP` column, which
+  could move or refuse a time the database session's clocks skip. Migration `2027_01_22_000002_change_afina_utc_timestamps_to_datetime`
+  makes them `DATETIME(3)` with the same values. Run it with the database session time zone the application always used.
 - Fixed: reloading the page after a refused form (a connection that could not be saved, for example) said Method Not Allowed. It opens the form's tab again.
 - Changed: a connection field with a default says which one applies when it is left empty, `(default: 2)`, instead of `(optional)`.
 - Changed: the countries, currency and domain of an invoicing rule are chosen from lists instead of typed, several values one after

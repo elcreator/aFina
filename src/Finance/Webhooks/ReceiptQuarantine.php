@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Support\ReceiptTimes;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -42,7 +43,7 @@ final class ReceiptQuarantine
      * @param int $limit 1 to MAX_LIMIT
      * @return array{receipts: list<array{id: int, connection_id: string, provider: string, environment: string, event_type: string,
      *     provider_event_id: string, status: string, code: ?string, attempts: int, replays: int, received_at: ?string,
-     *     quarantined_at: ?string, dismissed_at: ?string, dismissed_by: ?string, dismiss_reason: ?string}>, next_after: ?int} times in UTC
+     *     quarantined_at: ?string, dismissed_at: ?string, dismissed_by: ?string, dismiss_reason: ?string, zone: ?string, zone_from: ?string}>, next_after: ?int} times in UTC
      */
     public function list(int $limit = 100, int $after = 0, bool $withDismissed = false): array
     {
@@ -52,7 +53,7 @@ final class ReceiptQuarantine
             ->where('id', '>', max(0, $after))
             ->orderBy('id')->limit($limit + 1)
             ->get(['id', 'connection_id', 'provider', 'environment', 'event_type', 'provider_event_id', 'status', 'last_error_code', 'attempts', 'replays',
-                'received_at', 'quarantined_at', 'updated_at', 'dismissed_at', 'dismissed_by', 'dismiss_reason'])
+                'received_at', 'quarantined_at', 'updated_at', 'dismissed_at', 'dismissed_by', 'dismiss_reason', ...ReceiptTimes::columns()])
             ->map(static fn (object $r) => [
                 'id' => (int) $r->id,
                 'connection_id' => (string) $r->connection_id,
@@ -64,12 +65,15 @@ final class ReceiptQuarantine
                 'code' => $r->last_error_code === null ? null : (string) $r->last_error_code,
                 'attempts' => (int) $r->attempts,
                 'replays' => (int) $r->replays,
-                'received_at' => self::time($r->received_at),
+                'received_at' => self::time($r, 'received_at'),
                 // Receipts quarantined before the time was kept show their last change.
-                'quarantined_at' => self::time($r->quarantined_at ?? $r->updated_at),
-                'dismissed_at' => self::time($r->dismissed_at),
+                'quarantined_at' => self::time($r, $r->quarantined_at === null ? 'updated_at' : 'quarantined_at'),
+                'dismissed_at' => self::time($r, 'dismissed_at'),
                 'dismissed_by' => $r->dismissed_by === null ? null : (string) $r->dismissed_by,
                 'dismiss_reason' => $r->dismiss_reason === null ? null : (string) $r->dismiss_reason,
+                // The time zone of the receipt, and whether it was recorded or assumed.
+                'zone' => $r->day_zone ?? null,
+                'zone_from' => $r->day_zone_from ?? null,
             ])->values()->all();
         $more = count($rows) > $limit;
         $rows = array_slice($rows, 0, $limit);
@@ -105,10 +109,9 @@ final class ReceiptQuarantine
                 'attempts' => 0,
                 'next_at' => $now,
                 'replays' => DB::raw('replays + 1'),
-                'replayed_at' => $now,
                 'replayed_by' => self::actor($actor),
                 'updated_at' => $now,
-            ]);
+            ] + ReceiptTimes::at('replayed_at', $now));
 
         if ($moved !== 1) {
             throw new FinanceException("Receipt {$id} changed meanwhile; nothing was replayed.");
@@ -146,11 +149,10 @@ final class ReceiptQuarantine
         $moved = DB::table(self::TABLE)->where('id', $id)->where('status', ReceiptProcessor::QUARANTINED)->update(ReceiptProcessor::noLease() + [
             'status' => ReceiptProcessor::DISMISSED,
             'next_at' => null,
-            'dismissed_at' => $now,
             'dismissed_by' => self::actor($actor),
             'dismiss_reason' => $reason,
             'updated_at' => $now,
-        ]);
+        ] + ReceiptTimes::at('dismissed_at', $now));
 
         if ($moved !== 1) {
             throw new FinanceException("Receipt {$id} changed meanwhile; nothing was dismissed.");
@@ -179,8 +181,8 @@ final class ReceiptQuarantine
         return $actor === '' ? 'console' : mb_strcut($actor, 0, 64, 'UTF-8');
     }
 
-    private static function time(mixed $value): ?string
+    private static function time(object $row, string $column): ?string
     {
-        return $value === null || $value === '' ? null : Timestamp::format(Carbon::parse((string) $value));
+        return ($at = ReceiptTimes::told($row, $column)) === null ? null : Timestamp::format($at);
     }
 }

@@ -66,7 +66,7 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
 ## Quarantine of unmatched receipts
 
 - **Quarantine.** A quarantined receipt waits for an operator; nothing was recorded from it. A receipt still failing
-  after ten attempts goes there too (`processing_failed`). Each move into quarantine stamps `quarantined_at` and fires
+  after ten attempts goes there too (`processing_failed`). Each move into quarantine stamps `quarantined_at` (the lists tell the receipt's time zone as `zone` and `zone_from`) and fires
   `afina.FinanceReceiptQuarantined`. The Payments tab lists them by metadata only (provider, environment, connection,
   event type and id, code, time), the newest 50 with the total. `php artisan afina:finance-receipts --list` (with
   `--all`, dismissed ones too) lists them all, oldest first, 100 per page (`--limit`, at most 500); while more follow
