@@ -351,8 +351,9 @@ it('replaces settings whose stored JSON is broken', function () {
 })->skip(afinaOnServer(), 'a server json column refuses the malformed text this test stores');
 
 it('saves and records settings nested as deep as JSON allows', function () {
-    // A JSON column of MySQL takes 100 levels.
-    $levels = DB::connection()->getDriverName() === 'mysql' ? 100 : 500;
+    // A JSON column of MySQL takes 100 levels, one of MariaDB 32, and the history stores the value inside its own object.
+    $server = DB::connection()->getDriverName() === 'mysql' ? (string) DB::connection()->selectOne('select version() as v')->v : null;
+    $levels = $server === null ? 500 : (stripos($server, 'mariadb') !== false ? 28 : 100);
     $deep = static fn (string $leaf) => array_reduce(range(1, $levels), static fn (mixed $inner) => ['x' => $inner], $leaf);
     $this->mappings->put(new MappingChange('rules', 'all', $deep('a')));
     $this->mappings->put(new MappingChange('rules', 'all', $deep('b'), expectedRevision: 1));

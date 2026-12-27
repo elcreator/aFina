@@ -345,6 +345,25 @@ it('opens an explained month again when a later report corrects it', function ()
         ->and($items[0]->code)->toBe(SettlementReconciler::DIFFERENCE)->and($items[0]->details['from'])->toBe('2027-01-01T00:00:00.000Z')->and($items[0]->details['also'])->toBe(SettlementReconciler::CORRECTED);
 });
 
+it('keeps the moment a review was opened and titles it with the day of the zone the period was read in', function () {
+    $this->source->add(afinaMovement('txn_1', 'charge', '120', '2027-01-05'))->balance('2027-01', '0', '100');
+    $zone = new DateTimeZone('Europe/Bratislava');
+    $this->importer->import(afinaSettleScope(), new DateTimeImmutable('2027-01-01 00:00', $zone), new DateTimeImmutable('2027-02-01 00:00', $zone));
+    $item = $this->reviews->open(1)[0];
+    $row = DB::table('afina_settlement_reviews')->sole();
+
+    expect($item->title)->toContain('2027-01-01')->not->toContain('2026-12-31')
+        ->and(DB::table('afina_settlement_periods')->first(['day_zone', 'day_zone_from']))->toMatchObject(['day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'recorded'])
+        ->and((int) $row->opened_ts)->toBe(Carbon::now()->getTimestamp())
+        ->and($this->reviews->openCount(Carbon::now()))->toBe(1)->and($this->reviews->openCount(Carbon::now()->addSecond()))->toBe(0);
+});
+
+it('marks the zone of a period read without one as assumed', function () {
+    ($this->read)('2027-01');
+
+    expect(DB::table('afina_settlement_periods')->first(['day_zone', 'day_zone_from']))->toMatchObject(['day_zone' => 'UTC', 'day_zone_from' => 'assumed']);
+});
+
 it('finds a movement the newest complete reading left out although a newer partial reading has it again', function () {
     $this->source->add(afinaMovement('txn_1', 'charge', '120', '2027-01-05'), afinaMovement('txn_2', 'charge', '5', '2027-01-06'))->balance('2027-01', '0', '125');
     ($this->read)('2027-01');

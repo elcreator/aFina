@@ -289,6 +289,22 @@ it('reads a failed poll, a stale one and entities never read as unknown, with th
     expect(array_column(($this->items)(['source' => 'polls']), 'connection_id'))->toBe(['c4', 'c3']);
 });
 
+it('compares the creation time of a never-read entity in the column\'s own zone', function (string $zone, string $local, bool $listed) {
+    afinaSiteZone($zone);
+    Carbon::setTestNow('2027-01-15T12:00:00Z');
+    DB::table('afina_reconciliations')->insert(['uuid' => '00000000-0000-4000-8000-000000000021', 'identity_hash' => str_repeat('c', 64), 'provider' => 'books',
+        'connection_id' => 'c9', 'environment' => 'live', 'organization' => 'org-1', 'entity_type' => 'invoice', 'stable_id' => 'inv-9', 'local_id' => '9',
+        'checked_at' => null, 'created_at' => $local]);
+    $items = ($this->items)(['source' => 'polls', 'connection' => 'c9']);
+    afinaSiteZone(null);
+
+    expect($items !== [])->toBe($listed);
+})->with([
+    // Stale before 2027-01-08 12:00 UTC: 07:00 UTC in Auckland, 14:00 UTC in New York.
+    'old in Auckland' => ['Pacific/Auckland', '2027-01-08 20:00:00', true],
+    'new in New York' => ['America/New_York', '2027-01-08 09:00:00', false],
+]);
+
 it('shows an export switched off as blocked with its remedy, and an inactive connection once', function () {
     $this->connections = [
         new Connection('1', 'books', 'accounting', 'live', 'acme', 'active', ['refund_export' => true], 1, 1, null, true),

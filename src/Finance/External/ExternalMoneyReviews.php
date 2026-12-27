@@ -2,7 +2,6 @@
 
 namespace Elcreator\aFina\Finance\External;
 
-use Carbon\Carbon;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ReviewAction;
@@ -12,6 +11,7 @@ use Elcreator\aFina\Review\ReviewItem;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Elcreator\aFina\Support\RowTimes;
 
 /**
  * Review source `external_money`: money an accounting service shows that aFina could not count by itself, and adopted
@@ -38,7 +38,7 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
 
     public function openCount(?\DateTimeInterface $since = null): int
     {
-        return !$this->installed() ? 0 : $this->query()->when($since !== null, static fn ($q) => $q->where('opened_at', '>=', Carbon::instance($since)))->count();
+        return !$this->installed() ? 0 : $this->query()->when($since !== null, static fn ($q) => RowTimes::since($q, ExternalMoneyLedger::TABLE, 'opened_at', $since))->count();
     }
 
     public function open(int $page, array $filters = []): array
@@ -137,7 +137,7 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             "{$row->id}.{$row->revision}",
             $code,
             "external_money:{$row->uuid}",
-            Carbon::parse((string) $row->opened_at),
+            RowTimes::told($row, 'opened_at'),
             $this->text('review_' . strtolower($code), ['source' => (string) $row->source, 'amount' => $amount, 'count' => (string) count($candidates),
                 'day' => $days[1] ?? '', 'adopted' => $days[0] ?? '']),
             $this->text('review_' . strtolower($code) . '_remedy'),

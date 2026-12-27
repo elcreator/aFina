@@ -14,6 +14,8 @@ use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 
 /**
  * Review source `agent_decisions`: adjustments and linked entries that an agent decided about a posting. Each stays
@@ -79,7 +81,7 @@ final class AgentDecisions implements ResolvesWithNotice
 
     public function openCount(?\DateTimeInterface $since = null): int
     {
-        return !$this->installed() ? 0 : $this->query()->when($since !== null, static fn ($q) => $q->where('d.decided_at', '>=', Carbon::instance($since)))->count();
+        return !$this->installed() ? 0 : $this->query()->when($since !== null, static fn ($q) => RowTimes::since($q, PeriodQueries::DECISIONS, 'd.decided_at', $since))->count();
     }
 
     public function open(int $page, array $filters = []): array
@@ -160,14 +162,14 @@ final class AgentDecisions implements ResolvesWithNotice
             'entry_date' => $link ? $date : null, 'held_until' => $until, 'posted_entry' => $state === self::POSTED ? $row->posted_reference : null, 'notice_mail' => $row->notice_state ?? null,
             'original_posting_date' => $posting->dates->posting?->date, 'review' => $row->code,
             'event' => "{$ledger->provider} {$posting->eventKey}", 'ledger' => trim("{$ledger->entity} {$ledger->ledger}"), 'environment' => $ledger->environment,
-            'document' => $posting->documentId, 'posting' => $posting->id,
+            'document' => $posting->documentId, 'posting' => $posting->id, 'zone' => $row->day_zone ?? null,
         ];
 
         return new ReviewItem(
             (string) $row->id,
             $link ? self::LINK : self::ADJUSTMENT,
             $order === null ? "posting:{$posting->id}" : "{$order->entityType}:{$order->entityId}",
-            Carbon::parse((string) $row->decided_at),
+            RowTimes::told($row, 'decided_at', EventTime::zoneOf($row)),
             $this->text($link ? 'linked_title' : 'adjusted_title', ['event' => $posting->eventKey, 'reference' => (string) $row->reference, 'date' => (string) $date]),
             $this->text('state_' . $state),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
