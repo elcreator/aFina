@@ -83,6 +83,9 @@ change of the zone cannot end the lease early only if the package writes both co
 - **Refund requests** keep when they were made and decided the same way (`created_ts`, `decided_ts` of `afina_refund_requests`),
   with the zone of the request in `day_zone`: migration `2027_01_21_000001_add_afina_finance_refund_request_seconds`. Until it
   ran, requests work as before.
+- **Webhook receipts** keep when they arrived and were quarantined, replayed and dismissed the same way, with their zone:
+  migration `2027_01_22_000001_add_afina_finance_receipt_times`. Stop the workers for the update: an older one changes only the
+  older column. Until it ran, receipts work as before.
 - **Orders of the shop** store their creation time without a zone. aFina keeps the one it first recorded an order with, and the shop's
   own text of it to notice an edit (migration `2027_01_21_000002_add_afina_source_state_local_created_at`), so the change
   publishes nothing and does not choose another document service. An erasure removes that time with the order's

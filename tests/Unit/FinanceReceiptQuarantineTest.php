@@ -210,7 +210,7 @@ it('lists quarantined receipts by their metadata only, newest first, and dismiss
     expect(array_column($open, 'id'))->toBe([$other])
         ->and(array_column($all, 'id'))->toBe([$orphan, $other])
         ->and(array_keys($open[0]))->toBe(['id', 'connection_id', 'provider', 'environment', 'event_type', 'provider_event_id', 'status', 'code', 'attempts',
-            'replays', 'received_at', 'quarantined_at', 'dismissed_at', 'dismissed_by', 'dismiss_reason'])
+            'replays', 'received_at', 'quarantined_at', 'dismissed_at', 'dismissed_by', 'dismiss_reason', 'zone', 'zone_from'])
         ->and($open[0])->toMatchArray(['provider' => MockPaymentProvider::ID, 'environment' => 'test', 'event_type' => 'payment.captured',
             'provider_event_id' => 'evt_orphan_2', 'code' => 'unknown_payment', 'quarantined_at' => '2026-12-06T10:00:00.000Z'])
         ->and($all[0])->toMatchArray(['status' => 'dismissed', 'dismissed_by' => 'manager:7', 'dismiss_reason' => 'not ours'])

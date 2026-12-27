@@ -17,6 +17,7 @@ use Elcreator\aFina\Review\ReviewNotice;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Elcreator\aFina\Support\RowTimes;
 
 /**
  * Review source `periods`: postings that wait because a date is missing or their period is locked, refused or
@@ -75,7 +76,7 @@ final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotic
 
     public function openCount(?\DateTimeInterface $since = null): int
     {
-        return !$this->installed() ? 0 : $this->query()->when($since !== null, static fn ($q) => $q->where('r.opened_at', '>=', Carbon::instance($since)))->count();
+        return !$this->installed() ? 0 : $this->query()->when($since !== null, static fn ($q) => RowTimes::since($q, PeriodQueries::REVIEWS, 'r.opened_at', $since))->count();
     }
 
     public function open(int $page, array $filters = []): array
@@ -139,7 +140,8 @@ final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotic
     private function query(): Builder
     {
         return DB::table(PeriodQueries::REVIEWS . ' as r')->join(PeriodQueries::POSTINGS . ' as p', 'p.id', '=', 'r.posting_id')->whereNull('r.closed_at')
-            ->select(['r.id', 'r.code', 'r.findings', 'r.opened_at', 'p.uuid']);
+            ->select(['r.id', 'r.code', 'r.findings', 'r.opened_at', 'p.uuid',
+                ...(DB::connection()->getSchemaBuilder()->hasColumn(PeriodQueries::REVIEWS, 'opened_ts') ? ['r.opened_ts'] : [])]);
     }
 
     private function item(object $row): ReviewItem
@@ -163,7 +165,7 @@ final class PeriodReviews implements ResolvesWithActionInputs, ResolvesWithNotic
             (string) $row->id,
             $code,
             $order === null ? "posting:{$posting->id}" : "{$order->entityType}:{$order->entityId}",
-            Carbon::parse((string) $row->opened_at),
+            RowTimes::told($row, 'opened_at'),
             $this->text('review_' . strtolower($code), ['event' => $posting->eventKey, 'date' => $posting->postingDate->date ?? '-', 'missing' => (string) ($findings['missing'] ?? '')]),
             $this->text('review_' . strtolower($code) . '_remedy'),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),

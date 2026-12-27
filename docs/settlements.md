@@ -109,6 +109,11 @@ Run it from a task of the package, outside a database transaction. Choose period
 months in the time zone of the provider's statement, and read each one again for a while. Every distinct period is a statement with its own
 reviews, so a window that moves every day makes many.
 
+A review names the day its period starts. Where that day is not the UTC one, pass the start as a `DateTime` in the named
+zone it is a day of, such as `new DateTimeImmutable('2027-01-01 00:00', new DateTimeZone('America/Chicago'))`. The zone is
+kept with the period. Without one, a start at midnight UTC is a UTC day, and any other is told in the website's zone of
+the first reading.
+
 ## Resuming a reading
 
 Each stored page records the cursor to go on from: the next page's, or its own when it was incomplete. With

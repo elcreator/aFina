@@ -284,6 +284,17 @@ it('sends two equal payments for two orders to the manager, and adopts the chose
         ->and($adopt->inputs[0]->options)->toBe(['scommerce:order:813', 'scommerce:order:814']);
 
     $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+    $opened = DB::table(ExternalMoneyLedger::TABLE)->sole();
+
+    expect((int) $opened->opened_ts)->toBe(Carbon\Carbon::now()->getTimestamp())
+        ->and($source->openCount(Carbon\Carbon::now()->subMinute()))->toBe(1);
+    $moment = $source->find($review->id)->createdAt->getTimestamp();
+    // The website moves: the moment stays.
+    afinaSiteZone('Pacific/Auckland');
+    expect($source->find($review->id)->createdAt->getTimestamp())->toBe($moment);
+    afinaSiteZone(null);
+    Carbon\Carbon::setTestNow(Carbon\Carbon::createFromTimestamp($moment));
+
     expect(fn () => $source->dismiss($review->id, 'manager:7', 'looks fine'))->toThrow(ReviewException::class);
 
     $source->resolveWithInputs($review->id, 'adopt', 'manager:7', 'bank statement line 14', ['target' => 'scommerce:order:814']);
@@ -294,7 +305,8 @@ it('sends two equal payments for two orders to the manager, and adopts the chose
         ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'adopted')->value('actor'))->toBe('manager:7')
         // A form sent twice is refused and changes nothing.
         ->and(fn () => $source->resolveWithInputs($review->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:814']))->toThrow(ReviewException::class)
-        ->and(afinaExtCounts()['payments'])->toBe(1);
+        ->and(afinaExtCounts()['payments'])->toBe(1)
+        ->and(DB::table(ExternalMoneyLedger::TABLE)->sole())->toMatchObject(['opened_at' => null, 'opened_ts' => null]);
 });
 
 it('adopts the first of two equal payments for one order and holds the second as an excess', function () {

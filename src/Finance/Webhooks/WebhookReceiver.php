@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Support\ReceiptTimes;
 use Elcreator\aFina\Finance\BestEffortLog;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
@@ -157,16 +158,14 @@ final class WebhookReceiver
                 'event_type' => mb_strcut($notification->eventType, 0, 128, 'UTF-8'),
                 'body_hash' => $notification->bodyHash,
                 'payload' => $this->crypt->encrypt($plain, self::context($connection->id(), $notification->providerEventId)),
-                'received_at' => $now,
                 'verified_at' => $now,
                 'status' => $code !== null ? ReceiptProcessor::QUARANTINED : ReceiptProcessor::RECEIVED,
                 'last_error_code' => $code,
                 'attempts' => 0,
                 'next_at' => $now,
-                'quarantined_at' => $code !== null ? $now : null,
                 'created_at' => $now,
                 'updated_at' => $now,
-            ]);
+            ] + ReceiptTimes::arrival($now) + ReceiptTimes::at('quarantined_at', $code !== null ? $now : null));
 
             return [(int) $id, $code];
         };
@@ -215,10 +214,10 @@ final class WebhookReceiver
         $settled = [ReceiptProcessor::DONE, ReceiptProcessor::DISMISSED, ReceiptProcessor::QUARANTINED];
         // Only a receipt still waiting moves into quarantine, and only that move tells listeners.
         $moved = $table()->where('id', $existing->id)->whereNotIn('status', $settled)
-            ->update($flag + ReceiptProcessor::noLease() + ['status' => ReceiptProcessor::QUARANTINED, 'quarantined_at' => $now]);
+            ->update($flag + ReceiptProcessor::noLease() + ['status' => ReceiptProcessor::QUARANTINED] + ReceiptTimes::at('quarantined_at', $now));
         // A receipt waiting for the account binding was never announced: this is its move into quarantine.
         $moved = $moved ?: $table()->where('id', $existing->id)->where('status', ReceiptProcessor::QUARANTINED)
-            ->where('last_error_code', PrebindReceipts::AWAITING)->update($flag + ['quarantined_at' => $now]);
+            ->where('last_error_code', PrebindReceipts::AWAITING)->update($flag + ReceiptTimes::at('quarantined_at', $now));
 
         if ($moved === 1) {
             ReceiptProcessor::quarantined($existing, 'body_hash_mismatch');

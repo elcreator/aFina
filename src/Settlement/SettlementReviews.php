@@ -2,7 +2,6 @@
 
 namespace Elcreator\aFina\Settlement;
 
-use Carbon\Carbon;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewException;
@@ -10,6 +9,9 @@ use Elcreator\aFina\Review\ReviewItem;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
+use Elcreator\aFina\Support\SiteDay;
 
 /**
  * Review source `settlement`: one case per balance and currency of a period that does not add up or is not fully known.
@@ -61,7 +63,7 @@ final class SettlementReviews implements ResolvesWithAction
 
     public function openCount(?\DateTimeInterface $since = null): int
     {
-        return !$this->installed() ? 0 : $this->query()->when($since !== null, static fn ($q) => $q->where('r.opened_at', '>=', Carbon::instance($since)))->count();
+        return !$this->installed() ? 0 : $this->query()->when($since !== null, static fn ($q) => RowTimes::since($q, SettlementQueries::REVIEWS, 'r.opened_at', $since))->count();
     }
 
     public function open(int $page, array $filters = []): array
@@ -109,8 +111,12 @@ final class SettlementReviews implements ResolvesWithAction
 
     private function query(): Builder
     {
+        $schema = DB::connection()->getSchemaBuilder();
+        $later = [...($schema->hasColumn(SettlementQueries::REVIEWS, 'opened_ts') ? ['r.opened_ts'] : []),
+            ...($schema->hasColumn(SettlementQueries::PERIODS, 'day_zone') ? ['p.day_zone'] : [])];
+
         return DB::table(SettlementQueries::REVIEWS . ' as r')->join(SettlementQueries::PERIODS . ' as p', 'p.id', '=', 'r.period_id')->whereNull('r.closed_at')
-            ->select(['r.id', 'r.code', 'r.findings', 'r.opened_at', 'r.balance', 'r.currency', 'p.uuid', 'p.provider', 'p.environment', 'p.connection_id', 'p.account', 'p.period_from', 'p.period_to']);
+            ->select(['r.id', 'r.code', 'r.findings', 'r.opened_at', 'r.balance', 'r.currency', 'p.uuid', 'p.provider', 'p.environment', 'p.connection_id', 'p.account', 'p.period_from', 'p.period_to', ...$later]);
     }
 
     private function item(object $row): ReviewItem
@@ -141,9 +147,10 @@ final class SettlementReviews implements ResolvesWithAction
             (string) $row->id,
             $code,
             "settlement:{$row->uuid}",
-            Carbon::parse((string) $row->opened_at),
+            RowTimes::told($row, 'opened_at'),
             $this->text($why === null ? $key : "{$key}_reason", ['provider' => (string) $row->provider, 'currency' => (string) $row->currency,
-                'from' => substr((string) $row->period_from, 0, 10), 'difference' => $findings[$code]['numbers']['difference'] ?? '', 'count' => $findings[$code]['numbers']['count'] ?? '',
+                'from' => SiteDay::of(new \DateTimeImmutable((string) $row->period_from),
+                    SettlementRequest::dayZone(EventTime::isZone((string) ($row->day_zone ?? '')) ? $row->day_zone : null, (string) $row->period_from)), 'difference' => $findings[$code]['numbers']['difference'] ?? '', 'count' => $findings[$code]['numbers']['count'] ?? '',
                 'reason' => $why === null ? '' : $this->text("settlement_reason_{$why}")]),
             $this->text($why === null ? "{$key}_remedy" : "{$key}_{$why}_remedy"),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),

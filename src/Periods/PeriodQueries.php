@@ -8,6 +8,8 @@ use Elcreator\aFina\Documents\DocumentDeadline;
 use Elcreator\aFina\Events\Timestamp;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 
 /** Reads what accounting systems reported about their periods, and the postings checked against it. */
 final class PeriodQueries
@@ -89,14 +91,15 @@ final class PeriodQueries
         return $this->records(static fn ($q) => $q->where('document_id', $documentId));
     }
 
-    /** @return list<array{event: string, attempt: int, data: array<string, mixed>, actor: ?string, reason: ?string, at: string}> what happened to a posting, oldest first */
+    /** @return list<array{event: string, attempt: int, data: array<string, mixed>, actor: ?string, reason: ?string, at: string, zone: ?string, zone_from: ?string}> what happened to a posting, oldest first */
     public function history(string $id): array
     {
         $postingId = $this->db()->table(self::POSTINGS)->where('uuid', $id)->value('id');
         $rows = $postingId === null ? [] : $this->db()->table(self::LOG)->where('posting_id', $postingId)->orderBy('id')->get()->all();
 
         return array_map(static fn (object $row) => ['event' => (string) $row->event, 'attempt' => (int) $row->attempt, 'data' => self::decode($row->data),
-            'actor' => $row->actor, 'reason' => $row->reason, 'at' => Timestamp::format(Carbon::parse((string) $row->created_at))], $rows);
+            'actor' => $row->actor, 'reason' => $row->reason, 'at' => Timestamp::format(RowTimes::told($row, 'created_at', EventTime::zoneOf($row))),
+            'zone' => $row->day_zone ?? null, 'zone_from' => $row->day_zone_from ?? null], $rows);
     }
 
     /**

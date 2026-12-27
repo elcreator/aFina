@@ -10,6 +10,25 @@
   the document, so it is stored encrypted and is in no event, log, export or agent answer, the Documents tab shows it only with
   `afina_documents_view`, and an erasure removes it. **Upgrade:** run migration `2027_01_24_000001_add_afina_document_buyer_url`; until it ran,
   no link is kept and the list is empty.
+- Fixed: the report of pending polls compared the creation time of a never-read entity, kept in the website's local time, with a UTC
+  cut-off, so it came early or late by the zone's offset. Where the offset is not zero, such a group of entities gets a new reference
+  once, and what was stated about the old one does not carry over.
+- Fixed: the title of a settlement review cut the start of its period as UTC, so January of a zone east of UTC read as 31 December.
+  The zone of a period is kept (`day_zone`); give `SettlementImporter::import()` the start as a `DateTime` in a named zone to set it.
+- Fixed: after a change of the website's time zone the reviews of postings, settlements and external money, and the decisions of agents,
+  were shown and counted at another time, and the history of a posting was too. When a review was opened (`opened_ts`), an agent decided
+  (`decided_ts`) and a step was logged (`created_ts` of `afina_posting_log`) is kept as UTC seconds too; the decisions and the log keep
+  their zone (`day_zone`), and `PeriodQueries::history()` returns it as `zone` and `zone_from`. Accounting dates do not change.
+  **Upgrade:** with the workers stopped, run migrations `2027_01_23_000001_add_afina_decision_and_review_times` and
+  `2027_01_23_000002_add_afina_settlement_period_zone`; until they ran, all works as before.
+- Fixed: after a change of the website's time zone a quarantined payment webhook receipt could be told at another time, and one waiting
+  for its account binding could be timed out or released early or late. When a receipt arrived and was quarantined, replayed and
+  dismissed is also kept as UTC seconds (`received_ts`, `quarantined_ts`, `replayed_ts`, `dismissed_ts`), with its zone (`day_zone`);
+  the lists of receipts tell it as `zone` and `zone_from`. **Upgrade:** with the workers stopped, run migration
+  `2027_01_22_000001_add_afina_finance_receipt_times`; until it ran, receipts work as before.
+- Fixed: on MySQL and MariaDB `afina_facts.occurred_at` and `afina_connections.throttled_until` hold UTC in a `TIMESTAMP` column, which
+  could move or refuse a time the database session's clocks skip. Migration `2027_01_22_000002_change_afina_utc_timestamps_to_datetime`
+  makes them `DATETIME(3)` with the same values. Run it with the database session time zone the application always used.
 - Fixed: reloading the page after a refused form (a connection that could not be saved, for example) said Method Not Allowed. It opens the form's tab again.
 - Changed: a connection field with a default says which one applies when it is left empty, `(default: 2)`, instead of `(optional)`.
 - Changed: the countries, currency and domain of an invoicing rule are chosen from lists instead of typed, several values one after

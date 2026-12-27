@@ -9,6 +9,8 @@ use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 
 /**
  * Records what SettlementImporter reads. Revisions and readings are only ever added to.
@@ -50,7 +52,10 @@ final class SettlementLedger
     {
         return $this->db()->transaction(function (DbConnection $db) use ($request, $resume) {
             $period = $request->scope->toArray() + ['period_from' => $request->from, 'period_to' => $request->to];
-            $db->table(SettlementQueries::PERIODS)->insertOrIgnore($period + ['uuid' => (string) Str::uuid(), 'created_at' => Carbon::now()]);
+            $zone = $db->getSchemaBuilder()->hasColumn(SettlementQueries::PERIODS, 'day_zone')
+                ? EventTime::zone(SettlementRequest::dayZone($request->zone, $request->from),
+                    $request->zone === null ? EventTime::ASSUMED : EventTime::RECORDED) : [];
+            $db->table(SettlementQueries::PERIODS)->insertOrIgnore($period + $zone + ['uuid' => (string) Str::uuid(), 'created_at' => Carbon::now()]);
             // Should this reading be killed, the next one of the account checks the period.
             $db->table(SettlementQueries::PERIODS)->where($period)->update(['dirty' => true]);
             $periodId = $db->table(SettlementQueries::PERIODS)->where($period)->value('id');
@@ -478,7 +483,7 @@ final class SettlementLedger
         if ($findings !== []) {
             [$balance, $currency] = explode(' ', $key);
             $db->table(SettlementQueries::REVIEWS)->insert(['period_id' => $periodId, 'balance' => $balance, 'currency' => $currency, 'code' => array_key_first($findings),
-                'findings' => json_encode($findings, JSON_THROW_ON_ERROR), 'findings_hash' => $hash, 'opened_at' => Carbon::now()]);
+                'findings' => json_encode($findings, JSON_THROW_ON_ERROR), 'findings_hash' => $hash] + RowTimes::at(SettlementQueries::REVIEWS, 'opened_at', Carbon::now()));
         }
     }
 

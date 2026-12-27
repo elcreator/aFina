@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance\Webhooks;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Support\ReceiptTimes;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -23,8 +24,8 @@ final class PrebindReceipts
     public static function expire(int $days, int $limit = 500): int
     {
         $cutoff = Carbon::now()->subDays(max(1, $days));
-        $rows = DB::table(ReceiptProcessor::TABLE)
-            ->where('status', ReceiptProcessor::QUARANTINED)->where('last_error_code', self::AWAITING)->where('received_at', '<', $cutoff)
+        $rows = ReceiptTimes::arrived(DB::table(ReceiptProcessor::TABLE), $cutoff, true)
+            ->where('status', ReceiptProcessor::QUARANTINED)->where('last_error_code', self::AWAITING)
             ->orderBy('id')->limit($limit)->get(['id', 'connection_id', 'provider', 'environment', 'event_type']);
         $moved = 0;
 
@@ -33,7 +34,7 @@ final class PrebindReceipts
             // Conditional: a binding that commits meanwhile releases the receipt, and then it is not timed out.
             $changed = DB::table(ReceiptProcessor::TABLE)->where('id', $row->id)
                 ->where('status', ReceiptProcessor::QUARANTINED)->where('last_error_code', self::AWAITING)
-                ->update(['last_error_code' => self::TIMEOUT, 'quarantined_at' => $now, 'updated_at' => $now]);
+                ->update(['last_error_code' => self::TIMEOUT, 'updated_at' => $now] + ReceiptTimes::at('quarantined_at', $now));
 
             if ($changed === 1) {
                 ReceiptProcessor::quarantined($row, self::TIMEOUT);
