@@ -82,8 +82,7 @@ change of the zone cannot end the lease early only if the package writes both co
 - **Not covered.** These still use the website's local time, so a change of the zone moves them by the difference:
   - The claim of a connector webhook (`afina_webhook_receipts`, counted from `updated_at`). After a move to the east a webhook that is still
     being processed can be started a second time. Change the zone while no webhook is being processed.
-  - Times of the next attempt or check (`next_at`, `available_at`, `poll_next_at`, `recover_next_at` and the like). They come early or
-    late once; what is due then is still claimed only once.
+  - Times of the next attempt or check (`next_at`, `available_at`, `poll_next_at`, `recover_next_at` and the like). They come early or late.
 
 ## Background jobs
 
