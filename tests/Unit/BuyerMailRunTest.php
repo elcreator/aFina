@@ -289,6 +289,22 @@ it('leaves an e-mail to the shop that has its order when this one has none with 
     expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT);
 });
 
+it('thanks for a payment that was told while the e-mail was prepared', function () {
+    $id = ($this->document)();
+    ($this->issued)($id, paid: false);
+    $told = false;
+    // The connector's worker tells of the payment after the due e-mails were read, right before the claim.
+    DB::connection()->beforeExecuting(function (string $sql) use (&$told, $id) {
+        if (!$told && str_contains($sql, 'attempts + 1')) {
+            $told = true;
+            ($this->issued)($id, paid: true);
+        }
+    });
+    ($this->run)();
+
+    expect($told)->toBeTrue()->and($this->transport->messages)->toHaveCount(1)->and($this->transport->messages[0]->params['PAID'])->toBeTrue();
+});
+
 it('lets one broken order wait without holding the others', function () {
     $this->orders->orders['43'] = new RuntimeException('shop is down');
     $broken = $this->mails->documentIssued(($this->document)(links: [DocumentLink::order('scommerce', '43')]), afinaMailOrder('43'));

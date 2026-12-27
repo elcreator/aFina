@@ -113,6 +113,12 @@ final class BuyerMailRun
         }
 
         $claim = $this->mails->claim($mail->id, BuyerMail::AFINA, $order);
+
+        if ($claim !== null && isset($prepared['params']['PAID'])) {
+            // The payment may have been told after the due e-mails were read.
+            $prepared['params']['PAID'] = $claim->mail->paid;
+        }
+
         $claim !== null && $this->settle($claim, fn () => $this->transport->send(new BuyerMailMessage($mail->id, $mail->purpose,
             MailTemplateSetting::languages($order->lang, self::site('s_lang_default'), self::site('lang_code')), $claim->recipient, ...$prepared)));
     }
