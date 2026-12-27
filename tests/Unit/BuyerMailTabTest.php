@@ -108,6 +108,22 @@ it('saves a text that an editor mangled, with its placeholders intact, and goes 
         ->and(($this->html)())->toContain('This is the default text');
 });
 
+it('takes off the address an editor put in front of the buyer link', function (string $href) {
+    $fields = ['form' => 'buyer_mail_template', 'purpose' => 'invoice', 'language' => 'en', 'subject' => 's', 'body' => "<a href=\"{$href}\">doc</a>"];
+
+    expect(($this->save)($fields)->getStatusCode())->toBe(303)->and(($this->template)()['body'])->toBe('<a href="{{ params.DOCUMENT_URL }}">doc</a>');
+})->with([
+    'https://site.test/%7B%7B%20params.DOCUMENT_URL%20%7D%7D',
+    '../../%7B%7B%20params.DOCUMENT_URL%20%7D%7D',
+    '/{{ params.DOCUMENT_URL }}',
+]);
+
+it('keeps an address that passes the buyer link on', function () {
+    $body = '<a href="https://go.test/?to={{ params.DOCUMENT_URL }}">doc</a> <a href="https://shop.test/o/{{ params.ORDER_NUMBER }}">order</a>';
+
+    expect(Elcreator\aFina\Admin\BuyerMailAdmin::fromEditor($body))->toBe($body);
+});
+
 it('refuses an unknown placeholder before anything is stored', function () {
     $fields = ['form' => 'buyer_mail_template', 'purpose' => 'invoice', 'language' => 'en', 'subject' => 's', 'body' => '{{ params.NOPE }}'];
     $html = (string) afinaManagerPost('settingPreview', $fields)->getContent();
@@ -134,7 +150,7 @@ it('lets a viewer read and change nothing', function () {
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
     $html = ($this->html)();
 
-    expect($html)->toContain('name="on_invoice"')->toContain('disabled')->toContain('readonly')
+    expect($html)->toContain('name="on_invoice"')->toContain('disabled')->toContain('readonly')->not->toContain('@readonly')->not->toMatch('~<form[^>]*method="post"~')
         ->not->toContain('settings/preview')->not->toContain('email/test')->not->toContain('data-insert=')
         ->and(afinaManagerPost('emailTest', ['purpose' => 'invoice'])->getStatusCode())->toBe(403)
         ->and(afinaManagerPost('settingPreview', ['form' => 'buyer_mail', 'environment' => 'live'])->getStatusCode())->toBe(403);

@@ -9,6 +9,8 @@
     $typed = ($old['form'] ?? '') === 'buyer_mail_template' && ($old['purpose'] ?? '') === $t['purpose'] && ($old['language'] ?? '') === $t['language'];
     $subject = $typed ? ($old['subject'] ?? $t['subject']) : $t['subject'];
     $body = $typed ? ($old['body'] ?? $t['body']) : $t['body'];
+    // A viewer gets the fields without a form, so that nothing can be submitted.
+    $wrap = $canManage ? 'form' : 'div';
     $post = $canManage ? $ui->action('settings/preview') : '';
 @endphp
 <p class="af-note">{{ $ui->t('ui_mail_intro') }}</p>
@@ -23,7 +25,7 @@
 @foreach($data['environments'] as $environment)
     @php($refused = ($old['form'] ?? '') === 'buyer_mail' && ($old['environment'] ?? '') === $environment)
     <h2>{{ $envName($environment) }}</h2>
-    <form class="af-form" method="post" action="{{ $post }}">
+    <{{ $wrap }} class="af-form" method="post" action="{{ $post }}">
         <input type="hidden" name="_token" value="{{ $canManage ? $ui->csrf : '' }}">
         <input type="hidden" name="return" value="{{ $ui->back() }}">
         <input type="hidden" name="form" value="buyer_mail">
@@ -47,7 +49,7 @@
             </tbody>
         </table></div>
         @if($canManage)<button type="submit" class="af-btn is-plain">{{ $ui->t('ui_mail_review') }}</button>@endif
-    </form>
+    </{{ $wrap }}>
 @endforeach
 
 <h2>{{ $ui->t('ui_mail_services') }}</h2>
@@ -102,7 +104,7 @@
     @elseif($t['from'] !== null){{ $ui->t('ui_mail_fallback', ['language' => $t['from']]) }}
     @else{{ $ui->t('ui_mail_none') }}@endif
 </p>
-<form class="af-form" method="post" action="{{ $post }}">
+<{{ $wrap }} class="af-form" method="post" action="{{ $post }}">
     <input type="hidden" name="_token" value="{{ $canManage ? $ui->csrf : '' }}">
     <input type="hidden" name="return" value="{{ http_build_query(['purpose' => $t['purpose'], 'language' => $t['language']]) }}">
     <input type="hidden" name="form" value="buyer_mail_template">
@@ -120,7 +122,7 @@
         <button type="submit" class="af-btn">{{ $ui->t('ui_mail_save') }}</button>
         <button type="submit" class="af-btn is-plain" formaction="{{ $ui->action('email/preview') }}">{{ $ui->t('ui_mail_preview') }}</button>
     @endif
-</form>
+</{{ $wrap }}>
 @if($canManage && $t['stored'])
     <form class="af-form" method="post" action="{{ $ui->action('settings/preview') }}">
         <input type="hidden" name="_token" value="{{ $ui->csrf }}">

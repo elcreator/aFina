@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Manager;
 
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\BuyerMailAdmin;
 use Elcreator\aFina\Admin\ConnectionAdmin;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\aFinaServiceProvider;
@@ -642,7 +643,7 @@ final class ModuleController
             'buyer_mail_template' => ['settings' => [['kind' => MailTemplateSetting::KIND, 'id' => self::scalar($in['purpose'] ?? '') . '.' . self::scalar($in['language'] ?? '')]
                 + (self::scalar($in['remove'] ?? '') === '1' ? ['remove' => true] : ['value' => [
                     'subject' => self::scalar($in['subject'] ?? ''),
-                    'body' => str_replace("\r\n", "\n", self::scalar($in['body'] ?? '')),
+                    'body' => BuyerMailAdmin::fromEditor(self::scalar($in['body'] ?? '')),
                 ]])]],
             default => throw AdminFailure::invalid('form', 'There is nothing to preview.'),
         };

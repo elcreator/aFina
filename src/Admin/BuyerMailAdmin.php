@@ -37,6 +37,16 @@ final class BuyerMailAdmin
     }
 
     /**
+     * The body as the form sends it, with what an editor does to it undone: line ends, encoded placeholders, and an
+     * address put in front of the buyer's link, which is a whole address by itself.
+     */
+    public static function fromEditor(string $body): string
+    {
+        return (string) preg_replace('~\b(href|src)\s*=\s*(["\'])(?:[^"\'{}?#=]*/)?(?=\{\{\s*params\.DOCUMENT_URL\s*\}\})~i', '$1=$2',
+            MailTemplate::normalized(str_replace("\r\n", "\n", $body)));
+    }
+
+    /**
      * @param array<string, string> $filters `purpose`, `language`
      * @param array<string, string>|null $draft `subject` and `body` as typed, to preview them instead of the stored text
      * @return array<string, mixed>
@@ -138,7 +148,7 @@ final class BuyerMailAdmin
         // A language without a text of its own shows the one that would be used.
         $found = $templates->find($purpose, MailTemplateSetting::languages($language));
         $text = ['subject' => (string) ($found['subject'] ?? ''), 'body' => (string) ($found['body'] ?? '')];
-        $shown = $draft === null ? $text : ['subject' => trim($draft['subject'] ?? ''), 'body' => MailTemplate::normalized(str_replace("\r\n", "\n", trim($draft['body'] ?? '')))];
+        $shown = $draft === null ? $text : ['subject' => trim($draft['subject'] ?? ''), 'body' => self::fromEditor(trim($draft['body'] ?? ''))];
         $problem = null;
 
         foreach (['subject', 'body'] as $part) {
