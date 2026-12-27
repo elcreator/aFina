@@ -14,6 +14,7 @@ use Elcreator\aFina\Documents\Issuers\IssuerDecision;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\RecordedObservation;
 use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\Erasures;
@@ -82,13 +83,15 @@ final class BuyerMails
      * @param ?\DateTimeInterface $causedAt when what caused the document happened, such as the payment; null: its issue
      * @param bool $awaitsPayment an invoice issued because of a payment that the service does not show as paid yet
      * @param ?string $zone the IANA zone the issue is told in; null for the website's
+     * @param ?bool $paid whether the service shows the invoice as paid; null: not known, then it is once it no longer $awaitsPayment
      * @throws BuyerMailException for an unknown document or another order, or inside a transaction
      * @throws ErasurePepperException when it cannot be told whether the buyer was erased; nothing is decided then
      */
     public function documentIssued(string $documentId, OrderSnapshot $order, bool $backfill = false, bool $madeByPerson = false, ?\DateTimeInterface $causedAt = null,
-        bool $awaitsPayment = false, ?string $zone = null, string $orderType = 'order'): BuyerMail
+        bool $awaitsPayment = false, ?string $zone = null, string $orderType = 'order', ?bool $paid = null): BuyerMail
     {
         $this->outsideTransactions();
+        $awaitsPayment = $awaitsPayment && $paid !== true;
         $document = $this->documents->find($documentId) ?? throw new BuyerMailException('Record the document with DocumentRegistry first.');
         $identity = OrderIdentity::of($order, $orderType);
         $link = $document->linksOf(DocumentLink::ORDER)[0] ?? null;
@@ -124,7 +127,7 @@ final class BuyerMails
                 $giveUp <= self::now() => BuyerMail::TOO_LATE,
                 $this->barred($identity, $document->provider) => BuyerMail::ISSUER_BARS,
                 default => null,
-            });
+            }, $purpose === BuyerMail::INVOICE ? $paid : false);
     }
 
     /**
@@ -192,30 +195,18 @@ final class BuyerMails
             return null;
         }
 
-        $document = $mail->purpose === BuyerMail::PAYMENT_THANKS ? null : $this->documents->find($mail->occasion);
-        $address = self::address($order);
-        $why = match (true) {
-            $this->erased($mail->order, $order, $address) => BuyerMail::ERASED,
-            // The order may have got its issuer since the decision.
-            $this->barred($mail->order, $document?->provider) => BuyerMail::ISSUER_BARS,
-            $mail->purpose === BuyerMail::PAYMENT_THANKS => $this->invoiceCovers($mail->order) ? BuyerMail::INVOICE_COVERS : null,
-            $document === null || self::gone($document) => BuyerMail::DOCUMENT_GONE,
-            default => null,
-        } ?? ($address === null ? BuyerMail::NO_ADDRESS : null);
-
-        if ($why !== null) {
-            $this->waiting($id)->update(self::skipped($why));
-
+        if (!$this->stillWanted($mail, $order)) {
             return null;
         }
 
+        $address = self::address($order);
         $token = (string) Str::uuid();
         $now = self::now();
         // The one statement that decides who sends.
         $won = $this->waiting($id)->where('provider', $mail->provider)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)->update([
             'status' => BuyerMail::SENDING, 'token' => $token, 'reason' => null, 'error_code' => null, 'claimed_ts' => $now, 'lease_until_ts' => $now + self::LEASE_SECONDS,
             'attempts' => DB::raw('attempts + 1'),
-        ] + $this->kept($address)) === 1;
+        ] + $this->kept((string) $address)) === 1;
 
         // Asked again after the write: an erasure that ended meanwhile did not see the address, and an invoice may have been decided.
         $why = match (true) {
@@ -232,6 +223,71 @@ final class BuyerMails
         }
 
         return $won ? new MailClaim($id, $token, (string) $address, $this->find($id) ?? $mail) : null;
+    }
+
+    /**
+     * Whether nothing happened since the decision that keeps a waiting e-mail from being sent. One that is not wanted any
+     * more is closed.
+     *
+     * @internal for claim() and BuyerMailRun
+     * @throws ErasurePepperException when it cannot be told whether the buyer was erased
+     */
+    public function stillWanted(BuyerMail $mail, OrderSnapshot $order): bool
+    {
+        $document = $mail->purpose === BuyerMail::PAYMENT_THANKS ? null : $this->documents->find($mail->occasion);
+        $address = self::address($order);
+        $why = match (true) {
+            $this->erased($mail->order, $order, $address) => BuyerMail::ERASED,
+            // The order may have got its issuer since the decision.
+            $this->barred($mail->order, $document?->provider) => BuyerMail::ISSUER_BARS,
+            $mail->purpose === BuyerMail::PAYMENT_THANKS => $this->invoiceCovers($mail->order) ? BuyerMail::INVOICE_COVERS : null,
+            $document === null || self::gone($document) || $this->seenGone($document->id) => BuyerMail::DOCUMENT_GONE,
+            default => null,
+        } ?? ($address === null ? BuyerMail::NO_ADDRESS : null);
+
+        $why !== null && $this->skip($mail->id, $why);
+
+        return $why === null;
+    }
+
+    /**
+     * The e-mails aFina is to send or to have sent now, the longest due first. Only about orders of the shop: aFina
+     * cannot read those of another type, whose ids may be the same.
+     *
+     * @internal for BuyerMailRun
+     * @param list<string> $providers services aFina can call
+     * @param list<string> $but ids looked at already
+     * @return list<BuyerMail>
+     */
+    public function due(array $providers, int $limit, array $but = []): array
+    {
+        $now = self::now();
+
+        return !$this->installed() ? [] : $this->table()->where('status', BuyerMail::WAITING)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)->where('local_type', 'order')->whereNotIn('uuid', $but)
+            ->where(static fn (Builder $q) => $q->where('sender', BuyerMail::AFINA)
+                ->orWhere(static fn (Builder $q) => $q->where('sender', BuyerMail::SERVICE)->whereIn('provider', $providers)))
+            ->orderBy('due_ts')->orderBy('id')->limit($limit)->get()->map(BuyerMail::fromRow(...))->all();
+    }
+
+    /** @internal closes a waiting e-mail that is not sent */
+    public function skip(string $id, string $why): void
+    {
+        $this->waiting($id)->update(self::skipped($why));
+    }
+
+    /** @internal a waiting e-mail that cannot be prepared yet; $code tells why, as for refused() */
+    public function postpone(string $id, string $code, int $seconds): void
+    {
+        $set = ['error_code' => self::code($code), 'due_ts' => self::now() + $seconds];
+        // One that waited for the payment keeps saying so: again() knows by it that the payment came.
+        $this->waiting($id)->where('reason', BuyerMail::AWAITS_PAYMENT)->update($set);
+        $this->waiting($id)->where(static fn (Builder $q) => $q->whereNull('reason')->orWhere('reason', '!=', BuyerMail::AWAITS_PAYMENT))->update($set + ['reason' => BuyerMail::RETRY]);
+    }
+
+    /** @internal a waiting e-mail this shop cannot tell to be its own; it stays due for the shop it belongs to */
+    public function leave(string $id, string $code): void
+    {
+        $this->waiting($id)->whereNull('error_code')->update(['error_code' => self::code($code)]);
     }
 
     /** The service took the e-mail. Also counts after the claim became unconfirmed. Null for an unknown id. */
@@ -303,19 +359,22 @@ final class BuyerMails
     }
 
     /**
-     * Removes the address from e-mails to an erased buyer and gives up those that could still be sent.
+     * Removes the address and what a review said from e-mails to an erased buyer and gives up those that could still be sent.
      *
      * @internal for an erasure (Privacy\SubjectData)
      * @param list<int|string> $ids row ids
      */
     public static function forget(DbConnection $db, array $ids): void
     {
+        $none = ['address_masked' => null, 'address_hash' => null]
+            + ($ids !== [] && $db->getSchemaBuilder()->hasColumn(self::TABLE, 'review_reason') ? ['review_reason' => null] : []);
+
         foreach (array_chunk($ids, 500) as $chunk) {
             $rows = static fn () => $db->table(self::TABLE)->whereIn('id', $chunk);
             $rows()->where(static fn (Builder $q) => $q->where('status', BuyerMail::WAITING)
                 ->orWhere(static fn (Builder $q) => $q->where('status', BuyerMail::FAILED)->where('reason', BuyerMail::SERVICE_CANNOT)))
                 ->update(self::skipped(BuyerMail::ERASED) + ['error_code' => null]);
-            $rows()->update(['address_masked' => null, 'address_hash' => null]);
+            $rows()->update($none);
         }
     }
 
@@ -345,7 +404,7 @@ final class BuyerMails
 
     public function installed(): bool
     {
-        return $this->db()->getSchemaBuilder()->hasTable(self::TABLE);
+        return $this->db()->getSchemaBuilder()->hasColumn(self::TABLE, 'paid_ts');
     }
 
     /** The address with only the first character of its name, as the log shows it. */
@@ -356,9 +415,12 @@ final class BuyerMails
         return mb_substr(mb_substr($name, 0, 1) . '***@' . $domain, 0, 254);
     }
 
-    /** @param \Closure(): ?string $skip why the e-mail is not sent although its purpose is on; null when it may be */
+    /**
+     * @param \Closure(): ?string $skip why the e-mail is not sent although its purpose is on; null when it may be
+     * @param ?bool $paid whether the invoice is paid; null: not told
+     */
     private function decide(OrderIdentity $order, OrderSnapshot $snapshot, string $purpose, string $occasion, string $provider, string $connectionId, \DateTimeInterface $happenedAt,
-        ?string $zone, int $giveUp, ?int $paidBy, \Closure $skip): BuyerMail
+        ?string $zone, int $giveUp, ?int $paidBy, \Closure $skip, ?bool $paid = false): BuyerMail
     {
         $key = $order->toArray() + ['purpose' => $purpose, 'occasion' => $occasion];
         $row = $this->table()->where($key)->first();
@@ -366,7 +428,7 @@ final class BuyerMails
         $address = self::address($snapshot);
 
         if ($row !== null) {
-            return $this->forgotten($row, $order, $snapshot, $address) ?? $this->again($row, $provider, $connectionId, $paidBy);
+            return $this->forgotten($row, $order, $snapshot, $address) ?? $this->again($row, $provider, $connectionId, $paidBy, $paid);
         }
 
         $now = self::now();
@@ -388,7 +450,7 @@ final class BuyerMails
         $this->table()->insertOrIgnore($outcome + $key + [
             'uuid' => (string) Str::uuid(), 'provider' => $provider, 'connection_id' => $connectionId, 'sender' => $set['on'] ? $set['sender'] : null,
             'setting_version' => $set['version'], 'happened_ts' => EventTime::seconds($happenedAt, EventTime::EARLIER), 'decided_ts' => $now,
-            'due_ts' => max($now, $paidBy ?? $now), 'give_up_ts' => $giveUp,
+            'due_ts' => max($now, $paidBy ?? $now), 'give_up_ts' => $giveUp, 'paid_ts' => $paid === true ? $now : null,
         ] + EventTime::zone($zone));
         $row = $this->table()->where($key)->first() ?? throw new BuyerMailException('The decision about the e-mail was not stored.');
 
@@ -430,9 +492,13 @@ final class BuyerMails
     }
 
     /** A later call about the same document or payment. */
-    private function again(object $row, string $provider, string $connectionId, ?int $paidBy): BuyerMail
+    private function again(object $row, string $provider, string $connectionId, ?int $paidBy, ?bool $paid): BuyerMail
     {
         $id = (string) $row->uuid;
+
+        if ($paid === true || ($paid === null && $paidBy === null && $row->reason === BuyerMail::AWAITS_PAYMENT)) {
+            $this->table()->where('uuid', $id)->whereNull('paid_ts')->update(['paid_ts' => self::now()]);
+        }
 
         if ($row->status === BuyerMail::WAITING && $row->reason === BuyerMail::AWAITS_PAYMENT && $paidBy === null) {
             $this->waiting($id)->where('reason', BuyerMail::AWAITS_PAYMENT)->update(['reason' => null, 'due_ts' => self::now()]);
@@ -540,6 +606,18 @@ final class BuyerMails
     private static function gone(LegalDocument $document): bool
     {
         return $document->restrictedAt !== null || $document->status() === DocumentStatus::CANCELLED;
+    }
+
+    /** Whether the service was last seen to have it void or deleted. */
+    private function seenGone(string $documentId): bool
+    {
+        foreach ($this->documents->observations($documentId) as $seen) {
+            if ($seen->standing && in_array($seen->kind, [RecordedObservation::VOIDED, RecordedObservation::DELETED], true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function isHistory(\DateTimeInterface $at): bool

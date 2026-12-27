@@ -159,10 +159,12 @@ final class SettingProfiles
                     throw new ProfileException(ProfileException::INVALID, 'Give a value for each reviewed place of the setting: ' . implode(', ', $item['places']) . '.');
                 }
 
+                $openText = $this->openText(SettingKey::fromArray($item['setting']));
+
                 foreach ($values as $place => $value) {
                     $place = (string) $place;
                     // Redacted at its own place, so a secret name on the way to it counts and a place hidden before stays hidden.
-                    $shown = SettingRedactor::redact(SettingRedactor::with(null, $place, $value), [], $item['hidden']);
+                    $shown = SettingRedactor::redact(SettingRedactor::with(null, $place, $value), [], $item['hidden'], $openText);
                     $above = array_filter($shown->hidden, static fn (string $h) => $h !== $place && self::under($place, $h)) !== [];
                     $item['values'][$place] = $above ? SecretMask::MASK : (SettingRedactor::at($shown->value, $place)[0] ?? null);
                     $item['hidden'] = array_values(array_unique([...$item['hidden'], ...($above ? [$place] : $shown->hidden)]));
@@ -946,6 +948,16 @@ final class SettingProfiles
         }
 
         return true;
+    }
+
+    /** As in {@see \Elcreator\aFina\Settings\SettingState}; 0 for a setting that cannot be read. */
+    private function openText(SettingKey $key): int
+    {
+        try {
+            return $this->kinds()->get($key->kind)->read($key)->openText;
+        } catch (SettingException) {
+            return 0;
+        }
     }
 
     /** The latest version of a setting, after recording a change made past aFina. */

@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../documents.php';
 require_once __DIR__ . '/../issuers.php';
+require_once __DIR__ . '/../buyermail.php';
 
 use Carbon\Carbon;
 use Elcreator\aFina\aFinaServiceProvider;
@@ -97,33 +98,6 @@ final class AfinaMailingIssuer implements DocumentIssuer, DeclaresBuyerMail
         return $this->mails;
     }
 }
-
-function afinaMailOrder(string $id = '42', ?string $email = 'Jana@Example.test', ?string $customer = null): OrderSnapshot
-{
-    $from = afinaIssuerOrder($id);
-    $with = ['customer' => new OrderCustomer(OrderCustomer::PERSON, email: $email), 'customerId' => $customer];
-
-    return new OrderSnapshot(...array_map(static fn ($p) => $with[$p->getName()] ?? $from->{$p->getName()}, (new ReflectionClass(OrderSnapshot::class))->getConstructor()->getParameters()));
-}
-
-function afinaMailsOn(?string $connection = null): BuyerMails
-{
-    $app = Illuminate\Container\Container::getInstance();
-
-    return new BuyerMails($app->make(BuyerMailSetting::class), $app->make(BuyerMailSenders::class), new Elcreator\aFina\Documents\DocumentQueries($connection),
-        $app->make(DocumentIssuers::class), $app->make(IssuerRegistry::class), connection: $connection);
-}
-
-function afinaMailSettings(array $value, string $actor = 'manager:1', string $environment = 'test'): void
-{
-    $setting = Illuminate\Container\Container::getInstance()->make(BuyerMailSetting::class);
-    $key = BuyerMailSetting::key($environment);
-    $current = $setting->read($key);
-    DB::transaction(fn () => $setting->write($key, $setting->validate($key, $value, $current, false), $current, new SettingDecision($actor)));
-}
-
-const AFINA_MAILS_BY_SERVICE = ['invoice' => ['on' => true, 'sender' => 'service'], 'proforma' => ['on' => true, 'sender' => 'service'],
-    'correction' => ['on' => true, 'sender' => 'service'], 'payment_thanks' => ['on' => true, 'sender' => 'service']];
 
 beforeEach(function () {
     $this->start = function (?string $file = null): void {
@@ -684,9 +658,19 @@ it('works without its table and creates it once', function () {
 
     $migration = require afinaPath('database/migrations/2027_01_27_000001_create_afina_buyer_mails.php');
     $migration->up();
+
+    // Packages are told to wait until the second migration ran too.
+    expect($this->mails->documentIssued($id, afinaMailOrder())->reason)->toBe(BuyerMail::NOT_READY);
+
+    $more = require afinaPath('database/migrations/2027_01_28_000001_add_sending_to_afina_buyer_mails.php');
+    Schema::table(BuyerMails::TABLE, static fn ($table) => $table->bigInteger('reviewed_ts')->nullable()); // a run that stopped halfway
+    $more->up();
     $this->mails->documentIssued($id, afinaMailOrder());
-    $migration->up();
-    $migration->down();
+
+    foreach ([$migration, $more] as $again) {
+        $again->up();
+        $again->down();
+    }
 
     expect(DB::table(BuyerMails::TABLE)->count())->toBe(1);
 });

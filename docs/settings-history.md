@@ -4,11 +4,12 @@ Which tax code a rate maps to, which service issues the invoices, how a connecti
 setting affects orders that wait, orders of tomorrow and the explanation of old ones. aFina keeps a version of every
 change and lets a package preview, date, apply and take back changes.
 
-Five kinds of settings are covered by the kernel: the public settings of a **connection** (`connection`), a
+Six kinds of settings are covered by the kernel: the public settings of a **connection** (`connection`), a
 **mapping** (`mapping`), the rules for who issues invoices (`document_issuers`, see
 [One invoicing service per order](document-issuers.md#preview-plan-and-take-back)), the address for
-[held adjustments of agents](accounting-periods.md#decided-by-agents) (`agent_notice`, changed by people only) and
-[which e-mails buyers get](integration/buyer-mail.md#the-settings) (`buyer_mail`, changed by people only). Packages add their own, see [A setting of your own](#a-setting-of-your-own). Credentials, the
+[held adjustments of agents](accounting-periods.md#decided-by-agents) (`agent_notice`, changed by people only),
+[which e-mails buyers get](integration/buyer-mail.md#the-settings) (`buyer_mail`, changed by people only) and
+[the texts of those aFina sends](integration/buyer-mail.md#the-texts) (`buyer_mail_template`, changed by people only). Packages add their own, see [A setting of your own](#a-setting-of-your-own). Credentials, the
 status of a connection and its sync mode are not settings in this sense.
 
 ## What is recorded
@@ -32,7 +33,8 @@ which the CMS scheduler runs. Mappings are compared when they are next used or c
 **Secrets never enter the history or a preview.** Values under secret-like names, values that look like a credential
 and the credentials of the connection, stored or saved together with the settings, are replaced by `********`. A place
 that was hidden once stays hidden in later versions. The price: a hidden value that changed cannot be restored from the
-history and has to be entered again.
+history and has to be entered again. Text longer than 8000 bytes cannot be checked and is hidden too. Texts that are published anyway,
+such as [those of e-mails](integration/buyer-mail.md#the-texts), are shown as they are.
 
 To tell whether a hidden value is still the same, a version keeps a mark of it: an HMAC under a key derived from
 `AFINA_SECRET`, bound to the setting and the place. It is not shown anywhere, and without the key no value can be guessed
@@ -196,6 +198,7 @@ final class RoutingRules extends StoredSettingKind
 
 Register it with `SettingKinds::add()` after that service is resolved. Then:
 
+- Only for texts everybody gets, override `openText()` with the bytes one may have: they are kept and shown without looking for credentials.
 - While the file sets rules, the file counts: the setting is shown, versioned and not changed here. An empty file leaves
   it to the manager.
 - The package reads the rules through `SettingUses::use()` with the order's time and keeps the version number beside
