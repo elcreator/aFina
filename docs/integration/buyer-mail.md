@@ -30,7 +30,35 @@ whether it is on and who sends. Everything is off by default, and only a person 
 | `payment_thanks` | a captured payment without an e-mailed invoice |
 
 The sender is `afina` (the site's mail), `service` (yours) or none. The settings are read once, when the e-mail is decided;
-a later change does not touch it. This version of aFina decides about e-mails but does not send any itself yet.
+a later change does not touch it. With `afina`, the command `afina:buyer-mails:send` sends what is due every minute; it needs
+the [CMS scheduler](../operations.md) and the shop's order source.
+
+## The texts
+
+What aFina sends itself is written in the setting `buyer_mail_template`, one per purpose and language, the same for `live` and `test`:
+
+```php
+new SettingKey(MailTemplateSetting::KIND, 'invoice.en'); // ['subject' => 'Invoice {{ params.INVOICE_NUMBER }}', 'body' => '<p>...</p>']
+```
+
+- The body is HTML of at most 8000 bytes; the plain-text part is made from it. Values are escaped.
+- `{{ params.NAME }}` is replaced by a value. `{% if params.NAME %}...{% endif %}` stays only when there is one. There is no else, no nesting and
+  no code, and a name the purpose does not have is refused when the text is saved.
+- The language is the one of the order, else the site's, else `en`. Without a saved text the one in `lang/<language>/buyer_mail.php` counts.
+- `payment_thanks` has no text of ours: until the shop saves one, the e-mail waits with `NO_TEMPLATE`.
+
+| Name | In | Value |
+| --- | --- | --- |
+| `ORDER_NUMBER`, `CUSTOMER_NAME`, `SHOP_NAME` | all | |
+| `INVOICE_NUMBER` | `invoice`, `correction` | of a correction: the invoice it corrects |
+| `PROFORMA_NUMBER`, `CORRECTION_NUMBER` | their own | |
+| `TOTAL`, `ISSUE_DATE` | documents | `123.00 EUR`, `2027-01-15` |
+| `DUE_DATE` | `invoice`, `proforma` | `2027-01-29` |
+| `DOCUMENT_URL` | documents | the [buyer's link](../legal-documents.md), only when no PDF is attached |
+| `ATTACHED` | documents, in `{% if %}` only | the PDF is attached |
+| `PAID` | `invoice`, in `{% if %}` only | your package said so, see [below](#a-document-or-a-payment) |
+
+A document with neither a PDF nor a link waits for one, up to 3 days after its issue.
 
 ## The sender
 
@@ -69,6 +97,22 @@ use Elcreator\aFina\BuyerMail\BuyerMailSenders;
 $this->whenResolved(BuyerMailSenders::class, static fn (BuyerMailSenders $senders, $app) => $senders->register($app->make(ExampleMailSender::class)));
 ```
 
+aFina can also call your service when an e-mail is due, so you need not come back for it. Implement `SendsBuyerMail` instead:
+
+```php
+public function send(MailClaim $claim, OrderSnapshot $order): MailOutcome
+{
+    $answer = $this->client->sendInvoice($this->externalId($claim->mail->occasion), to: $claim->recipient);
+
+    return $answer->ok() ? MailOutcome::sent() : MailOutcome::refused('SERVICE_REFUSED', retry: $answer->busy());
+}
+```
+
+The e-mail is claimed already and aFina reports the end. An exception counts as a lost answer.
+
+To send aFina's own e-mails through a mail service that keeps the texts itself, bind your class to `BuyerMailTransport`. It gets
+the purpose, the languages, the values above, the recipient and the PDF, and answers with the same `MailOutcome`.
+
 When the shop chose `service` and yours cannot send, the e-mail is `failed` with your code. aFina never sends instead.
 
 An issuer that delivers its documents in another way and wants no e-mails about its orders also implements
@@ -94,12 +138,14 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
   again after a lost answer, is your own.
 - **`awaitsPayment: true`** for an invoice issued because of a payment that the service does not show as paid yet. It waits up to an
   hour after the issue; call again with `false` once it is paid.
+- **`paid: true`** when the service shows the invoice as paid. The e-mail thanks for the payment only then. Give it also in a later
+  call; `paid: false` with `awaitsPayment: false` means that you stopped waiting.
 - **`payment_id`** is the one of the `PaymentCaptured` event. Two packages that name another id thank twice.
 - **`invoiceFollows`** says whether an invoice for this payment is still to come. Leave it out when you do not know: with invoice
   e-mails on, aFina then expects one if a service issues for the order.
 
 `$mail->status` is `waiting` when the e-mail is to be sent. `$mail->isFor('example')` tells that your service is to send it,
-`$mail->dueAt` from when: come back yourself then, aFina does not wake your package. Otherwise do not send; `$mail->reason` tells why:
+`$mail->dueAt` from when: come back yourself then, unless aFina [calls your service](#the-sender). Otherwise do not send; `$mail->reason` tells why:
 
 | `reason` | Meaning |
 | --- | --- |
@@ -111,6 +157,8 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
 | `invoice_covers` | The invoice of the order is or will be e-mailed, so there is no separate thanks. |
 | `service_cannot` | Your `problem()`, in `errorCode`. Call again when it is solved. |
 | `no_address`, `erased`, `document_gone` | The order has no valid address, the buyer was erased, the document was cancelled or restricted. |
+| `order_unknown` | The shop does not have the order. |
+| `retry` | It could not be sent yet and is tried again; `errorCode` tells why. |
 | `not_issued`, `not_mailed_kind`, `not_ready` | Nothing was recorded (`$mail->id` is empty): a draft, a kind that is never e-mailed such as a tax document for a received payment, or aFina's migrations have not run. |
 
 With `afina` as the sender, do not mail. If sending is also what finalizes the document in your service, mark it as sent there.
@@ -135,7 +183,7 @@ log it. Load the order anew, so that a corrected address counts.
 | `refused($id, $token, 'CODE', $retryAt)` | It refused for certain, nothing was sent. With `$retryAt` you may claim it again from then on; without, it is `failed`. |
 | `unknown($id, $token, 'CODE')` | The answer was lost. It becomes `unconfirmed` and is never handed out again. |
 
-A claim not reported within 15 minutes becomes `unconfirmed` too. If you find proof later, `sent()` with the same token still counts.
+A claim not reported within 15 minutes becomes `unconfirmed` too. A person then says in Reviews whether it was sent; aFina does not send it again. If you find proof later, `sent()` with the same token still counts.
 Codes hold no personal data; free text is stored as `UNREADABLE_CODE`.
 
 aFina keeps the address masked and as a keyed hash, only for e-mails that are to be sent or were claimed, and

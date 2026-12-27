@@ -1,0 +1,170 @@
+<?php
+
+require_once __DIR__ . '/../documents.php';
+require_once __DIR__ . '/../issuers.php';
+require_once __DIR__ . '/../buyermail.php';
+
+use Carbon\Carbon;
+use Elcreator\aFina\BuyerMail\BuyerMail;
+use Elcreator\aFina\BuyerMail\BuyerMailMessage;
+use Elcreator\aFina\BuyerMail\MailTemplate;
+use Elcreator\aFina\BuyerMail\MailTemplateSetting;
+use Elcreator\aFina\BuyerMail\SiteMailTransport;
+use Elcreator\aFina\Settings\SettingDecision;
+use Elcreator\aFina\Settings\SettingException;
+use Elcreator\aFina\Settings\SettingHistory;
+use Elcreator\aFina\Settings\SettingKey;
+use Elcreator\aFina\Settings\SettingRecorder;
+use Illuminate\Support\Facades\DB;
+
+const AFINA_MAIL_LINK = 'https://app.example.test/p/jZ81kQvPq2/F-1?a=1&b=2';
+
+beforeEach(function () {
+    $this->app = afinaDocumentsWire(afinaBoot());
+    $this->texts = new MailTemplateSetting($this->app->make(SettingRecorder::class));
+    $this->check = fn (mixed $value, string $id = 'invoice.en') => $this->texts->validate($key = new SettingKey(MailTemplateSetting::KIND, $id), $value, $this->texts->read($key), false);
+    $this->save = function (string $id, string $subject, string $body, string $actor = 'manager:1'): void {
+        $key = new SettingKey(MailTemplateSetting::KIND, $id);
+        $now = $this->texts->read($key);
+        DB::transaction(fn () => $this->texts->write($key, ($this->check)(['subject' => $subject, 'body' => $body], $id), $now, new SettingDecision($actor)));
+    };
+    $this->cms = new AfinaMailCms();
+    $this->transport = new SiteMailTransport($this->texts, fn () => $this->cms);
+    $this->message = static fn (array $params = [], string $purpose = 'invoice', array $languages = ['en'], string $to = 'jana@example.test', ?string $name = null, string $pdf = '') => new BuyerMailMessage('m1', $purpose,
+        $languages, $to, $params + ['INVOICE_NUMBER' => 'F-1', 'ORDER_NUMBER' => 'DEMO-7', 'SHOP_NAME' => 'Shop <&> Co', 'DOCUMENT_URL' => '', 'PAID' => false, 'ATTACHED' => false], $name, $pdf);
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+it('fills in escaped values once and shows a part only with its value', function () {
+    $text = '<b title="{{params.CUSTOMER_NAME}}">{{ params.CUSTOMER_NAME }}</b>{% if params.PAID %} paid {{ params.TOTAL }}{% endif %}{%if params.TOTAL%} total{%endif%}{{&nbsp;params.SHOP_NAME }}';
+    $name = '"><script>{{ params.TOTAL }}</script>';
+
+    expect(MailTemplate::problem('invoice', $text))->toBeNull()
+        ->and(MailTemplate::render($text, ['CUSTOMER_NAME' => $name, 'TOTAL' => '5 EUR', 'PAID' => true], true))
+        ->toBe('<b title="&quot;&gt;&lt;script&gt;{{ params.TOTAL }}&lt;/script&gt;">&quot;&gt;&lt;script&gt;{{ params.TOTAL }}&lt;/script&gt;</b> paid 5 EUR total')
+        ->and(MailTemplate::render('A {{ params.CUSTOMER_NAME }}{% if params.PAID %} paid{% endif %}', ['CUSTOMER_NAME' => "R&D\r\nBcc: x@example.test", 'PAID' => false], false))->toBe('A R&D Bcc: x@example.test');
+});
+
+it('refuses a text it cannot fill in', function (string $body, string $why, string $id = 'invoice.en') {
+    expect(fn () => ($this->check)(['subject' => 'x', 'body' => $body], $id))->toThrow(SettingException::class, $why);
+})->with([
+    'an unknown name' => ['{{ params.IBAN }}', 'params.IBAN is not known'],
+    'a name of another purpose' => ['{{ params.INVOICE_NUMBER }}', 'not known', 'proforma.en'],
+    'a flag as a value' => ['{{ params.PAID }}', 'not known'],
+    'a part that is not closed' => ['{% if params.PAID %}x', 'no {% endif %}'],
+    'an end without a start' => ['x{% endif %}', 'no {% if %}'],
+    'a part inside another' => ['{% if params.PAID %}{% if params.TOTAL %}x{% endif %}{% endif %}', 'inside another'],
+    'an else' => ['{% if params.PAID %}x{% else %}y{% endif %}', '{%'],
+    'Blade' => ['{{ $user }}', '{{'],
+    'raw Blade' => ['{!! params.TOTAL !!}', '{!!'],
+    'PHP' => ['<?php echo 1;', '<?'],
+    'an empty text' => [' ', 'bytes of HTML'],
+    'a pasted picture' => ['<img src="data:image/png;base64,' . str_repeat('A', MailTemplateSetting::MAX_BODY) . '">', 'bytes of HTML'],
+]);
+
+it('refuses ids and shapes it does not know', function () {
+    $good = ['subject' => 'x', 'body' => 'y'];
+
+    foreach (['newsletter.en', 'invoice', 'invoice.../en', 'invoice.EN'] as $id) {
+        expect(fn () => ($this->check)($good, $id))->toThrow(SettingException::class, 'The id of a text');
+    }
+
+    foreach ([['subject' => 'x'], $good + ['from' => 'z'], 'text', ['subject' => "a\nb"] + $good, ['subject' => str_repeat('é', 201)] + $good, ['subject' => '{{ params.X }}'] + $good] as $value) {
+        expect(fn () => ($this->check)($value))->toThrow(SettingException::class);
+    }
+
+    expect(fn () => $this->texts->validate(new SettingKey(MailTemplateSetting::KIND, 'invoice.en', 'live'), $good, $this->texts->read(new SettingKey(MailTemplateSetting::KIND, 'invoice.en')), false))->toThrow(SettingException::class)
+        ->and(($this->check)(null))->toBeNull()
+        ->and(($this->check)(['subject' => ' x ', 'body' => '<a href="%7B%7B%20params.DOCUMENT_URL%20%7D%7D">y</a>']))->toBe(['subject' => 'x', 'body' => '<a href="{{ params.DOCUMENT_URL }}">y</a>'])
+        ->and(($this->check)(['subject' => 'x', 'body' => '<style>@media print{p{color:red}}</style>y'])['subject'])->toBe('x');
+});
+
+it('keeps every version of a text readable, and lets only a person change it', function () {
+    ($this->save)('invoice.sk', 'Faktúra {{ params.INVOICE_NUMBER }}', '<p>Dobrý deň</p><img src="https://cdn.example.test/assets/images/2027/01/logo-of-the-shop.png">' . str_repeat('<p>Ďakujeme za objednávku.</p>', 200));
+    $version = $this->app->make(SettingHistory::class)->latest(MailTemplateSetting::key('invoice', 'sk'));
+
+    expect($version->hidden)->toBe([])->and($version->value)->toBe($this->texts->value(MailTemplateSetting::key('invoice', 'sk')))
+        ->and(fn () => ($this->save)('invoice.sk', 'x', 'y', 'mcp:5'))->toThrow(SettingException::class, 'Only a person')
+        ->and(array_map(static fn (SettingKey $k) => $k->id, iterator_to_array($this->texts->watched(), false)))->toBe(['invoice.sk']);
+});
+
+it('takes the language of the order, then of the site, then English', function () {
+    ($this->save)('invoice.sk', 'SK', 'b');
+    ($this->save)('invoice.pt-br', 'PT', 'b');
+
+    expect(MailTemplateSetting::languages('pt_BR', 'base', 'SK'))->toBe(['pt-br', 'pt', 'sk', 'en'])
+        ->and(MailTemplateSetting::languages(null, '', '../../x'))->toBe(['en'])
+        ->and($this->texts->find('invoice', ['de', 'sk', 'en'])['language'])->toBe('sk')
+        ->and($this->texts->find('invoice', ['pt-br', 'pt', 'en'])['subject'])->toBe('PT')
+        ->and($this->texts->find('invoice', ['de', 'en'])['subject'])->toStartWith('Invoice {{')
+        ->and($this->texts->find('payment_thanks', ['en']))->toBeNull();
+});
+
+it('ships texts that pass its own check in every language', function () {
+    $files = glob(afinaPath('lang/*/buyer_mail.php'));
+
+    expect($files)->not->toBe([]);
+
+    foreach ($files as $file) {
+        foreach (require $file as $purpose => $text) {
+            expect(($this->check)($text, "{$purpose}." . strtolower(basename(dirname($file)))))->toBe($text);
+        }
+    }
+});
+
+it('sends HTML, its plain text and the PDF, and keeps all of it out of the Event Log', function () {
+    $sent = $this->transport->send(($this->message)(['PAID' => true, 'ATTACHED' => true], name: 'F-1.pdf', pdf: '%PDF-1.7 test'));
+    $mail = $this->cms->smtp->text();
+    preg_match('~Content-Type: text/html.*?\r\n\r\n(.*?)\r\n\r\n~s', $mail, $html);
+
+    expect($sent->status)->toBe(BuyerMail::SENT)->and($this->cms->events)->toBe([])
+        ->and($mail)->toContain('RCPT TO:<jana@example.test>', 'Subject: Invoice F-1 for order DEMO-7', 'multipart/alternative', 'filename=F-1.pdf', base64_encode('%PDF-1.7 test'))
+        ->and(base64_decode($html[1]))->toContain('Thank you for your payment', 'Shop &lt;&amp;&gt; Co')
+        ->and($this->cms->getMail()::class)->toBe(EvolutionCMS\Mail::class);
+});
+
+it('is the site mailer that logs, not the test', function () {
+    $this->cms->sendmail(['to' => 'jana@example.test', 'subject' => 's', 'body' => AFINA_MAIL_LINK]);
+
+    expect(implode('', $this->cms->events))->toContain('Mail accepted');
+})->skip(!property_exists(EvolutionCMS\Mail::class, 'loggingMailSentEvent'), 'This EVO does not log accepted e-mails.');
+
+it('tells a refusal from a lost answer, and logs neither', function (array $answers, string $status, string $code) {
+    $this->cms->smtp = new AfinaFakeSmtp($answers);
+    $outcome = $this->transport->send(($this->message)(['DOCUMENT_URL' => AFINA_MAIL_LINK]));
+
+    expect($outcome)->toMatchObject(['status' => $status, 'code' => $code, 'retry' => $status === BuyerMail::FAILED])->and($this->cms->events)->toBe([]);
+})->with([
+    'the recipient is refused' => [['RCPT' => "450 later\r\n"], BuyerMail::FAILED, 'SENDMAIL_FAILED'],
+    'the text is refused' => [['.' => "554 spam\r\n"], BuyerMail::FAILED, 'SENDMAIL_FAILED'],
+    'no answer before the text' => [['DATA' => ''], BuyerMail::FAILED, 'SENDMAIL_FAILED'],
+    'no answer after the text' => [['.' => ''], BuyerMail::UNCONFIRMED, 'SMTP_NO_ANSWER'],
+]);
+
+it('puts the site mailer back when sending throws', function () {
+    $this->cms->throw = new RuntimeException('x');
+
+    expect(fn () => $this->transport->send(($this->message)()))->toThrow(RuntimeException::class)
+        ->and($this->cms->getMail()::class)->toBe(EvolutionCMS\Mail::class)->and($this->cms->getMail())->not->toBe($this->cms->getMail());
+});
+
+it('uses a mailer of the site itself and leaves it as it was', function () {
+    $own = (new class extends EvolutionCMS\Mail {})->init($this->cms);
+    $this->cms->instance('MODxMailer', $own);
+
+    expect($this->transport->send(($this->message)(name: 'F-1.pdf', pdf: 'x'))->status)->toBe(BuyerMail::SENT)
+        ->and($this->cms->getMail())->toBe($own)->and($own->getAttachments())->toBe([])->and($own->getToAddresses())->toBe([])->and($this->cms->events)->toBe([]);
+});
+
+it('does not hand over an address the CMS would split, or an e-mail without a text', function () {
+    expect($this->transport->send(($this->message)(to: '"a,b"@example.test')))->toMatchObject(['code' => 'ADDRESS_NOT_SUPPORTED', 'retry' => false])
+        ->and($this->transport->send(($this->message)(purpose: 'payment_thanks')))->toMatchObject(['code' => 'NO_TEMPLATE', 'retry' => true])
+        ->and($this->cms->smtp->received)->toBe([]);
+});
+
+it('keeps the link in the plain text', function () {
+    $html = '<style>p{}</style><p>Hello,<br>you</p><p><a class="x" href="https://a.example.test/?a=1&amp;b=2">Open <b>it</b></a></p>';
+
+    expect(MailTemplate::plain($html))->toBe("Hello,\nyou\nOpen it (https://a.example.test/?a=1&b=2)");
+});

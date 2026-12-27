@@ -4,9 +4,14 @@
 
 - Added: aFina decides which e-mails the buyer gets about invoices, proformas, corrections and payments, who sends each and that it is sent
   once. A package whose service can e-mail buyers asks `BuyerMail\BuyerMails` first ([E-mailing the buyer](docs/integration/buyer-mail.md)); one that does
-  not works as before. The setting `buyer_mail`, one per environment, has everything off by default, and only a person applies it. aFina sends no such
-  e-mail itself yet. `afina:subject:find|export|erase` cover the ledger as `buyer_mails`. **Upgrade:** run migration
+  not works as before. The setting `buyer_mail`, one per environment, has everything off by default, and only a person applies it. `afina:subject:find|export|erase` cover the ledger as `buyer_mails`. **Upgrade:** run migration
   `2027_01_27_000001_create_afina_buyer_mails`; until it ran, packages that ask are told not to send.
+- Added: with `afina` as the sender aFina e-mails invoices, proformas and corrections itself: HTML through the site's mail, with the PDF of the
+  document or the buyer's link, and nothing of it in the EVO Event Log. The texts are the setting `buyer_mail_template`, one per purpose and
+  language, with placeholders such as `{{ params.INVOICE_NUMBER }}`. A thank you for a payment has no text until the shop writes one. An e-mail
+  whose answer was lost is never sent again by itself; it asks a person in Reviews. A package can replace the sending
+  (`BuyerMail\BuyerMailTransport`), let aFina call its service (`BuyerMail\SendsBuyerMail`) and tell that an invoice is paid (`documentIssued(paid:)`).
+  **Upgrade:** run migration `2027_01_28_000001_add_sending_to_afina_buyer_mails`. The command `afina:buyer-mails:send` runs every minute through the CMS scheduler.
 - Fixed: after a change of the website's time zone a refund was told at another time, and one the provider keeps pending looked older or
   younger than it was, so it could be handed to an operator too early. When a refund was recorded is also kept as UTC seconds
   (`created_ts`), with its zone (`day_zone`). `afina.payment.list` and the Payments tab tell it as `zone` and `zone_from`. A day of

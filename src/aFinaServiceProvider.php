@@ -396,6 +396,19 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(BuyerMail\BuyerMailSenders::class);
         $this->app->singleton(BuyerMail\BuyerMailSetting::class);
         $this->app->singleton(BuyerMail\BuyerMails::class);
+        $this->app->singleton(BuyerMail\MailTemplateSetting::class);
+        $this->app->bindIf(BuyerMail\BuyerMailTransport::class, static fn ($app) => new BuyerMail\SiteMailTransport($app->make(BuyerMail\MailTemplateSetting::class)));
+        $this->app->bind(BuyerMail\BuyerMailRun::class, static fn ($app) => new BuyerMail\BuyerMailRun(
+            $app->make(BuyerMail\BuyerMails::class),
+            $app->make(BuyerMail\BuyerMailSenders::class),
+            $app->make(BuyerMail\BuyerMailTransport::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentFiles::class),
+            static fn () => $app->bound(Commerce\OrderProviderInterface::class) ? $app->make(Commerce\OrderProviderInterface::class) : null,
+            self::logger($app),
+        ));
+        $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(BuyerMail\BuyerMailReviews::KEY) === null
+            && $sources->add(new BuyerMail\BuyerMailReviews($app->make(BuyerMail\BuyerMails::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.documents', []),
             $app->make(EventPublisher::class),
@@ -444,6 +457,7 @@ class aFinaServiceProvider extends ServiceProvider
             $kinds->add($app->make(IssuerRuleSetting::class));
             $kinds->add($app->make(Periods\AgentNoticeSetting::class));
             $kinds->add($app->make(BuyerMail\BuyerMailSetting::class));
+            $kinds->add($app->make(BuyerMail\MailTemplateSetting::class));
 
             return $kinds;
         });
@@ -518,11 +532,12 @@ class aFinaServiceProvider extends ServiceProvider
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
             DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class, Console\ServicePeriodsExportCommand::class,
-            Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\AgentHoldNoticesCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class, Console\SecretRotateCommand::class,
+            Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\AgentHoldNoticesCommand::class, Console\BuyerMailsCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class, Console\SecretRotateCommand::class,
             Console\SettingsActivateCommand::class, Console\GuidanceReportCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::everyMinute($this->app, 'afina:settings:activate');
         Schedules::everyMinute($this->app, 'afina:periods:notices');
+        Schedules::everyMinute($this->app, 'afina:buyer-mails:send');
         Schedules::every($this->app, 'afina:documents:deadlines',
             (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
         Schedules::everyMinute($this->app, 'afina:documents:issuers');

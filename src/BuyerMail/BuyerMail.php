@@ -42,9 +42,13 @@ final readonly class BuyerMail
     public const ERASED = 'erased';
     /** The document is cancelled or restricted by now. */
     public const DOCUMENT_GONE = 'document_gone';
+    /** The shop does not have the order. */
+    public const ORDER_UNKNOWN = 'order_unknown';
     public const SERVICE_CANNOT = 'service_cannot';
     public const REFUSED = 'refused';
     public const NO_ANSWER = 'no_answer';
+    /** A person found out that an unconfirmed e-mail was not sent. */
+    public const NOT_SENT = 'not_sent';
     /** Without a row, so it can be asked again: a kind that is never e-mailed, not issued yet, or aFina's migrations did not run. */
     public const NOT_MAILED_KIND = 'not_mailed_kind';
     public const NOT_ISSUED = 'not_issued';
@@ -64,6 +68,7 @@ final readonly class BuyerMail
      * @param string $zone the time zone $happenedAt is told in
      * @param ?\DateTimeImmutable $dueAt when to ask again while it waits, UTC
      * @param ?\DateTimeImmutable $settledAt when it was sent, refused, skipped or became unconfirmed, UTC
+     * @param bool $paid whether the package told that the invoice is paid
      */
     public function __construct(
         public string $id,
@@ -83,6 +88,7 @@ final readonly class BuyerMail
         public ?\DateTimeImmutable $settledAt = null,
         public ?string $addressMasked = null,
         public int $attempts = 0,
+        public bool $paid = false,
     ) {
     }
 
@@ -101,6 +107,6 @@ final readonly class BuyerMail
         return new self((string) $row->uuid, new OrderIdentity((string) $row->environment, (string) $row->source, (string) $row->local_id, (string) $row->local_type),
             (string) $row->purpose, (string) $row->occasion, (string) $row->provider, (string) $row->connection_id, $text($row->sender), (string) $row->status,
             $text($row->reason), $text($row->error_code), (int) $row->setting_version, $at($row->happened_ts), EventTime::zoneOf($row), $at($row->due_ts),
-            $at($row->settled_ts), $text($row->address_masked), (int) $row->attempts);
+            $at($row->settled_ts), $text($row->address_masked), (int) $row->attempts, ($row->paid_ts ?? null) !== null);
     }
 }
