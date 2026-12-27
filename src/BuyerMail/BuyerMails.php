@@ -269,13 +269,14 @@ final class BuyerMails
      *
      * @internal for BuyerMailRun
      * @param list<string> $providers services aFina can call
+     * @param list<string> $but ids looked at already
      * @return list<BuyerMail>
      */
-    public function due(array $providers, int $limit): array
+    public function due(array $providers, int $limit, array $but = []): array
     {
         $now = self::now();
 
-        return !$this->installed() ? [] : $this->table()->where('status', BuyerMail::WAITING)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)->where('local_type', 'order')
+        return !$this->installed() ? [] : $this->table()->where('status', BuyerMail::WAITING)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)->where('local_type', 'order')->whereNotIn('uuid', $but)
             ->where(static fn (Builder $q) => $q->where('sender', BuyerMail::AFINA)
                 ->orWhere(static fn (Builder $q) => $q->where('sender', BuyerMail::SERVICE)->whereIn('provider', $providers)))
             ->orderBy('due_ts')->orderBy('id')->limit($limit)->get()->map(BuyerMail::fromRow(...))->all();
@@ -290,7 +291,16 @@ final class BuyerMails
     /** @internal a waiting e-mail that cannot be prepared yet; $code tells why, as for refused() */
     public function postpone(string $id, string $code, int $seconds): void
     {
-        $this->waiting($id)->update(['reason' => BuyerMail::RETRY, 'error_code' => self::code($code), 'due_ts' => self::now() + $seconds]);
+        $set = ['error_code' => self::code($code), 'due_ts' => self::now() + $seconds];
+        // One that waited for the payment keeps saying so: again() knows by it that the payment came.
+        $this->waiting($id)->where('reason', BuyerMail::AWAITS_PAYMENT)->update($set);
+        $this->waiting($id)->where(static fn (Builder $q) => $q->whereNull('reason')->orWhere('reason', '!=', BuyerMail::AWAITS_PAYMENT))->update($set + ['reason' => BuyerMail::RETRY]);
+    }
+
+    /** @internal a waiting e-mail this shop cannot tell to be its own; it stays due for the shop it belongs to */
+    public function leave(string $id, string $code): void
+    {
+        $this->waiting($id)->whereNull('error_code')->update(['error_code' => self::code($code)]);
     }
 
     /** The service took the e-mail. Also counts after the claim became unconfirmed. Null for an unknown id. */
@@ -366,9 +376,10 @@ final class BuyerMails
      */
     public function proposeResend(string $id, string $actor, string $reason): void
     {
-        $this->resendSender($id);
+        $seen = $this->resendSender($id);
 
-        if ($this->table()->where('uuid', $id)->whereNull('resent_ts')->whereNull('erased_ts')->update([
+        // Only in the state that was checked: a refused one may be waiting again by now.
+        if ($this->table()->where('uuid', $id)->where('status', $seen['status'])->where('reason', $seen['reason'])->whereNull('resent_ts')->whereNull('erased_ts')->update([
             'proposed_ts' => self::now(), 'proposed_by' => mb_strcut($actor, 0, 64), 'proposed_reason' => mb_strcut($reason, 0, 2000),
         ]) !== 1) {
             throw new BuyerMailException('The e-mail changed meanwhile. Look at it again.');
@@ -390,9 +401,9 @@ final class BuyerMails
     }
 
     /**
-     * Who would send it now.
+     * Who would send it now, and the state the e-mail was seen in.
      *
-     * @return array{on: bool, sender: string, version: int}
+     * @return array{on: bool, sender: string, version: int, status: string, reason: ?string}
      * @throws BuyerMailException
      */
     private function resendSender(string $id): array
@@ -420,7 +431,7 @@ final class BuyerMails
             default => null,
         };
 
-        return $why === null ? $set : throw new BuyerMailException($why);
+        return $why === null ? $set + ['status' => $row->status, 'reason' => $row->reason] : throw new BuyerMailException($why);
     }
 
     /** What was decided about an e-mail and how it ended; null for an unknown id. */
@@ -613,7 +624,7 @@ final class BuyerMails
             && $this->problem((string) $row->environment, $provider, $connectionId, (string) $row->purpose) === null) {
             // Nothing was sent. The plan was raised meanwhile, or it is another package's turn; claim() checks the rest.
             $this->table()->where('uuid', $id)->where('status', BuyerMail::FAILED)->where('reason', BuyerMail::SERVICE_CANNOT)->whereNull('resent_ts')->update(self::NO_PROPOSAL + [
-                'status' => BuyerMail::WAITING, 'reason' => null, 'error_code' => null, 'settled_ts' => null, 'provider' => $provider, 'connection_id' => $connectionId,
+                'status' => BuyerMail::WAITING, 'reason' => $paidBy !== null && $paidBy > self::now() ? BuyerMail::AWAITS_PAYMENT : null, 'error_code' => null, 'settled_ts' => null, 'provider' => $provider, 'connection_id' => $connectionId,
                 'due_ts' => max(self::now(), $paidBy ?? 0),
             ]);
         }

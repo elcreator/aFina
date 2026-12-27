@@ -337,6 +337,18 @@ it('shows a service that cannot send and never lets aFina send instead', functio
         ->and($this->mails->claim($mail->id, 'fakturoid', afinaMailOrder())->mail->addressMasked)->toBe('J***@Example.test');
 });
 
+it('still waits for the payment when the service can send again, and is due once it is paid', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $this->fakturoid->problem = 'PLAN_TOO_LOW';
+    $id = ($this->document)();
+    $this->mails->documentIssued($id, afinaMailOrder(), awaitsPayment: true);
+    $this->fakturoid->problem = null;
+
+    expect($this->mails->documentIssued($id, afinaMailOrder(), awaitsPayment: true)->reason)->toBe(BuyerMail::AWAITS_PAYMENT);
+    $paid = $this->mails->documentIssued($id, afinaMailOrder());
+    expect($paid->reason)->toBeNull()->and(($this->row)($paid->id)->due_ts)->toEqual(Carbon::now()->getTimestamp());
+});
+
 it('leaves an e-mail of aFina to aFina', function () {
     afinaMailSettings(['invoice' => ['on' => true, 'sender' => 'afina']]);
     $mail = $this->mails->documentIssued(($this->document)(), afinaMailOrder());

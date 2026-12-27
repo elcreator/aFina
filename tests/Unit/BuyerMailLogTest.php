@@ -400,6 +400,31 @@ it('exports what people and agents wrote, and erases it with the subject', funct
         ->and($this->reviews->openCount())->toBe(0)->and($this->mails->find($again->id))->toMatchObject(['reason' => BuyerMail::SENT === $this->mails->find($again->id)->status ? null : BuyerMail::ERASED]);
 });
 
+it('exports and erases by the address also what was sent again and still waits', function () {
+    $mail = ($this->ended)();
+    $again = $this->mails->resend($mail->id, 'manager:7', 'Jana lost it');
+    $data = new SubjectData();
+    $subject = new SubjectSelector([], ['jana@example.test']);
+
+    expect(array_column($data->export($subject)['locations']['buyer_mails'], 'uuid'))->toBe([$mail->id, $again->id]);
+    expect($data->erase($subject, 'dpo', 'request')['summary']['buyer_mails'])->toBe(2)
+        ->and($this->mails->find($again->id)->reason)->toBe(BuyerMail::ERASED);
+});
+
+it('takes no proposal for an e-mail that waits again since it was looked at', function () {
+    $mail = ($this->ended)(MailOutcome::refused('MAILBOX_FULL'));
+    $armed = true;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$armed, $mail) {
+        if ($armed && str_starts_with(strtolower($sql), 'update') && str_contains($sql, 'proposed_ts')) {
+            $armed = false;
+            DB::table(BuyerMails::TABLE)->where('uuid', $mail->id)->update(['status' => BuyerMail::WAITING, 'reason' => null]);
+        }
+    });
+
+    expect(fn () => $this->mails->proposeResend($mail->id, 'mcp:7', 'x'))->toThrow(BuyerMailException::class, 'changed meanwhile')
+        ->and($armed)->toBeFalse()->and($this->reviews->openCount())->toBe(0);
+});
+
 it('has words for every status and reason', function () {
     $words = require afinaPath('lang/en/global.php');
     $not = ['LIVE', 'PURPOSES', 'AFINA', 'SERVICE', 'INVOICE', 'PROFORMA', 'CORRECTION', 'PAYMENT_THANKS', 'WAITING', 'SENDING', 'SENT', 'SKIPPED', 'FAILED', 'UNCONFIRMED', 'NOT_MAILED_KIND', 'NOT_ISSUED', 'NOT_READY'];
