@@ -51,11 +51,13 @@ new SettingKey(MailTemplateSetting::KIND, 'invoice.en'); // ['subject' => 'Invoi
 | `ORDER_NUMBER`, `CUSTOMER_NAME`, `SHOP_NAME` | all | |
 | `INVOICE_NUMBER` | `invoice`, `correction` | of a correction: the invoice it corrects |
 | `PROFORMA_NUMBER`, `CORRECTION_NUMBER` | their own | |
-| `TOTAL`, `ISSUE_DATE` | documents | `123.00 EUR`, `2027-01-15` |
-| `DUE_DATE` | `invoice`, `proforma` | `2027-01-29` |
+| `TOTAL`, `ISSUE_DATE` | documents | as the language of the text writes them: `123,00 €`, `15. 1. 2027` in Slovak |
+| `DUE_DATE` | `invoice`, `proforma` | likewise |
 | `DOCUMENT_URL` | documents | the [buyer's link](../legal-documents.md), only when no PDF is attached |
 | `ATTACHED` | documents, in `{% if %}` only | the PDF is attached |
 | `PAID` | `invoice`, in `{% if %}` only | your package said so, see [below](#a-document-or-a-payment) |
+
+Without PHP's `intl`, or for a language it does not know, they are `123.00 EUR` and `2027-01-15`.
 
 A document with neither a PDF nor a link waits for one, up to 3 days after its issue.
 
@@ -111,7 +113,8 @@ The e-mail is claimed already and aFina reports the end. An exception counts as 
 
 aFina uses the site's mail settings but not a mailer class the site put in place of EVO's. To send aFina's own e-mails in another
 way, such as a mail service that keeps the texts itself, bind your class to `BuyerMailTransport`. It gets
-the purpose, the languages, the values above, the recipient and the PDF, and answers with the same `MailOutcome`.
+the purpose, the languages, the values above, the recipient and the PDF, and answers with the same `MailOutcome`. Its dates and
+amounts are plain (`2027-01-15`, `123.00 EUR`): `MailFormat::params($message->params, $language)` writes them for the language of your text.
 
 When the shop chose `service` and yours cannot send, the e-mail is `failed` with your code. aFina never sends instead.
 

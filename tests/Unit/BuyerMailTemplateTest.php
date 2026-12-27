@@ -125,6 +125,20 @@ it('sends HTML, its plain text and the PDF, and keeps all of it out of the Event
         ->and($this->cms->getMail()::class)->toBe(EvolutionCMS\Mail::class);
 });
 
+it('writes amounts and dates in the language of the text it found, not the one asked for', function () {
+    ($this->save)('invoice.sk', 'Faktúra', '<p>{{ params.ISSUE_DATE }}</p>');
+    ($this->save)('invoice.en', 'Invoice', '<p>{{ params.TOTAL }} on {{ params.ISSUE_DATE }}</p>');
+    $said = function (array $languages): string {
+        $this->cms->smtp = new AfinaFakeSmtp();
+        $this->transport->send(($this->message)(['TOTAL' => '123.00 EUR', 'ISSUE_DATE' => '2027-01-15'], languages: $languages));
+        preg_match('~Content-Type: text/html.*?\r\n\r\n(.*?)\r\n\r\n~s', $this->cms->smtp->text(), $html);
+
+        return preg_replace('/[\p{Zs}\s]+/u', ' ', base64_decode($html[1]));
+    };
+
+    expect($said(['sk', 'en']))->toContain('15. 1. 2027')->and($said(['cs', 'en']))->toContain('€123.00 on Jan 15, 2027');
+})->skip(!class_exists(NumberFormatter::class), 'Needs ext-intl.');
+
 it('is the site mailer that logs, not the test', function () {
     $this->cms->sendmail(['to' => 'jana@example.test', 'subject' => 's', 'body' => AFINA_MAIL_LINK]);
 

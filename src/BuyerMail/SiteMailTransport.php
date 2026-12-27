@@ -32,8 +32,9 @@ final class SiteMailTransport implements BuyerMailTransport
             return MailOutcome::refused('NO_TEMPLATE', true);
         }
 
-        $subject = MailTemplate::render($template['subject'], $message->params, false);
-        $body = MailTemplate::render($template['body'], $message->params, true);
+        $params = MailFormat::params($message->params, $template['language']);
+        $subject = MailTemplate::render($template['subject'], $params, false);
+        $body = MailTemplate::render($template['body'], $params, true);
         $evo = ($this->evo)();
         // sendmail() takes its mailer from the container, and files only from the site's folder: so it gets one that is ready.
         $mailer = (new SiteMailer())->init($evo);

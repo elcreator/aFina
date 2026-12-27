@@ -8,7 +8,8 @@ final readonly class BuyerMailMessage
     /**
      * @param string $id of the ledger; the same for every attempt
      * @param list<string> $languages of the text, the preferred one first; `en` is the last
-     * @param array<string, string|bool> $params raw values of MailTemplate::PARAMS and FLAGS of the purpose, '' when not known
+     * @param array<string, string|bool> $params raw values of MailTemplate::PARAMS and FLAGS of the purpose, '' when not known;
+     *        {@see MailFormat} writes the dates and amounts the way the language of the text does
      * @param ?string $attachmentName null without an attachment
      * @param string $attachment the content of a PDF
      */
