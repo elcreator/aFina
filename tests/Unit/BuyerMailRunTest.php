@@ -182,6 +182,15 @@ it('does not attach a file that was changed on the disk', function () {
     expect($this->transport->messages)->toBe([])->and($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'errorCode' => 'FILE_UNREADABLE']);
 });
 
+it('attaches the rendering when the original cannot be read', function () {
+    $file = ($this->pdf)();
+    ($this->issued)(($this->document)(files: [$file, ($this->pdf)('%PDF-1.7 rendering', DocumentFile::VISUAL)]));
+    $this->app->make('filesystem')->disk($file->disk)->put($file->path, '%PDF-1.7 two');
+    ($this->run)();
+
+    expect($this->transport->messages)->toHaveCount(1)->and($this->transport->messages[0]->attachment)->toBe('%PDF-1.7 rendering');
+});
+
 it('looks at the document and the order again right before it sends', function (Closure $meanwhile, string $reason) {
     $id = ($this->document)();
     $mail = ($this->issued)($id);
