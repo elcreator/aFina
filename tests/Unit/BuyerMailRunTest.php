@@ -339,21 +339,23 @@ it('calls a service that can be called, and leaves the others to their packages'
         ->and($this->mails->find($called->id)->status)->toBe(BuyerMail::UNCONFIRMED)->and($this->transport->messages)->toBe([]);
 });
 
-it('sends the thanks only with a text the shop wrote', function () {
+it('sends the thanks with our text, or with the one the shop wrote', function () {
     $texts = new MailTemplateSetting($this->app->make(SettingRecorder::class));
     $cms = new AfinaMailCms();
     $this->transport = new SiteMailTransport($texts, static fn () => $cms);
-    $mail = $this->mails->paymentCaptured('pay_1', afinaMailOrder(), 'fakturoid', 'c1', Carbon::now(), invoiceFollows: false);
+    $thanks = fn (string $payment) => $this->mails->paymentCaptured($payment, afinaMailOrder(), 'fakturoid', 'c1', Carbon::now(), invoiceFollows: false);
+    $mail = $thanks('pay_1');
     ($this->run)();
 
-    expect($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'errorCode' => 'NO_TEMPLATE']);
+    expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT)
+        ->and($cms->smtp->text())->toContain('Subject: Thank you for your payment for order ' . (afinaMailOrder()->reference ?? '42'));
 
     $key = MailTemplateSetting::key('payment_thanks', 'en');
     DB::transaction(static fn () => $texts->write($key, ['subject' => 'Thanks', 'body' => 'Order {{ params.ORDER_NUMBER }}'], $texts->read($key), new Elcreator\aFina\Settings\SettingDecision('manager:1')));
-    Carbon::setTestNow(Carbon::now()->addSeconds(300));
+    $mail = $thanks('pay_2');
     ($this->run)();
 
-    expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT)->and($cms->smtp->text())->toContain('Subject: Thanks');
+    expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT)->and($cms->smtp->text())->toContain("Subject: Thanks\r\n");
 });
 
 it('is wired: the command every minute, the review, and a transport a package can replace', function () {

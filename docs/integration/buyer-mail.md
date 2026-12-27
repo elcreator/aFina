@@ -45,7 +45,6 @@ new SettingKey(MailTemplateSetting::KIND, 'invoice.en'); // ['subject' => 'Invoi
 - `{{ params.NAME }}` is replaced by a value. `{% if params.NAME %}...{% endif %}` stays only when there is one. There is no else, no nesting and
   no code, and a name the purpose does not have is refused when the text is saved.
 - The language is the one of the order, else the site's, else `en`. Without a saved text the one in `lang/<language>/buyer_mail.php` counts.
-- `payment_thanks` has no text of ours: until the shop saves one, the e-mail waits with `NO_TEMPLATE`.
 
 | Name | In | Value |
 | --- | --- | --- |

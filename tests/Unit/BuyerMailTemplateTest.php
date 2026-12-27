@@ -98,7 +98,8 @@ it('takes the language of the order, then of the site, then English', function (
         ->and($this->texts->find('invoice', ['de', 'sk', 'en'])['language'])->toBe('sk')
         ->and($this->texts->find('invoice', ['pt-br', 'pt', 'en'])['subject'])->toBe('PT')
         ->and($this->texts->find('invoice', ['de', 'en'])['subject'])->toStartWith('Invoice {{')
-        ->and($this->texts->find('payment_thanks', ['en']))->toBeNull();
+        ->and($this->texts->find('payment_thanks', ['de', 'en'])['subject'])->toBe('Thank you for your payment for order {{ params.ORDER_NUMBER }}')
+        ->and($this->texts->find('payment_thanks', ['de']))->toBeNull();
 });
 
 it('ships texts that pass its own check in every language', function () {
@@ -167,7 +168,7 @@ it('sends nothing and logs nothing in the debug mode of EVO', function () {
 
 it('does not hand over an address the CMS would split, or an e-mail without a text', function () {
     expect($this->transport->send(($this->message)(to: '"a,b"@example.test')))->toMatchObject(['code' => 'ADDRESS_NOT_SUPPORTED', 'retry' => false])
-        ->and($this->transport->send(($this->message)(purpose: 'payment_thanks')))->toMatchObject(['code' => 'NO_TEMPLATE', 'retry' => true])
+        ->and($this->transport->send(($this->message)(purpose: 'payment_thanks', languages: ['de'])))->toMatchObject(['code' => 'NO_TEMPLATE', 'retry' => true])
         ->and($this->cms->smtp->received)->toBe([]);
 });
 
