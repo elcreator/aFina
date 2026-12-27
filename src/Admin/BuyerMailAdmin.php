@@ -9,6 +9,7 @@ use Elcreator\aFina\BuyerMail\BuyerMailSenders;
 use Elcreator\aFina\BuyerMail\BuyerMailSetting;
 use Elcreator\aFina\BuyerMail\BuyerMailTransport;
 use Elcreator\aFina\BuyerMail\DeclaresBuyerMail;
+use Elcreator\aFina\BuyerMail\MailFormat;
 use Elcreator\aFina\BuyerMail\MailTemplate;
 use Elcreator\aFina\BuyerMail\MailTemplateSetting;
 use Elcreator\aFina\Connections\Connection;
@@ -105,7 +106,7 @@ final class BuyerMailAdmin
 
         try {
             $outcome = $this->app->make(BuyerMailTransport::class)->send(new BuyerMailMessage('test-' . Str::uuid(), $purpose,
-                MailTemplateSetting::languages($language), $address, $this->sample($purpose)));
+                $this->fallbacks($language), $address, $this->sample($purpose)));
         } catch (\Throwable $e) {
             throw AdminFailure::refused('It is not known whether the test e-mail was sent (' . class_basename($e) . '). Check your inbox before you try again.');
         }
@@ -129,7 +130,7 @@ final class BuyerMailAdmin
         $language = strtolower(trim(is_string($a['language'] ?? null) ? $a['language'] : ''));
 
         if (preg_match('/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/D', $language) !== 1) {
-            $language = MailTemplateSetting::languages($this->siteConfig('lang_code'))[0];
+            $language = $this->fallbacks()[0];
         }
 
         return [$purpose, $language];
@@ -146,7 +147,7 @@ final class BuyerMailAdmin
         $templates = $this->app->make(MailTemplateSetting::class);
         $stored = $templates->value(MailTemplateSetting::key($purpose, $language));
         // A language without a text of its own shows the one that would be used.
-        $found = $templates->find($purpose, MailTemplateSetting::languages($language));
+        $found = $templates->find($purpose, $this->fallbacks($language));
         $text = ['subject' => (string) ($found['subject'] ?? ''), 'body' => (string) ($found['body'] ?? '')];
         $shown = $draft === null ? $text : ['subject' => trim($draft['subject'] ?? ''), 'body' => self::fromEditor(trim($draft['body'] ?? ''))];
         $problem = null;
@@ -155,7 +156,8 @@ final class BuyerMailAdmin
             $problem ??= MailTemplate::problem($purpose, $shown[$part]);
         }
 
-        $sample = $this->sample($purpose);
+        // A draft is saved for the chosen language, whatever text it started from.
+        $sample = MailFormat::params($this->sample($purpose), $draft === null ? (string) ($found['language'] ?? $language) : $language);
 
         return [
             'purpose' => $purpose,
@@ -180,10 +182,16 @@ final class BuyerMailAdmin
         ];
     }
 
+    /** @return list<string> where a text is looked for, in the order {@see BuyerMailRun} does it for an order in $language */
+    private function fallbacks(?string $language = null): array
+    {
+        return MailTemplateSetting::languages($language, $this->siteConfig('s_lang_default'), $this->siteConfig('lang_code'));
+    }
+
     /** @return list<string> languages offered in the editor */
     private function languages(string $current): array
     {
-        $codes = [$current, ...MailTemplateSetting::languages($this->siteConfig('lang_code'), $this->siteConfig('s_lang_default'))];
+        $codes = [$current, ...$this->fallbacks()];
 
         foreach (DB::table('afina_settings')->where('kind', MailTemplateSetting::KIND)->orderBy('setting_id')->pluck('setting_id') as $id) {
             $codes[] = explode('.', (string) $id, 2)[1] ?? '';
