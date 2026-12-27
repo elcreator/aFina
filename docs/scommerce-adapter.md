@@ -67,7 +67,8 @@ and a `list`/`openOrders` cursor are not interchangeable: each is refused by the
 
 - `list(OrderQuery)`: every order, deleted and cancelled ones included, by id. `OrderQuery` filters by `environment`
   (`live`/`test`, as the snapshot tells them), a creation period `[createdFrom, createdBefore)`, order `statuses`,
-  `paymentStatuses` and `ids`. An empty list means no filter. `OrderPage::$nextCursor` is `null` on the last page.
+  `paymentStatuses` and `ids`. An empty list means no filter. The shop stores the creation time in the website's
+  local time, so in the hour the clocks repeat in autumn two adjoining periods may both give an order; neither leaves it out. `OrderPage::$nextCursor` is `null` on the last page.
 - `openOrders(OrderQuery)`: like `list`, without soft-deleted orders. It keeps payment statuses of an order not paid in
   full (`SCommerceAdapter::OPEN_PAYMENT_STATUSES`: pending, awaiting confirmation, partially paid, failed, cancelled,
   rejected, authorized, pending verification, expired) and leaves out the order statuses deleted, cancelled, returned
