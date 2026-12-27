@@ -49,6 +49,7 @@ final class OrderIngest
             $draft = $this->mapper->snapshot($row);
             $scope = ['source' => OrderMapper::SOURCE, 'environment' => $draft->environment, 'local_type' => self::TYPE, 'local_id' => $draft->localId];
             $state = $db->table('afina_source_state')->where($scope)->lockForUpdate()->first();
+            $draft = self::kept($draft, $state);
             $fingerprint = $draft->fingerprint();
 
             if ($backfill && $state !== null) {
@@ -132,6 +133,38 @@ final class OrderIngest
         return $this->db()->table('afina_source_state')->where(['source' => OrderMapper::SOURCE, 'local_type' => self::TYPE])
             ->whereIn('local_id', $localIds)->get(['environment', 'local_id', 'revision'])
             ->mapWithKeys(static fn ($row) => [$row->environment . ':' . $row->local_id => (int) $row->revision])->all();
+    }
+
+    /**
+     * Orders as read from the shop, with their stored revision (0: never ingested) and the creation time they were
+     * first recorded with, read in one query.
+     *
+     * @param list<OrderSnapshot> $drafts
+     * @return list<OrderSnapshot>
+     */
+    public function recorded(array $drafts): array
+    {
+        $states = $drafts === [] ? collect() : $this->db()->table('afina_source_state')->where(['source' => OrderMapper::SOURCE, 'local_type' => self::TYPE])
+            ->whereIn('local_id', array_map(static fn (OrderSnapshot $draft) => $draft->localId, $drafts))
+            ->get(['environment', 'local_id', 'revision', 'last_snapshot'])->keyBy(static fn (object $row) => $row->environment . ':' . $row->local_id);
+
+        return array_map(static function (OrderSnapshot $draft) use ($states) {
+            $state = $states->get($draft->environment . ':' . $draft->localId);
+
+            return self::kept($draft, $state)->withRevision((int) ($state->revision ?? 0));
+        }, $drafts);
+    }
+
+    /**
+     * The shop stores the creation time without a zone, so after a change of the website's zone the same order would read
+     * as created at another moment. The first one stays; an erasure removes it with the snapshot.
+     */
+    private static function kept(OrderSnapshot $draft, ?object $state): OrderSnapshot
+    {
+        $stored = ($state->last_snapshot ?? null) === null ? null : json_decode((string) $state->last_snapshot, true);
+        $createdAt = is_array($stored) ? $stored['created_at'] ?? null : null;
+
+        return is_string($createdAt) && Timestamp::parse($createdAt) !== null ? $draft->withCreatedAt($createdAt) : $draft;
     }
 
     /** The stored revision, 0 for an order never ingested. */

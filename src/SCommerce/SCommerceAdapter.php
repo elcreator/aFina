@@ -16,6 +16,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\ProductMatch;
 use Elcreator\aFina\Commerce\ProductProviderInterface;
 use Elcreator\aFina\Commerce\SkuQuery;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
@@ -65,9 +66,8 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
     public function get(string $localId): OrderSnapshot
     {
         $row = $this->row($localId) ?? throw new NotFoundException("sCommerce order {$localId} does not exist.");
-        $draft = $this->mapper->snapshot($row);
 
-        return $draft->withRevision($this->ingest->revision($draft->environment, $draft->localId));
+        return $this->ingest->recorded([$this->mapper->snapshot($row)])[0];
     }
 
     public function list(OrderQuery $query): OrderPage
@@ -125,8 +125,7 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
 
         foreach (['>=' => $query->createdFrom, '<' => $query->createdBefore] as $operator => $time) {
             if ($time !== null) {
-                // Stored in the site's time zone, as the mapper reads it.
-                $orders->where('created_at', $operator, Carbon::instance($time)->setTimezone(date_default_timezone_get())->format('Y-m-d H:i:s'));
+                $orders->where('created_at', $operator, self::localBound($time, $operator === '<'));
             }
         }
 
@@ -147,6 +146,28 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
         }
 
         return $orders;
+    }
+
+    /**
+     * A bound of a period as orders store their time, in the website's zone. The hour the clocks repeat in autumn reads the
+     * same twice, so a bound in it takes in the whole hour: an order may be given for both periods, but never for none.
+     */
+    private static function localBound(\DateTimeInterface $time, bool $end): string
+    {
+        $zone = date_default_timezone_get();
+        $local = Carbon::instance($time)->setTimezone($zone);
+        $moments = EventTime::moments($local->format('Y-m-d H:i:s'), $zone);
+
+        if (count($moments) > 1 && $local->getTimestamp() === $moments[$end ? 1 : 0]->getTimestamp()) {
+            $repeated = $moments[1]->getTimestamp() - $moments[0]->getTimestamp();
+            $transitions = (new \DateTimeZone($zone))->getTransitions($moments[0]->getTimestamp(), $moments[1]->getTimestamp()) ?: [];
+            // The clocks go back at this moment: to the start of the hour, from its end.
+            $back = Carbon::createFromTimestamp(end($transitions)['ts'] ?? $time->getTimestamp(), $zone)->format('Y-m-d H:i:s');
+
+            return $end ? Carbon::parse($back, 'UTC')->addSeconds($repeated)->format('Y-m-d H:i:s') : $back;
+        }
+
+        return $local->format('Y-m-d H:i:s');
     }
 
     private function page(Builder $orders, OrderQuery $query): OrderPage
@@ -174,14 +195,12 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
         }
     }
 
-    /** @return list<OrderSnapshot> with their stored revisions, read in one query */
+    /** @return list<OrderSnapshot> as OrderIngest::recorded() gives them */
     private function snapshots(Collection $rows): array
     {
         $rows = array_values(array_map(static fn (Model $order) => $order->getAttributes(), $rows->all()));
-        $revisions = $this->ingest->revisions(array_map(static fn (array $row) => (string) $row['id'], $rows));
 
-        return array_map(static fn (OrderSnapshot $draft) => $draft->withRevision($revisions[$draft->environment . ':' . $draft->localId] ?? 0),
-            $this->mapper->snapshots($rows));
+        return $this->ingest->recorded($this->mapper->snapshots($rows));
     }
 
     private function softDeletes(): bool

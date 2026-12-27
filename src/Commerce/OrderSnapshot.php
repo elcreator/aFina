@@ -80,6 +80,12 @@ final readonly class OrderSnapshot
             $this->domain, $this->paymentMethod, $this->shippingMethod);
     }
 
+    /** The same order with the creation time (Events\Timestamp) it was first recorded with. */
+    public function withCreatedAt(string $createdAt): self
+    {
+        return new self(...['createdAt' => $createdAt] + get_object_vars($this));
+    }
+
     /**
      * The delivery country of the electronic lines: the payer's, whatever address the rest is shipped to. Null when
      * no line is electronic or the order has no such country.
