@@ -193,7 +193,6 @@ it('looks at the document and the order again right before it sends', function (
     'cancelled' => [fn (string $id) => DB::table('afina_documents')->where('uuid', $id)->update(['lifecycle' => DocumentStatus::CANCELLED]), BuyerMail::DOCUMENT_GONE],
     'void in the service' => [fn (string $id) => afinaDocRegistry()->observe($id, DocumentObservation::voided(new ObservedBy('tests.poll', seenAt: '2027-01-15T09:00:00.000Z'))), BuyerMail::DOCUMENT_GONE],
     'erased' => [fn () => (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'dpo', 'request'), BuyerMail::ERASED],
-    'an order the shop does not have' => [fn () => $this->orders->orders = [], BuyerMail::ORDER_UNKNOWN],
     'an order without an address' => [fn () => $this->orders->orders['42'] = afinaMailOrder('42', null), BuyerMail::NO_ADDRESS],
 ]);
 
@@ -274,6 +273,20 @@ it('never takes the order of another shop or type for the one of the e-mail', fu
     expect($this->transport->messages)->toBe([])
         ->and($this->mails->find($foreign->id))->toMatchObject(['status' => BuyerMail::WAITING, 'errorCode' => 'OTHER_ORDER'])
         ->and($this->mails->find($renewal->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => null, 'attempts' => 0]);
+});
+
+it('leaves an e-mail to the shop that has its order when this one has none with the id', function () {
+    $mail = ($this->issued)(($this->document)());
+    $here = $this->orders->orders;
+    $this->orders->orders = [];
+    ($this->run)();
+
+    expect($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => BuyerMail::RETRY, 'errorCode' => BuyerMail::ORDER_UNKNOWN, 'attempts' => 0]);
+
+    $this->orders->orders = $here;
+    Carbon::setTestNow(Carbon::now()->addSeconds(900));
+    ($this->run)();
+    expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT);
 });
 
 it('lets one broken order wait without holding the others', function () {

@@ -80,7 +80,8 @@ final class BuyerMailRun
         try {
             $order = $orders->get($mail->order->localId);
         } catch (NotFoundException) {
-            $this->mails->skip($mail->id, BuyerMail::ORDER_UNKNOWN);
+            // Without an order nothing tells whether the e-mail is about this shop or another one with the same database.
+            $this->mails->postpone($mail->id, BuyerMail::ORDER_UNKNOWN, self::PREPARE_SECONDS);
 
             return;
         }

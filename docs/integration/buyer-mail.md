@@ -159,8 +159,7 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
 | `invoice_covers` | The invoice of the order is or will be e-mailed, so there is no separate thanks. |
 | `service_cannot` | Your `problem()`, in `errorCode`. Call again when it is solved. |
 | `no_address`, `erased`, `document_gone` | The order has no valid address, the buyer was erased, the document was cancelled or restricted. |
-| `order_unknown` | The shop does not have the order. |
-| `retry` | It could not be sent yet and is tried again; `errorCode` tells why. |
+| `retry` | It could not be sent yet and is tried again; `errorCode` tells why, such as `order_unknown`: the shop has no such order, maybe another one with the same database has. |
 | `not_issued`, `not_mailed_kind`, `not_ready` | Nothing was recorded (`$mail->id` is empty): a draft, a kind that is never e-mailed such as a tax document for a received payment, or aFina's migrations have not run. |
 
 With `afina` as the sender, do not mail. If sending is also what finalizes the document in your service, mark it as sent there.
