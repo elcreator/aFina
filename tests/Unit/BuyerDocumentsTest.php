@@ -158,7 +158,8 @@ it('puts the link into no event, delivery, log, agent answer or export', functio
         $rows[$table] = DB::table($table)->get()->map(static fn (object $r) => array_map(static fn ($v) => is_resource($v) ? stream_get_contents($v) : $v, (array) $r))->all();
     }
 
-    expect(array_column(afinaDocEvents(), 'type'))->toBe(['DocumentIssued', 'DocumentStatusChanged'])
+    expect(DB::table('afina_documents')->value('buyer_url'))->toBe(AFINA_BUYER_URL)
+        ->and(array_column(afinaDocEvents(), 'type'))->toBe(['DocumentIssued', 'DocumentStatusChanged'])
         ->and(print_r($rows, true))->not->toContain(AFINA_BUYER_KEY)
         ->and($listed['json'])->toContain('FA-1')
         ->and($listed['json'])->not->toContain(AFINA_BUYER_KEY)
