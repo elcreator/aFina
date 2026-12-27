@@ -24,6 +24,8 @@ use Psr\Log\LoggerInterface;
 final class BuyerMailRun
 {
     private const BATCH = 50;
+    /** The most e-mails looked at in one run; those of another shop with the same database stay due and are passed over. */
+    private const MAX_LOOKED_AT = 500;
     private const MAX_SECONDS = 50;
     /** Until an e-mail that cannot be prepared is tried again. */
     private const PREPARE_SECONDS = 900;
@@ -48,17 +50,24 @@ final class BuyerMailRun
         $report = ['sent' => 0, 'not_sent' => 0, 'unclear' => 0];
         $this->mails->tidy();
         $services = array_filter($this->senders->all(), static fn (BuyerMailSender $sender) => $sender instanceof SendsBuyerMail);
-        $due = $this->mails->due(array_keys($services), self::BATCH);
-        $orders = $due === [] ? null : ($this->orders)();
+        $orders = null;
+        $seen = [];
+        $own = 0;
         $until = microtime(true) + self::MAX_SECONDS;
 
-        foreach ($orders === null ? [] : $due as $mail) {
-            if (microtime(true) >= $until) {
+        while ($own < self::BATCH && count($seen) < self::MAX_LOOKED_AT) {
+            $mail = ($due ??= $this->mails->due(array_keys($services), self::BATCH, $seen)) === [] ? null : array_shift($due);
+            $orders ??= $mail === null ? null : ($this->orders)();
+
+            if ($mail === null || $orders === null || microtime(true) >= $until) {
                 break;
             }
 
+            $due = $due === [] ? null : $due;
+            $seen[] = $mail->id;
+
             try {
-                $this->one($mail, $orders, $services);
+                $own += $this->one($mail, $orders, $services) ? 1 : 0;
             } catch (\Throwable $e) {
                 $this->warn('An e-mail to a buyer could not be prepared.', $mail, $e);
                 $this->mails->postpone($mail->id, 'NOT_PREPARED', self::PREPARE_SECONDS);
@@ -74,34 +83,37 @@ final class BuyerMailRun
         return $report;
     }
 
-    /** @param array<string, SendsBuyerMail> $services */
-    private function one(BuyerMail $mail, OrderProviderInterface $orders, array $services): void
+    /**
+     * @param array<string, SendsBuyerMail> $services
+     * @return bool whether it is about an order of this shop
+     */
+    private function one(BuyerMail $mail, OrderProviderInterface $orders, array $services): bool
     {
         try {
             $order = $orders->get($mail->order->localId);
         } catch (NotFoundException) {
             // Without an order nothing tells whether the e-mail is about this shop or another one with the same database.
-            $this->mails->postpone($mail->id, BuyerMail::ORDER_UNKNOWN, self::PREPARE_SECONDS);
+            $this->mails->leave($mail->id, BuyerMail::ORDER_UNKNOWN);
 
-            return;
+            return false;
         }
 
         if (OrderIdentity::of($order)->toArray() !== $mail->order->toArray()) {
             // The id belongs to another shop or environment, whose orders cannot be read here.
-            $this->mails->postpone($mail->id, 'OTHER_ORDER', self::PREPARE_SECONDS);
+            $this->mails->leave($mail->id, 'OTHER_ORDER');
 
-            return;
+            return false;
         }
 
         if ($mail->sender === BuyerMail::SERVICE) {
             $claim = $this->mails->claim($mail->id, $mail->provider, $order);
             $claim !== null && $this->settle($claim, static fn () => $services[$mail->provider]->send($claim, $order));
 
-            return;
+            return true;
         }
 
         if (!$this->mails->stillWanted($mail, $order)) {
-            return;
+            return true;
         }
 
         $prepared = $this->prepare($mail, $order);
@@ -109,7 +121,7 @@ final class BuyerMailRun
         if (is_string($prepared)) {
             $this->mails->postpone($mail->id, $prepared, self::PREPARE_SECONDS);
 
-            return;
+            return true;
         }
 
         $claim = $this->mails->claim($mail->id, BuyerMail::AFINA, $order);
@@ -121,6 +133,8 @@ final class BuyerMailRun
 
         $claim !== null && $this->settle($claim, fn () => $this->transport->send(new BuyerMailMessage($mail->id, $mail->purpose,
             MailTemplateSetting::languages($order->lang, self::site('s_lang_default'), self::site('lang_code')), $claim->recipient, ...$prepared)));
+
+        return true;
     }
 
     /** @param \Closure(): MailOutcome $send */

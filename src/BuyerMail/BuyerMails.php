@@ -256,13 +256,14 @@ final class BuyerMails
      *
      * @internal for BuyerMailRun
      * @param list<string> $providers services aFina can call
+     * @param list<string> $but ids looked at already
      * @return list<BuyerMail>
      */
-    public function due(array $providers, int $limit): array
+    public function due(array $providers, int $limit, array $but = []): array
     {
         $now = self::now();
 
-        return !$this->installed() ? [] : $this->table()->where('status', BuyerMail::WAITING)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)->where('local_type', 'order')
+        return !$this->installed() ? [] : $this->table()->where('status', BuyerMail::WAITING)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)->where('local_type', 'order')->whereNotIn('uuid', $but)
             ->where(static fn (Builder $q) => $q->where('sender', BuyerMail::AFINA)
                 ->orWhere(static fn (Builder $q) => $q->where('sender', BuyerMail::SERVICE)->whereIn('provider', $providers)))
             ->orderBy('due_ts')->orderBy('id')->limit($limit)->get()->map(BuyerMail::fromRow(...))->all();
@@ -277,7 +278,16 @@ final class BuyerMails
     /** @internal a waiting e-mail that cannot be prepared yet; $code tells why, as for refused() */
     public function postpone(string $id, string $code, int $seconds): void
     {
-        $this->waiting($id)->update(['reason' => BuyerMail::RETRY, 'error_code' => self::code($code), 'due_ts' => self::now() + $seconds]);
+        $set = ['error_code' => self::code($code), 'due_ts' => self::now() + $seconds];
+        // One that waited for the payment keeps saying so: again() knows by it that the payment came.
+        $this->waiting($id)->where('reason', BuyerMail::AWAITS_PAYMENT)->update($set);
+        $this->waiting($id)->where(static fn (Builder $q) => $q->whereNull('reason')->orWhere('reason', '!=', BuyerMail::AWAITS_PAYMENT))->update($set + ['reason' => BuyerMail::RETRY]);
+    }
+
+    /** @internal a waiting e-mail this shop cannot tell to be its own; it stays due for the shop it belongs to */
+    public function leave(string $id, string $code): void
+    {
+        $this->waiting($id)->whereNull('error_code')->update(['error_code' => self::code($code)]);
     }
 
     /** The service took the e-mail. Also counts after the claim became unconfirmed. Null for an unknown id. */

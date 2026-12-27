@@ -290,12 +290,39 @@ it('leaves an e-mail to the shop that has its order when this one has none with 
     $this->orders->orders = [];
     ($this->run)();
 
-    expect($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => BuyerMail::RETRY, 'errorCode' => BuyerMail::ORDER_UNKNOWN, 'attempts' => 0]);
+    expect($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => null, 'errorCode' => BuyerMail::ORDER_UNKNOWN, 'attempts' => 0]);
 
+    // It stayed due, so the order in which the shops look does not matter.
     $this->orders->orders = $here;
-    Carbon::setTestNow(Carbon::now()->addSeconds(900));
     ($this->run)();
     expect($this->mails->find($mail->id)->status)->toBe(BuyerMail::SENT);
+});
+
+it('sends its own e-mails behind more than a batch of another shop', function () {
+    foreach (range(1, 60) as $n) {
+        ($this->issued)(($this->document)());
+    }
+    DB::table(BuyerMails::TABLE)->update(['local_id' => '99']);
+    Carbon::setTestNow(Carbon::now()->addSecond());
+    $own = ($this->issued)(($this->document)());
+
+    expect(($this->run)())->toBe(['sent' => 1, 'not_sent' => 60, 'unclear' => 0])->and($this->mails->find($own->id)->status)->toBe(BuyerMail::SENT);
+});
+
+it('knows that the payment came although the e-mail could not be prepared in between', function () {
+    $file = ($this->pdf)();
+    $id = ($this->document)(files: [$file]);
+    $mail = ($this->issued)($id, awaitsPayment: true);
+    $disk = $this->app->make('filesystem')->disk($file->disk);
+    $disk->put($file->path, '%PDF-1.7 two');
+    Carbon::setTestNow(Carbon::now()->addSeconds(BuyerMails::PAID_WAIT_SECONDS));
+    ($this->run)();
+    expect($this->mails->find($mail->id)->errorCode)->toBe('FILE_UNREADABLE');
+
+    $disk->put($file->path, '%PDF-1.7 one');
+    ($this->issued)($id);
+    ($this->run)();
+    expect($this->transport->messages)->toHaveCount(1)->and($this->transport->messages[0]->params['PAID'])->toBeTrue();
 });
 
 it('thanks for a payment that was told while the e-mail was prepared', function () {
