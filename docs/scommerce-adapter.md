@@ -650,7 +650,7 @@ shop takes the status back, the review closes by itself (sCommerce's event or th
 `capture` in `config/aFina.php` counts a paid status at once with the order's method, as earlier versions did. Captures
 made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,
 oldest first, a page of up to 200 at a time (`--after` takes the cursor it prints), so an accountant can compare them
-with the bank. It changes nothing.
+with the bank. The time is told in the time zone kept with the payment. It changes nothing.
 
 Earlier versions compared the day with the UTC day of the recording: money of 31 December entered at 00:30 on 1 January in
 Bratislava was counted on 1 January. `php artisan afina:scommerce:manual-days` lists money recorded by hand that is counted

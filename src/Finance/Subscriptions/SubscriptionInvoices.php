@@ -23,6 +23,8 @@ use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\Payments\TransactionJournal;
 use Elcreator\aFina\ServicePeriods\ServicePeriod;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -162,7 +164,8 @@ final class SubscriptionInvoices
             ->when($commerceSource !== null, static fn ($q) => $q->where('i.commerce_source', $commerceSource))
             ->orderBy('i.id')
             ->limit(max(1, min(500, $limit)))
-            ->get(['i.id', 'i.connection_id', 'i.invoice_ref', 'i.subscription_ref', 'p.uuid', 'p.environment', 'p.captured_minor', 'p.currency', 'p.created_at'])
+            ->get(['i.id', 'i.connection_id', 'i.invoice_ref', 'i.subscription_ref', 'p.uuid', 'p.environment', 'p.captured_minor', 'p.currency', 'p.created_at',
+                ...(DB::connection()->getSchemaBuilder()->hasColumns('afina_payments', ['created_ts', 'day_zone']) ? ['p.created_ts', 'p.day_zone'] : [])])
             ->map(static fn (object $r) => [
                 'id' => (int) $r->id,
                 'connection_id' => (string) $r->connection_id,
@@ -172,7 +175,7 @@ final class SubscriptionInvoices
                 'environment' => (string) $r->environment,
                 'amount_minor' => (int) $r->captured_minor,
                 'currency' => (string) $r->currency,
-                'paid_since' => Timestamp::format(Carbon::parse((string) $r->created_at)),
+                'paid_since' => Timestamp::format(EventTime::told($r, 'created_at')),
             ])->values()->all();
     }
 
@@ -255,9 +258,8 @@ final class SubscriptionInvoices
             'status' => PaymentStatus::CREATED,
             'remote_payment_id' => $fact->remotePaymentId,
             'create_operation_key' => $key,
-            'created_at' => $now,
             'updated_at' => $now,
-        ]);
+        ] + RowTimes::at('afina_payments', 'created_at', $now, true));
 
         $payment = DB::table('afina_payments')->where('create_operation_key', $key)->lockForUpdate()->first();
         DB::table(self::TABLE)->where('id', $row->id)->update(['payment_id' => $payment->id, 'subscription_ref' => $invoice->subscriptionRef, 'updated_at' => $now]);

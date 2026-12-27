@@ -1083,6 +1083,8 @@ final class Operations
             ...(Schema::hasColumn('afina_payments', 'cancel_requested_at') ? ['cancel_requested_at', 'cancel_requested_by', 'cancel_reason'] : []),
             ...(Schema::hasColumn('afina_payments', 'late_captured_at')
                 ? ['late_captured_at', 'late_capture_reviewed_at', 'late_capture_reviewed_by', 'late_capture_review', 'late_capture_review_reason'] : []),
+            ...array_intersect(['created_ts', 'late_captured_ts', 'late_capture_reviewed_ts', 'cancel_requested_ts', 'day_zone', 'day_zone_from'],
+                Schema::getColumnListing('afina_payments')),
         ]);
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
@@ -1126,13 +1128,13 @@ final class Operations
                 'can_cancel' => $p->status === 'pending' && $p->remote_payment_id !== null && $cancels?->cancellable((string) $p->provider) === true,
                 // An operator's cancel request: who, when and why (the first request).
                 'cancel' => ($p->cancel_requested_at ?? null) === null ? null : [
-                    'at' => self::time($p->cancel_requested_at),
+                    'at' => self::time(EventTime::told($p, 'cancel_requested_at')),
                     'by' => (string) $p->cancel_requested_by,
                     'reason' => SecretMask::redact((string) $p->cancel_reason, 500),
                 ],
                 // Money captured after the payment had failed (review source late_capture): the order may be paid twice.
                 'late_capture' => ($p->late_captured_at ?? null) === null ? null : [
-                    'at' => self::time($p->late_captured_at),
+                    'at' => self::time(EventTime::told($p, 'late_captured_at')),
                     'failure_outcome' => $p->failure_outcome === null ? null : (string) $p->failure_outcome,
                     'replaced' => $this->replacedAttempt($p),
                     // Open until reviewed; a later late capture clears the review stamp. The decision shown stays the last one.
@@ -1141,7 +1143,7 @@ final class Operations
                         'decision' => (string) $p->late_capture_review,
                         'by' => (string) $p->late_capture_reviewed_by,
                         'reason' => SecretMask::redact((string) $p->late_capture_review_reason, 500),
-                        'at' => self::time($p->late_capture_reviewed_at),
+                        'at' => self::time(EventTime::told($p, 'late_capture_reviewed_at')),
                     ],
                 ],
                 // Why it failed: a code of the provider; `source` create is a refused create(), fact a failure the provider reported.
@@ -1150,7 +1152,10 @@ final class Operations
                     'source' => $p->failure_fact_id === null ? 'create' : 'fact',
                     'at' => self::utc($p->failed_at),
                 ],
-                'created_at' => self::time($p->created_at),
+                'created_at' => self::time(EventTime::told($p, 'created_at')),
+                // The time zone of the payment, and whether it was recorded or assumed.
+                'zone' => $p->day_zone ?? null,
+                'zone_from' => $p->day_zone_from ?? null,
                 'updated_at' => self::time($p->updated_at),
                 'facts' => ($facts->get($p->id) ?? collect())->map(static fn (object $t) => [
                     'type' => (string) $t->type,

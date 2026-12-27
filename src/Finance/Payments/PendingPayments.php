@@ -15,6 +15,7 @@ use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 
@@ -87,7 +88,7 @@ final class PendingPayments
             ->whereIn('provider', $providers)
             // The first lookup waits until the payment is old enough; a scheduled one (a backoff, or a resolved capture
             // error asking again now) is due at its time.
-            ->where(fn ($q) => $q->where(fn ($q) => $q->whereNull('poll_next_at')->where('created_at', '<=', $now->copy()->subMinutes($this->firstAfterMinutes)))
+            ->where(fn ($q) => $q->where(fn ($q) => RowTimes::until($q->whereNull('poll_next_at'), 'afina_payments', 'created_at', $now->copy()->subMinutes($this->firstAfterMinutes)))
                 ->orWhere('poll_next_at', '<=', $now))
             ->orderByRaw('CASE WHEN poll_next_at IS NULL THEN 0 ELSE 1 END')
             ->orderBy('poll_next_at')

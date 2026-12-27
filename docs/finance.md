@@ -348,7 +348,8 @@ payment of such a provider would wait for ever, and the order could not be paid 
   conflict and the operator reloads the review. Late captures stored before this column are backfilled from the payment's last
   change. `afina.payment.list` and the Payments tab show the mark (`late_capture`: when, outcome, `replaced`, `open`
   and the review) and, for a pending or partially captured payment, its lookups (`poll`: `attempts` in a row that
-  changed nothing and `next_at`).
+  changed nothing and `next_at`). Times are in UTC; `zone` is the time zone kept with the payment and `zone_from` tells whether it was
+  `recorded` or `assumed`.
 - **Operator cancel.** A payment still open at a provider that implements the optional
   `Finance\Contracts\CancelsPayment` can be canceled by an operator, e.g. when the customer wants to pay another way
   or a PayPal order was never approved: Payments tab (*Cancel payment*) or `afina.payment.cancel`, with

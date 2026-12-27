@@ -31,6 +31,8 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -294,9 +296,8 @@ final class PaymentInitiator
                 'method_code' => $in->methodCode,
                 'status' => PaymentStatus::CREATED,
                 'create_operation_key' => $key,
-                'created_at' => $now,
                 'updated_at' => $now,
-            ]);
+            ] + RowTimes::at('afina_payments', 'created_at', $now, true));
         } catch (UniqueConstraintViolationException) {
             // A concurrent request for the same intent won; use its row.
         }
@@ -311,8 +312,14 @@ final class PaymentInitiator
      */
     private function refresh(object $latest): void
     {
-        if ($this->pending !== null && ($latest->pending_stage ?? null) === PaymentStatus::AWAITING_CUSTOMER
-            && Carbon::parse((string) $latest->created_at)->lte(Carbon::now()->subMinutes($this->pending->firstAfterMinutes()))) {
+        if ($this->pending === null || ($latest->pending_stage ?? null) !== PaymentStatus::AWAITING_CUSTOMER) {
+            return;
+        }
+
+        // The later moment: a checkout that may still be young is not replaced.
+        $created = EventTime::fixed($latest, 'created_at', EventTime::LATER);
+
+        if ($created !== null && $created <= Carbon::now()->subMinutes($this->pending->firstAfterMinutes())) {
             $this->pending->refresh((string) $latest->uuid, 60);
         }
     }

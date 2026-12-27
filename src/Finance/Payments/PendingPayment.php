@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Finance\Payments;
 
+use Elcreator\aFina\Support\EventTime;
+
 /** One payment still waiting for the provider, as PaymentQueries::pending() reads it; amounts in minor units. */
 final readonly class PendingPayment
 {
@@ -48,7 +50,8 @@ final readonly class PendingPayment
             (int) $p->amount_minor,
             (string) $p->currency,
             (string) $p->method_code,
-            $time($p->created_at) ?? new \DateTimeImmutable('@0'),
+            // The later moment where the row allows two: a payment never looks older than it is.
+            EventTime::fixed($p, 'created_at', EventTime::LATER) ?? new \DateTimeImmutable('@0'),
             (int) ($p->poll_attempts ?? 0),
             $time($p->poll_next_at ?? null),
         );

@@ -221,7 +221,7 @@ it('caps the pause between lookups and asks payments never looked up first', fun
     DB::table('afina_payments')->where('uuid', $old)->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 10:10:00']);
     Carbon::setTestNow('2026-12-06 10:15:00');
     $fresh = afinaPolledPay('902');
-    DB::table('afina_payments')->where('uuid', $fresh)->update(['created_at' => '2026-12-06 10:00:00']);
+    DB::table('afina_payments')->where('uuid', $fresh)->update(['created_at' => '2026-12-06 10:00:00', 'created_ts' => 1796551200]);
 
     $this->app->make(PendingPayments::class)->poll(1);
 
@@ -1018,3 +1018,23 @@ it('never leaves a stopped payment with a closed review when an operator decides
         ->and($row->capture_error_reviewed_at === null || $seen === $row->capture_error)->toBeTrue()
         ->and([$seen, (int) $row->capture_error_seq])->toBe(['capture_fact_conflict', 2]);
 });
+
+it('asks about a payment, and replaces its checkout, by its moment when the website moved', function (string $from, string $to) {
+    afinaSiteZone($from);
+
+    try {
+        $payment = afinaPolledPay();
+        afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::EXPIRED));
+        afinaSiteZone($to);
+        afinaAdvance(9 * 60);
+        $young = [$this->app->make(PendingPayments::class)->poll(), afinaPolledPay()];
+        afinaAdvance(60);
+        $due = afinaPolledPay();
+
+        expect($young)->toBe([0, $payment])
+            ->and($due)->not->toBe($payment)
+            ->and(afinaPolled()->asked)->toHaveCount(1);
+    } finally {
+        afinaSiteZone(null);
+    }
+})->with([['America/New_York', 'Pacific/Auckland'], ['Pacific/Auckland', 'America/New_York']]);
