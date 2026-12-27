@@ -71,8 +71,7 @@ final class BuyerDocuments
         $seen = ObservationStore::forDocuments($db, $ids);
         $corrected = $db->table('afina_document_links')->whereIn('document_id', $ids)->where('type', DocumentLink::DOCUMENT)->where('relation', 'corrects')
             ->orderByDesc('id')->pluck('target_id', 'document_id')->all();
-        $groups = [];
-        $groupOf = [];
+        $shown = [];
 
         foreach ($rows as $row) {
             $gone = array_filter($seen[(int) $row->id] ?? [], static fn (RecordedObservation $o) => $o->standing
@@ -84,9 +83,7 @@ final class BuyerDocuments
                 continue;
             }
 
-            $group = $groupOf[$corrected[$row->id] ?? ''] ?? (int) $row->id;
-            $groupOf[(string) $row->uuid] = $group;
-            $groups[$group][] = [
+            $shown[(string) $row->uuid] = [
                 'kind' => (string) $row->kind,
                 'number' => $row->number === null ? null : (string) $row->number,
                 'issue_date' => $row->issue_date === null ? null : substr((string) $row->issue_date, 0, 10),
@@ -94,6 +91,25 @@ final class BuyerDocuments
             ];
         }
 
-        return array_merge(...array_values($groups));
+        $under = [];
+
+        foreach ($rows as $row) {
+            if (isset($shown[(string) $row->uuid])) {
+                $parent = (string) ($corrected[$row->id] ?? '');
+                $under[isset($shown[$parent]) && $parent !== (string) $row->uuid ? $parent : ''][] = (string) $row->uuid;
+            }
+        }
+
+        // Each document, then what corrects it, then the next one.
+        $list = [];
+        $next = array_reverse($under[''] ?? []);
+
+        while ($next !== []) {
+            $id = array_pop($next);
+            $list[] = $shown[$id];
+            array_push($next, ...array_reverse($under[$id] ?? []));
+        }
+
+        return $list;
     }
 }

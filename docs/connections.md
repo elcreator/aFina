@@ -235,8 +235,9 @@ storing credentials is refused, and the scheduled `afina:finance-receipts` and `
 line until a key is there, as they do while the key file cannot be read by the cron user. A malformed key still makes
 them fail. Overview and `afina.health` (`secret`: `env`, `file`, `missing`, `unreadable` or `invalid`, as the web
 server sees it) show the state, never the key. To rotate, set the new key in
-`AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); values are rewritten
-under the new key when read or by the rotation run, after which the old key can be removed. Changing keys needs a
+`AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); then run
+`php artisan afina:secret:rotate`, which encrypts the stored credentials and document links with the new key. Remove the
+old key only after that, and once no payment webhook is waiting or quarantined: their stored bodies keep the old key. Changing keys needs a
 restart of long-running workers. All options are listed in the [Configuration reference](configuration.md).
 
 ## Video

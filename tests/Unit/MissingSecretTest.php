@@ -180,6 +180,7 @@ it('counts the encrypted payloads of Finance receipts once Finance registers', f
 
     expect(EncryptedColumns::all())->toMatchArray([
         'afina_connections' => ['credentials'],
+        'afina_documents' => ['buyer_url'],
         'afina_oauth_states' => ['verifier', 'pending_client'],
         'afina_finance_webhook_receipts' => ['payload'],
     ])->and(EncryptedColumns::anyStored(Illuminate\Support\Facades\DB::connection()))->toBeFalse();

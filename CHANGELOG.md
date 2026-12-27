@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `php artisan afina:secret:rotate` encrypts stored credentials and document links with the current key, so that a key in
+  `AFINA_SECRET_PREVIOUS` can be removed ([Secrets](docs/connections.md#secrets)). The docs named such a run, but no command did it.
 - Added: a legal document keeps the link its buyer may open without a login, such as the public page of an invoice.
   A package sets it with `DocumentRegistry::setBuyerLink()`, and a shop template lists the documents of an order with
   `SCommerce\BuyerDocuments` ([order page and e-mail](docs/scommerce-adapter.md#your-invoice-on-the-order-page-and-in-e-mails)). Whoever has the link can open

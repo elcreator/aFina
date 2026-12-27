@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Documents;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Illuminate\Container\Container;
+use Illuminate\Database\Connection;
 
 /**
  * The address where the buyer opens a legal document without a login (`afina_documents.buyer_url`). Whoever has it can
@@ -52,6 +53,39 @@ final class BuyerLink
         } catch (CryptException) {
             return null;
         }
+    }
+
+    /**
+     * Encrypts the links of a previous key with the current one, so that the previous can be removed.
+     *
+     * @return array{rewritten: int, current: int, unreadable: list<string>} unreadable: ids of documents, left as they are
+     */
+    public static function rotate(Connection $db): array
+    {
+        $report = ['rewritten' => 0, 'current' => 0, 'unreadable' => []];
+
+        if (!$db->getSchemaBuilder()->hasColumn('afina_documents', self::COLUMN)) {
+            return $report;
+        }
+
+        $crypt = self::crypt();
+        $db->table('afina_documents')->select(['id', 'uuid', self::COLUMN])->whereNotNull(self::COLUMN)
+            ->chunkById(500, static function ($rows) use ($db, $crypt, &$report) {
+                foreach ($rows as $row) {
+                    [$stored, $context] = [(string) $row->{self::COLUMN}, self::context((string) $row->uuid)];
+
+                    try {
+                        // Only the value that was read: a link replaced or erased meanwhile stays so.
+                        $rewritten = $crypt->needsRotation($stored, $context) && $db->table('afina_documents')->where('id', $row->id)
+                            ->where(self::COLUMN, $stored)->update([self::COLUMN => $crypt->rotate($stored, $context)]) === 1;
+                        $report[$rewritten ? 'rewritten' : 'current']++;
+                    } catch (CryptException) {
+                        $report['unreadable'][] = (string) $row->uuid;
+                    }
+                }
+            });
+
+        return $report;
     }
 
     private static function context(string $documentId): string

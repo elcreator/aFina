@@ -20,6 +20,9 @@ use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\BuyerDocuments;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Console\SecretRotateCommand;
+use Elcreator\aFina\Security\Crypt;
 use Illuminate\Support\Facades\DB;
 
 /** The link a buyer opens a document with: kept with the document, given to the shop page of that order only. */
@@ -137,6 +140,34 @@ it('lists a correction right after the invoice it corrects', function () {
     afinaDocRegistry()->setBuyerLink($first, null);
 
     expect(($this->numbers)())->toBe(['FA-2', 'CN-1']);
+});
+
+it('lists the correction of a correction right after that one', function () {
+    $corrects = static fn (string $id): array => ['kind' => LegalDocument::CREDIT_NOTE, 'links' => [DocumentLink::order('scommerce', '42'), DocumentLink::document($id, 'corrects')]];
+    $invoice = ($this->linked)('FA-1');
+    $first = ($this->linked)('CN-1', ...$corrects($invoice));
+    ($this->linked)('CN-2', ...$corrects($invoice));
+    ($this->linked)('CN-3', ...$corrects($first));
+
+    expect(($this->numbers)())->toBe(['FA-1', 'CN-1', 'CN-3', 'CN-2']);
+});
+
+it('keeps the links when the secret key is rotated and the old one removed', function () {
+    [$old, $new] = [Crypt::generateKey(), Crypt::generateKey()];
+    $use = fn (Crypt $crypt) => $this->app->instance(Crypt::class, $crypt);
+    $use(new Crypt($old));
+    ($this->linked)('FA-1');
+    $lost = ($this->linked)('FA-2');
+    DB::table('afina_documents')->where('uuid', $lost)->update(['buyer_url' => 'afn1:' . base64_encode(random_bytes(40))]);
+    $use(new Crypt($new, [$old]));
+    $run = fn (): array => afinaRunCommand(new SecretRotateCommand(), [], new ConnectionRepository($this->app->make(Crypt::class)));
+    [$code, $output] = $run();
+    $use(new Crypt($new));
+
+    expect($code)->toBe(1)
+        ->and($output)->toContain('document links: 1 rewritten, 0 already current.')->toContain($lost)
+        ->and(($this->numbers)())->toBe(['FA-1'])
+        ->and($run()[1])->toContain('document links: 0 rewritten, 1 already current.');
 });
 
 it('puts the link into no event, delivery, log, agent answer or export', function () {

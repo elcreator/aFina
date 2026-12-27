@@ -287,4 +287,4 @@ See [Secrets](connections.md#secrets).
 | --- | --- | --- | --- |
 | `AFINA_SECRET` | environment | none | The key that encrypts credentials, also the key of the hashes of subject references. Missing: fails closed. |
 | `core/custom/afina.secret` | key file | created by `migrate` | The same key as 32 random bytes in base64 or hex, used when `AFINA_SECRET` is not set. `php artisan migrate` (or later `php artisan afina:secret:create`) creates it when no key is configured and no encrypted values are stored; it never overwrites one. |
-| `AFINA_SECRET_PREVIOUS` | environment | none | Old keys to read while rotating, comma-separated, at most three. |
+| `AFINA_SECRET_PREVIOUS` | environment | none | Old keys to read while rotating, comma-separated, at most three. `php artisan afina:secret:rotate` encrypts the stored values with the current key ([Secrets](connections.md#secrets)). |

@@ -13,6 +13,7 @@ final class EncryptedColumns
     /** @var array<string, array<string, true>> */
     private static array $columns = [
         'afina_connections' => ['credentials' => true],
+        'afina_documents' => ['buyer_url' => true],
         'afina_oauth_states' => ['verifier' => true, 'pending_client' => true],
     ];
 
