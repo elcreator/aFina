@@ -80,9 +80,18 @@ change of the zone cannot end the lease early only if the package writes both co
   `2027_01_20_000002_add_afina_finance_receipt_lease_seconds`. Until they ran, no
   service gets an order to issue for (`ISSUER_NOT_READY`), payment webhook receipts are stored but not processed, and a connection
   cannot be deleted or its polling handed over. They name the rows of the repeated hour in the log; the later moment counts for them.
+- **Refund requests** keep when they were made and decided the same way (`created_ts`, `decided_ts` of `afina_refund_requests`),
+  with the zone of the request in `day_zone`: migration `2027_01_21_000001_add_afina_finance_refund_request_seconds`. Until it
+  ran, requests work as before.
+- **Orders of the shop** store their creation time without a zone. aFina keeps the one it first recorded an order with, and the shop's
+  own text of it to notice an edit (migration `2027_01_21_000002_add_afina_source_state_local_created_at`), so the change
+  publishes nothing and does not choose another document service. An erasure removes that time with the order's
+  stored copy; such an order is read in the website's zone of now again.
 - **Not covered.** These still use the website's local time, so a change of the zone moves them by the difference:
   - The claim of a connector webhook (`afina_webhook_receipts`, counted from `updated_at`). After a move to the east a webhook that is still
     being processed can be started a second time. Change the zone while no webhook is being processed.
+  - When aFina wrote the record of a document (`created_at`, `updated_at`), waived its deadline or erased its personal data
+    (`waived_at`, `restricted_at`, `erased_at`). Only what is shown moves; issue dates, statuses and deadlines are kept in UTC.
   - Times of the next attempt or check (`next_at`, `available_at`, `poll_next_at`, `recover_next_at` and the like). They come early or late.
 
 ## Background jobs

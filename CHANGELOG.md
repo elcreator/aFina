@@ -33,6 +33,21 @@
   migrations `2027_01_20_000001_add_afina_claim_and_poll_lease_seconds` and
   `2027_01_20_000002_add_afina_finance_receipt_lease_seconds`; until they ran, no service issues documents and payment webhook
   receipts wait. [What is not covered](docs/operations.md#a-change-of-the-websites-time-zone) is listed in the docs.
+- Fixed: `RefundRequested`, `RefundRequestDecided` and the list of refund requests could tell a time an hour off in the hour the clocks
+  repeat in autumn, or off by the difference after a change of the website's time zone. Both times are kept as UTC seconds too
+  (`created_ts`, `decided_ts` of `afina_refund_requests`), with the zone of the request (`day_zone`). **Upgrade:** run migration
+  `2027_01_21_000001_add_afina_finance_refund_request_seconds`; until it ran, requests work as before. Published events stay.
+  A waiting request of the repeated hour that has no seconds is counted as old by the zone of the request, as its age is shown,
+  and a change of the clocks no longer moves that count by an hour.
+- Fixed: when aFina recorded or last changed a document, when its deadline was waived, when its personal data was erased and when a later reading was
+  recorded were told off by the website's difference from UTC, one or two hours in Bratislava. No stored value is changed.
+- Fixed: after a change of the website's time zone an unchanged order was published again as `OrderUpdated` with another creation time, which
+  could also choose another version of the document service rules. An order keeps the creation time it was first recorded with, unless
+  that time is edited in the shop, which is published as before. **Upgrade:** run migration
+  `2027_01_21_000002_add_afina_source_state_local_created_at`; until it ran, such an edit alone is not seen.
+- Fixed: `OrderQuery` with a period that begins or ends in the hour the clocks repeat could leave out orders of that hour. After a change of the
+  website's time zone the period follows the creation time an order keeps.
+- Added: `EventTime::told()`, `Timestamp::fromLocal()`, `OrderSnapshot::withCreatedAt()` and `OrderIngest::recorded()`.
 - Added: `EventTime::columns()` and `EventTime::maybePassed()` write and query a moment kept in both columns, `EventTime::fixed()` reads
   a deadline by its seconds alone, and
   `Operations\OperationTimes` reads the times of an operation.

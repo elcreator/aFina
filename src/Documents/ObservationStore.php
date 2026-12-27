@@ -330,7 +330,7 @@ final class ObservationStore
     private static function hydrate(object $row, bool $standing): RecordedObservation
     {
         return new RecordedObservation((string) $row->uuid, (string) $row->kind, self::decode($row->data), (string) $row->source, (string) self::time($row->seen_at),
-            self::time($row->occurred_at), (string) self::time($row->created_at), $row->actor, $row->reason, $row->evidence_kind, $row->evidence, $row->reconciliation_id,
+            self::time($row->occurred_at), (string) Timestamp::fromLocal($row->created_at), $row->actor, $row->reason, $row->evidence_kind, $row->evidence, $row->reconciliation_id,
             (bool) $row->applied, $standing);
     }
 
