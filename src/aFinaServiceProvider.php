@@ -393,6 +393,9 @@ class aFinaServiceProvider extends ServiceProvider
         Setup\SetupServices::register($this->app);
         $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(IssuerReviews::KEY) === null
             && $sources->add(new IssuerReviews($app->make(DocumentIssuers::class), $app->make(IssuerRegistry::class), $app->bound('translator') ? $app->make('translator') : null)));
+        $this->app->singleton(BuyerMail\BuyerMailSenders::class);
+        $this->app->singleton(BuyerMail\BuyerMailSetting::class);
+        $this->app->singleton(BuyerMail\BuyerMails::class);
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.documents', []),
             $app->make(EventPublisher::class),
@@ -440,6 +443,7 @@ class aFinaServiceProvider extends ServiceProvider
             $kinds->add(new Settings\Kinds\MappingSettingKind($app, $app->make(MappingRepository::class)));
             $kinds->add($app->make(IssuerRuleSetting::class));
             $kinds->add($app->make(Periods\AgentNoticeSetting::class));
+            $kinds->add($app->make(BuyerMail\BuyerMailSetting::class));
 
             return $kinds;
         });
