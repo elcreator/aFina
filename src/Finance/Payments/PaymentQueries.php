@@ -9,6 +9,8 @@ use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\TreatmentDecisions;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
@@ -47,7 +49,8 @@ final class PaymentQueries
             ->when($orderLocalType !== null, static fn ($q) => $q->where('order_local_type', $orderLocalType))
             ->orderByDesc('id')->limit(max(1, min(self::MAX_LIMIT, $limit)))->offset(max(0, $offset))
             ->get(['id', 'uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
-                'status', 'captured_minor', 'refunded_minor', 'created_at', 'remote_payment_id', 'pending_stage', 'method_code']);
+                'status', 'captured_minor', 'refunded_minor', 'created_at', 'remote_payment_id', 'pending_stage', 'method_code',
+                ...($this->db()->getSchemaBuilder()->hasColumns('afina_payments', ['created_ts', 'day_zone']) ? ['created_ts', 'day_zone'] : [])]);
         // Only a source inside the shop, which has no connection, gives a treatment.
         $treatments = TreatmentDecisions::ofPayments($rows->where('connection_id', '')->map(static fn (object $p) => (int) $p->id)->values()->all(), $this->connection);
 
@@ -64,7 +67,7 @@ final class PaymentQueries
                 (string) $p->status,
                 (int) $p->captured_minor,
                 (int) $p->refunded_minor,
-                $p->created_at === null ? null : Carbon::parse((string) $p->created_at)->utc()->toImmutable(),
+                EventTime::told($p, 'created_at'),
                 $p->remote_payment_id === null ? null : (string) $p->remote_payment_id,
                 PaymentStatus::stage((string) $p->status, $p->pending_stage),
                 (string) $p->method_code === '' ? null : (string) $p->method_code,
@@ -88,9 +91,9 @@ final class PaymentQueries
             return [];
         }
 
-        return $this->db()->table('afina_payments')
-            ->where('connection_id', $connectionId)->where('status', PaymentStatus::PENDING)
-            ->where('created_at', '<=', Carbon::now()->subMinutes(max(0, $olderThanMinutes)))
+        $pending = $this->db()->table('afina_payments')->where('connection_id', $connectionId)->where('status', PaymentStatus::PENDING);
+
+        return RowTimes::until($pending, 'afina_payments', 'created_at', Carbon::now()->subMinutes(max(0, $olderThanMinutes)))
             ->when($stage !== null, static fn ($q) => $q->where('pending_stage', $stage))
             ->orderBy('id')->limit(max(1, min(self::MAX_LIMIT, $limit)))->offset(max(0, $offset))
             ->get()->map(static fn (object $p) => PendingPayment::fromRow($p))->values()->all();

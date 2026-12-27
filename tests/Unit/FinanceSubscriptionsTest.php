@@ -1519,3 +1519,18 @@ it('reads subscriptions.trialing_as_active from the configuration through the Fi
     expect($states->find($this->connection->id(), 'sub_1')->status)->toBe('trialing')
         ->and(afinaSubsEvents(SubscriptionContract::CHANGED)[0]->payload['status'])->toBe('trialing');
 });
+
+it('tells since when an invoice is paid by its moment when the website moved', function () {
+    Carbon::setTestNow('2026-12-31T23:30:00Z');
+    afinaSiteZone('Europe/Bratislava');
+
+    try {
+        afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+        afinaSiteZone('Pacific/Auckland');
+
+        expect(afinaSubsInvoices()->held()[0]['paid_since'])->toBe('2026-12-31T23:30:00.000Z')
+            ->and(afinaSubsPayment())->toMatchObject(['day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'recorded']);
+    } finally {
+        afinaSiteZone(null);
+    }
+});

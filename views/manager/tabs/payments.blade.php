@@ -186,7 +186,7 @@
                 </h3>
                 <p class="af-small af-muted">
                     {{ $p['provider'] }} · <span class="af-badge {{ $p['environment'] === 'live' ? 'is-ok' : '' }}">{{ $p['environment'] }}</span> · {{ $p['kind'] }}@if($p['method'] !== '') · {{ $p['method'] }}@endif
-                    · {{ $ui->time($p['created_at']) }}
+                    · {{ $ui->time($p['created_at']) }}@if(($p['zone'] ?? null) !== null) ({{ $p['zone'] }})@endif
                     @if($p['remote_payment_id']) · {{ $ui->t('ui_remote_id') }} <code>{{ $p['remote_payment_id'] }}</code>@endif
                 </p>
                 @if($p['late_capture'] ?? null)

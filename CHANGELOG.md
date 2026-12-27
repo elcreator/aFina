@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed: after a change of the website's time zone a payment was told at another time, its late capture and capture error reviews were
+  counted and ordered by it, and a payment still waiting for the customer looked older or younger than it was, so it could be looked up,
+  or its checkout replaced, too early. When a payment was opened, captured late, stopped by a capture error, asked to be canceled and
+  reviewed is also kept as UTC seconds (`created_ts`, `late_captured_ts`, `late_capture_reviewed_ts`, `capture_error_ts`,
+  `cancel_requested_ts`), with its zone (`day_zone`). `afina.payment.list` and the Payments tab tell it as `zone` and `zone_from`, and
+  `afina:scommerce:paid-status` prints its time in that zone. No event changes. **Upgrade:** with the workers stopped, run migration
+  `2027_01_25_000001_add_afina_finance_payment_times`; until it ran, payments work as before.
 - Added: `php artisan afina:secret:rotate` encrypts stored credentials and document links with the current key, a step
   before a key in `AFINA_SECRET_PREVIOUS` is removed; what else needs the old key is in [Secrets](docs/connections.md#secrets). The docs named such a run, but no command did it.
 - Added: a legal document keeps the link its buyer may open without a login, such as the public page of an invoice.

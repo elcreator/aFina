@@ -23,7 +23,7 @@ class PaidStatusCommand extends Command
         $page = $this->laravel->make(ManualMoney::class)->earlier((int) $this->option('limit'), max(0, (int) $this->option('after')));
 
         if ($page['rows'] !== []) {
-            $this->table(['Payment', 'Order', 'Ledger row', 'Amount', 'Method', 'Counted at'], array_map('array_values', $page['rows']));
+            $this->table(['Payment', 'Order', 'Ledger row', 'Amount', 'Method', 'Counted at', 'Time zone', 'Zone from'], array_map('array_values', $page['rows']));
         }
 
         $this->info('[afina:scommerce:paid-status] ' . count($page['rows']) . ' listed.' . ($page['next'] !== null ? " Next page: --after={$page['next']}" : ''));

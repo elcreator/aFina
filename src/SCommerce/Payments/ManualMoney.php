@@ -302,14 +302,16 @@ final class ManualMoney
      * Captures made from a paid status before it waited for a decision (or while `scommerce.paid_status` is `capture`),
      * oldest first, read-only: what an accountant compares with the bank. Reads at most 500 captures a call.
      *
-     * @return array{rows: list<array{payment: string, order: string, ledger_row: int, amount: string, method: string, captured_at: string}>, next: int|null}
+     * @return array{rows: list<array{payment: string, order: string, ledger_row: int, amount: string, method: string, captured_at: string, zone: string, zone_from: string|null}>, next: int|null}
+     *         captured_at: the local time of `zone`, the time zone kept with the payment
      *         next: the cursor of the following page, null at the end
      */
     public function earlier(int $limit = 50, int $after = 0): array
     {
         $limit = max(1, min(200, $limit));
         $payments = DB::table('afina_payments')->where('provider', ShopPayments::SOURCE)->where('connection_id', '')->where('id', '>', $after)
-            ->where('remote_payment_id', 'like', 'ledger:%')->orderBy('id')->limit(500)->get(['id', 'uuid', 'order_local_id', 'amount_minor', 'currency', 'method_code', 'remote_payment_id', 'created_at']);
+            ->where('remote_payment_id', 'like', 'ledger:%')->orderBy('id')->limit(500)->get(['id', 'uuid', 'order_local_id', 'amount_minor', 'currency', 'method_code', 'remote_payment_id', 'created_at',
+                ...(Schema::hasColumns('afina_payments', ['created_ts', 'day_zone', 'day_zone_from']) ? ['created_ts', 'day_zone', 'day_zone_from'] : [])]);
         $decided = $this->installed() ? DB::table(self::TABLE)->where('kind', '!=', self::REFUND)->whereIn('payment_uuid', $payments->pluck('uuid')->all())->pluck('payment_uuid')->all() : [];
         $rows = DB::table('s_order_payments')->whereIn('id', $payments->map(static fn ($p) => (int) substr((string) $p->remote_payment_id, 7))->all())
             ->get(['id', 'metadata'])->keyBy('id');
@@ -321,9 +323,11 @@ final class ManualMoney
             $row = $rows->get((int) substr((string) $payment->remote_payment_id, 7));
 
             if ($row !== null && !in_array($payment->uuid, $decided, true) && self::paidFlag($row)) {
+                $zone = EventTime::zoneOf($payment);
                 $found[] = ['payment' => (string) $payment->uuid, 'order' => (string) $payment->order_local_id, 'ledger_row' => (int) $row->id,
                     'amount' => (new Money((int) $payment->amount_minor, (string) $payment->currency))->toDecimalString() . ' ' . $payment->currency,
-                    'method' => (string) $payment->method_code, 'captured_at' => (string) $payment->created_at];
+                    'method' => (string) $payment->method_code, 'captured_at' => (string) EventTime::told($payment, 'created_at')?->setTimezone(new \DateTimeZone($zone))->format('Y-m-d H:i:s'),
+                    'zone' => $zone, 'zone_from' => ($payment->day_zone_from ?? null) === null ? null : (string) $payment->day_zone_from];
             }
 
             if (count($found) === $limit) {

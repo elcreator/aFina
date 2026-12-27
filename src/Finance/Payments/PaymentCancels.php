@@ -28,6 +28,7 @@ use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFina\Payments\PaymentCancelException;
 use Elcreator\aFina\Payments\PaymentCancellations;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -105,8 +106,7 @@ final class PaymentCancels implements PaymentCancellations
                 }
 
                 // Audit of the request that is sent; each call is logged by the caller.
-                DB::table('afina_payments')->where('id', $payment->id)->whereNull('cancel_requested_at')->update([
-                    'cancel_requested_at' => Carbon::now(),
+                DB::table('afina_payments')->where('id', $payment->id)->whereNull('cancel_requested_at')->update(RowTimes::at('afina_payments', 'cancel_requested_at', Carbon::now()) + [
                     'cancel_requested_by' => mb_substr($actorId, 0, 191),
                     'cancel_reason' => mb_substr($reason, 0, 2000),
                 ]);

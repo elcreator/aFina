@@ -24,6 +24,7 @@ use Elcreator\aFina\Finance\Refunds\RefundClaims;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Hooks\SoftEvents;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -376,8 +377,7 @@ final class PaymentJournal
             || ($payment->failure_code ?? null) !== null || ($payment->late_captured_at ?? null) !== null) {
             self::capturedAfterFailure($payment);
             // Opens (again) its LateCaptures review; clearing the stamp, not comparing times, so a capture in the second of a decision reopens it.
-            $extra['late_captured_at'] = $now;
-            $extra['late_capture_reviewed_at'] = null;
+            $extra += RowTimes::at('afina_payments', 'late_captured_at', $now) + RowTimes::at('afina_payments', 'late_capture_reviewed_at', null);
         }
 
         $this->advance(

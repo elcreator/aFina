@@ -20,6 +20,7 @@ use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -222,6 +223,9 @@ final class InternalPayments
             OrderMoneyLock::take($capture->environment, $capture->commerceSource, $capture->orderLocalType, $capture->orderLocalId);
         }
 
+        $created = RowTimes::at('afina_payments', 'created_at', $now, true);
+        $zone = EventTime::zone($capture->dayZone, $capture->dayZoneAssumed ? EventTime::ASSUMED : EventTime::RECORDED);
+
         DB::table('afina_payments')->insert([
             'uuid' => (string) Str::uuid(),
             'connection_id' => '',
@@ -241,9 +245,8 @@ final class InternalPayments
             'captured_minor' => $money->amount_minor,
             'remote_payment_id' => $capture->reference,
             'create_operation_key' => $key,
-            'created_at' => $now,
             'updated_at' => $now,
-        ]);
+        ] + (isset($created['day_zone']) ? $zone : []) + $created);
 
         $payment = DB::table('afina_payments')->where('create_operation_key', $key)->first();
         $transaction = (object) ([
@@ -277,7 +280,7 @@ final class InternalPayments
             'correlation_id' => $context->correlationId,
             'causation_id' => $context->causationId,
             'event_id' => $eventId,
-        ], EventTime::zone($capture->dayZone, $capture->dayZoneAssumed ? EventTime::ASSUMED : EventTime::RECORDED));
+        ], $zone);
 
         if ($capture->treatment?->role === CaptureTreatment::REVIEW) {
             TreatmentDecisions::ask((int) $payment->id, $now);

@@ -7,6 +7,8 @@ use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -14,7 +16,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Review source `capture_error`: a payment whose capture answer could not be recorded (`afina_payments.capture_error`,
  * such as capture_fact_conflict), so neither the capture sweep nor an approval captures it any more. Each new error
- * (from none, or another code) stamps `capture_error_at`, counts `capture_error_seq` and clears the review stamp, so
+ * (from none, or another code) stamps `capture_error_at` and its seconds, counts `capture_error_seq` and clears the review stamp, so
  * a closed review opens again; the same code written again (a later lookup) changes nothing.
  */
 final class CaptureErrors implements ReviewSource
@@ -39,9 +41,14 @@ final class CaptureErrors implements ReviewSource
         $new = '(capture_error IS NULL OR capture_error <> ' . $pdo->quote($code) . ')';
         $case = static fn (string $then, string $column) => DB::raw("CASE WHEN $new THEN $then ELSE $column END");
 
+        $stamp = [];
+
+        foreach (RowTimes::at('afina_payments', 'capture_error_at', $now) as $column => $value) {
+            $stamp[$column] = $case(is_int($value) ? (string) $value : $pdo->quote($value->format($payment->getGrammar()->getDateFormat())), $column);
+        }
+
         // capture_error comes last: MySQL evaluates SET left to right, so the CASEs must still see the old code.
-        return $payment->update([
-            'capture_error_at' => $case($pdo->quote($now->format($payment->getGrammar()->getDateFormat())), 'capture_error_at'),
+        return $payment->update($stamp + [
             'capture_error_seq' => $case('capture_error_seq + 1', 'capture_error_seq'),
             'capture_error_reviewed_at' => $case('NULL', 'capture_error_reviewed_at'),
             'capture_due_at' => null,
@@ -62,13 +69,14 @@ final class CaptureErrors implements ReviewSource
 
     public function openCount(?\DateTimeInterface $since = null): int
     {
-        return $this->query()->when($since !== null, static fn ($q) => $q->where('capture_error_at', '>=', Carbon::instance($since)))->count();
+        return $this->query()->when($since !== null, static fn ($q) => RowTimes::since($q, 'afina_payments', 'capture_error_at', $since))->count();
     }
 
     public function open(int $page, array $filters = []): array
     {
-        return $this->query()->when(isset($filters['code']), static fn ($q) => $q->where('capture_error', $filters['code']))
-            ->orderBy('capture_error_at')->orderBy('id')->offset((max(1, $page) - 1) * self::PAGE_SIZE)->limit(self::PAGE_SIZE)
+        return RowTimes::oldestFirst($this->query(), 'afina_payments', 'capture_error_at')
+            ->when(isset($filters['code']), static fn ($q) => $q->where('capture_error', $filters['code']))
+            ->orderBy('id')->offset((max(1, $page) - 1) * self::PAGE_SIZE)->limit(self::PAGE_SIZE)
             ->get()->map(fn ($p) => $this->item($p))->all();
     }
 
@@ -82,7 +90,7 @@ final class CaptureErrors implements ReviewSource
     {
         DB::transaction(function () use ($id, $actor, $reason) {
             $code = DB::table('afina_payments')->where('uuid', explode(self::SEEN, $id, 2)[0])->value('capture_error');
-            $payment = $this->close('retried', $id, $actor, $reason, ['capture_error' => null, 'capture_error_at' => null], $code);
+            $payment = $this->close('retried', $id, $actor, $reason, ['capture_error' => null] + RowTimes::at('afina_payments', 'capture_error_at', null), $code);
 
             if (!in_array($payment->status, [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED], true)) {
                 return;
@@ -149,7 +157,7 @@ final class CaptureErrors implements ReviewSource
             $p->uuid . self::SEEN . (int) $p->capture_error_seq,
             $code,
             $p->order_local_id === '' ? 'payment:' . $p->uuid : 'order:' . $p->order_local_id,
-            Carbon::parse((string) ($p->capture_error_at ?? $p->updated_at)),
+            EventTime::told($p, 'capture_error_at') ?? Carbon::parse((string) $p->updated_at),
             $this->text('review_capture_error_title', ['amount' => $money, 'reason' => $why], 'A capture of :amount was not recorded: :reason'),
             $this->text('review_capture_error_remedy', [],
                 'Check the payment at the provider. Resolve retries the capture and the status lookup once the cause is fixed; dismiss leaves the payment stopped.'),

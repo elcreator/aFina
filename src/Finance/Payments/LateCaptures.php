@@ -7,6 +7,8 @@ use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
+use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Support\Facades\DB;
 
@@ -54,7 +56,7 @@ final class LateCaptures implements ReviewSource
 
     public function openCount(?\DateTimeInterface $since = null): int
     {
-        return $this->query()->when($since !== null, static fn ($q) => $q->where('late_captured_at', '>=', Carbon::instance($since)))->count();
+        return $this->query()->when($since !== null, static fn ($q) => RowTimes::since($q, 'afina_payments', 'late_captured_at', $since))->count();
     }
 
     public function open(int $page, array $filters = []): array
@@ -69,7 +71,7 @@ final class LateCaptures implements ReviewSource
         $skip = (max(1, $page) - 1) * self::PAGE_SIZE;
 
         // The code depends on later attempts, so a code filter is applied while reading in chunks.
-        $this->query()->orderBy('late_captured_at')->orderBy('id')->chunk(200, function ($rows) use (&$items, &$skip, $code) {
+        RowTimes::oldestFirst($this->query(), 'afina_payments', 'late_captured_at')->orderBy('id')->chunk(200, function ($rows) use (&$items, &$skip, $code) {
             foreach ($rows as $p) {
                 $item = $this->item($p);
 
@@ -107,12 +109,10 @@ final class LateCaptures implements ReviewSource
 
     private function close(string $how, string $id, string $actor, string $reason): void
     {
-        $now = Carbon::now();
         // The id carries the captured amount the operator saw: a decision made before a later capture closes nothing.
         [$uuid, $seen] = str_contains($id, self::SEEN) ? explode(self::SEEN, $id, 2) : [$id, ''];
         // One conditional update: of two operators closing it at once, only one wins.
-        $closed = ctype_digit($seen) ? $this->query()->where('uuid', $uuid)->where('captured_minor', (int) $seen)->update([
-            'late_capture_reviewed_at' => $now,
+        $closed = ctype_digit($seen) ? $this->query()->where('uuid', $uuid)->where('captured_minor', (int) $seen)->update(RowTimes::at('afina_payments', 'late_capture_reviewed_at', Carbon::now()) + [
             'late_capture_reviewed_by' => mb_substr($actor, 0, 191),
             'late_capture_review' => $how,
             'late_capture_review_reason' => mb_substr($reason, 0, 2000),
@@ -139,7 +139,7 @@ final class LateCaptures implements ReviewSource
             $p->uuid . self::SEEN . (int) $p->captured_minor,
             $replaced ? self::AFTER_REPLACE : self::AFTER_FAILURE,
             $p->order_local_id === '' ? 'payment:' . $p->uuid : 'order:' . $p->order_local_id,
-            Carbon::parse((string) $p->late_captured_at),
+            EventTime::told($p, 'late_captured_at'),
             $this->text($replaced ? 'review_late_capture_replaced' : 'review_late_capture_failed', ['amount' => $money],
                 $replaced ? 'Money arrived for a replaced payment attempt: :amount' : 'Money arrived for a failed payment: :amount'),
             $this->text('review_late_capture_remedy', [],

@@ -2419,11 +2419,13 @@ it('lists captures counted from a paid status earlier, a bounded page at a time 
     $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $receipt['payment']]]);
     $second = afinaPaidFlagRow(afinaBridgeOrder(), 'bulk');
     $money = $this->app->make(ManualMoney::class);
+    DB::table('afina_payments')->update(['created_ts' => 1798759800, 'day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'recorded']);
     $page = $money->earlier(1);
     $rest = $money->earlier(50, (int) $page['next']);
 
     expect(array_column($page['rows'], 'ledger_row'))->toBe([$first])
-        ->and($page['rows'][0])->toMatchArray(['amount' => '49.90 EUR', 'method' => 'manual'])
+        ->and($page['rows'][0])->toMatchArray(['amount' => '49.90 EUR', 'method' => 'manual',
+            'captured_at' => '2027-01-01 00:30:00', 'zone' => 'Europe/Bratislava', 'zone_from' => 'recorded'])
         ->and($page['next'])->not->toBeNull()
         ->and(array_column($rest['rows'], 'ledger_row'))->toBe([$second])
         ->and($rest['next'])->toBeNull()
