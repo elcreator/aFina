@@ -361,6 +361,23 @@ describe('an order of the shop', function () {
             ->and(($this->ids)(new OrderQuery(createdBefore: $between)))->toBe([]);
     });
 
+    it('is found by the edited time also when that is one day away', function (string $zone, string $edited, ?string $moved) {
+        afinaSiteZone($zone);
+        ($this->order)(1, '2027-01-10 12:00:00');
+        $this->ingest->ingest($this->adapter->row('1'));
+        DB::table('s_orders')->update(['created_at' => $edited]);
+        afinaSiteZone($moved ?? $zone);
+        $day = new DateTimeImmutable(substr($edited, 0, 10) . ' 00:00:00', new DateTimeZone($moved ?? $zone));
+
+        expect(($this->ids)(new OrderQuery(createdFrom: $day, createdBefore: $day->modify('+1 day'))))->toBe(['1']);
+    })->with([
+        'back, east of UTC' => ['Europe/Bratislava', '2027-01-09 12:00:00', null],
+        'on, west of UTC' => ['America/New_York', '2027-01-11 12:00:00', null],
+        'back, far east' => ['Pacific/Auckland', '2027-01-09 12:00:00', null],
+        'on, far west' => ['Pacific/Honolulu', '2027-01-11 12:00:00', null],
+        'back, and the website moved' => ['Europe/Bratislava', '2027-01-09 12:00:00', 'America/New_York'],
+    ]);
+
     it('keeps an exact period outside the repeated hour', function () {
         afinaSiteZone('Europe/Bratislava');
         ($this->order)(1, '2026-12-31 23:59:59');
