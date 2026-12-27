@@ -72,6 +72,12 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   and links to the document, the connection or the review; the tab shows how many duties are outstanding. With
   `afina_manage`, *Done by hand* records that a person did a duty outside aFina, with a reason and the evidence, and
   *Reopen* takes it back. See [Obligations](obligations.md).
+- **E-mail**: per purpose (invoice, proforma, correction, thank you) whether buyers get it and who sends, live and test
+  apart; what each connected service can send, with warnings (a connector outside aFina's control, a chosen service that
+  cannot send, orders that are never e-mailed, an empty site sender address); and aFina's texts per purpose and language in
+  the CMS's editor (a plain textarea without one), with placeholders, a sample preview, the default text back and a test
+  e-mail that goes only to the signed-in manager's own address. Changes go through the settings' preview and history
+  (afina_manage; a viewer reads). See [E-mailing the buyer](integration/buyer-mail.md).
 - **Setting history**: the changes of connection settings and mappings that wait for their business day or for a
   decision, and the latest ones with who made them and why; a change opens to its difference and versions and can be
   taken back. The connection and mapping forms show a preview of what changes and who is affected before they save,

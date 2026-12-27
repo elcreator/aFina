@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Admin;
 
+use Elcreator\aFina\BuyerMail\MailTemplateSetting;
 use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
@@ -355,8 +356,11 @@ final class SettingAdmin
                 default => throw AdminFailure::invalid('settings', 'A setting names a connection with its config, a mapping with domain and key, or a package\'s setting with kind and id.'),
             };
 
-            if (strlen((string) json_encode($proposal->value)) > self::MAX_VALUE_BYTES) {
-                throw AdminFailure::invalid('settings', 'A value is at most 64 KiB of JSON.');
+            // The text of an e-mail has a limit of its own, checked by its kind; JSON writes a byte as up to six.
+            $max = $proposal->key->kind === MailTemplateSetting::KIND ? 6 * (MailTemplateSetting::MAX_BODY + 4096) : self::MAX_VALUE_BYTES;
+
+            if (strlen((string) json_encode($proposal->value)) > $max) {
+                throw AdminFailure::invalid('settings', 'A value is at most ' . intdiv($max, 1024) . ' KiB of JSON.');
             }
 
             $this->requireKnownSource($proposal);
