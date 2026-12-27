@@ -71,35 +71,154 @@ function afinaIsLockTimeout(Throwable $e): bool
 }
 
 /**
- * Columns of every table: equal to the freshly migrated schema's means a test left the schema as it was.
- * With $remember, stores the current one as that baseline; returns whether it matches the baseline.
+ * The migrated schema of a server database, built once per test process: a fingerprint per table and the rows the
+ * migrations insert, so later boots only empty the tables. Tables are named physically, prefix included.
  */
-function afinaServerSchemaFingerprint(bool $remember, Capsule $capsule): bool
+final class AfinaServerSchema
 {
-    static $baseline = null;
+    /** @var array<string, string>|null table => hash of its columns and indexes; null before the first migrations */
+    private static ?array $tables = null;
 
-    $connection = $capsule->getConnection();
-    $rows = $connection->getDriverName() === 'pgsql'
-        ? $connection->select("select table_name, column_name, data_type, is_nullable from information_schema.columns where table_schema = current_schema() order by 1, 2")
-        : $connection->select('select table_name, column_name, column_type, is_nullable from information_schema.columns where table_schema = database() order by 1, 2');
-    $current = md5(json_encode($rows));
+    /** @var array<string, list<array<string, mixed>>> table => rows the migrations left in it */
+    private static array $seeds = [];
 
-    if ($remember) {
-        $baseline = $current;
+    /** @var list<array{string, string}> PostgreSQL serial columns of the seeded tables */
+    private static array $serials = [];
+
+    private static string $prefix = '';
+
+    /** How many times this process has built the schema. */
+    public static int $builds = 0;
+
+    /**
+     * Empties the database for the next test. True when the migrated schema was kept, so the migrations must not
+     * run again; false when everything was dropped, after a change to a migrated table or another table prefix.
+     * Tables a test added are dropped alone.
+     */
+    public static function reset(Capsule $capsule, array $server): bool
+    {
+        $connection = $capsule->getConnection();
+        $current = self::$tables === null || self::$prefix !== $server['prefix'] ? null : self::read($connection);
+
+        if ($current === null || array_diff_assoc(self::$tables, $current) !== []) {
+            $capsule->schema()->dropAllTables();
+            self::$tables = null;
+            self::$prefix = $server['prefix'];
+
+            return false;
+        }
+
+        $pgsql = $server['driver'] === 'pgsql';
+        $grammar = $connection->getQueryGrammar();
+        // wrap() quotes a physical name as it is, where wrapTable() and table() would prefix it again.
+        $wrap = [$grammar, 'wrap'];
+        $extra = array_keys(array_diff_key($current, self::$tables));
+        $tables = array_keys(self::$tables);
+
+        if ($pgsql) {
+            $extra === [] || $connection->statement('drop table ' . implode(', ', array_map($wrap, $extra)) . ' cascade');
+            // Every table: a test may have emptied one whose sequence has moved on.
+            $connection->statement('truncate ' . implode(', ', array_map($wrap, $tables)) . ' restart identity cascade');
+        } else {
+            $connection->statement('set foreign_key_checks = 0');
+            $extra === [] || $connection->statement('drop table ' . implode(', ', array_map($wrap, $extra)));
+            self::truncateMySql($connection, $tables);
+        }
+
+        foreach (self::$seeds as $table => $rows) {
+            $connection->table(substr($table, strlen(self::$prefix)))->insert($rows);
+        }
+
+        $pgsql || $connection->statement('set foreign_key_checks = 1');
+
+        foreach (self::$serials as [$table, $column]) {
+            $connection->statement('select setval(pg_get_serial_sequence(?, ?), max(' . $grammar->wrap($column) . ')) from ' . $grammar->wrap($table), [$table, $column]);
+        }
+
+        return true;
     }
 
-    return $baseline === $current;
+    /** Stores the freshly migrated schema and its rows as what the following boots restore. */
+    public static function remember(Capsule $capsule): void
+    {
+        $connection = $capsule->getConnection();
+        $grammar = $connection->getQueryGrammar();
+        self::$tables = self::read($connection);
+        self::$seeds = self::$serials = [];
+        self::$builds++;
+
+        foreach (array_keys(self::$tables) as $table) {
+            $rows = $connection->select('select * from ' . $grammar->wrap($table));
+
+            if ($rows === []) {
+                continue;
+            }
+
+            self::$seeds[$table] = array_map(static fn ($row) => (array) $row, $rows);
+
+            if ($connection->getDriverName() === 'pgsql') {
+                foreach ($connection->select("select column_name as c from information_schema.columns where table_schema = current_schema() and table_name = ? and column_default like 'nextval(%'", [$table]) as $serial) {
+                    self::$serials[] = [$table, $serial->c];
+                }
+            }
+        }
+    }
+
+    /** @return array<string, string> table => hash of its columns and indexes */
+    private static function read(Illuminate\Database\Connection $connection): array
+    {
+        $queries = $connection->getDriverName() === 'pgsql'
+            ? [
+                'select table_name as t, column_name, data_type, character_maximum_length, is_nullable, column_default from information_schema.columns where table_schema = current_schema() order by 1, 2',
+                'select tablename as t, indexdef from pg_indexes where schemaname = current_schema() order by 1, indexname',
+            ]
+            : [
+                'select table_name as t, column_name, column_type, is_nullable, column_default from information_schema.columns where table_schema = database() order by 1, 2',
+                'select table_name as t, index_name, column_name, non_unique from information_schema.statistics where table_schema = database() order by 1, 2, seq_in_index',
+            ];
+        $tables = [];
+
+        foreach ($queries as $query) {
+            foreach ($connection->select($query) as $row) {
+                $row = (array) $row;
+                $tables[$row['t']][] = $row;
+            }
+        }
+
+        return array_map(static fn (array $rows) => md5(json_encode($rows)), $tables);
+    }
+
+    /** Truncates the tables with rows, plus emptied ones whose AUTO_INCREMENT has moved on. */
+    private static function truncateMySql(Illuminate\Database\Connection $connection, array $tables): void
+    {
+        $grammar = $connection->getQueryGrammar();
+
+        try {
+            // MySQL 8 caches the counters for a day; MariaDB has no such setting and always reads them fresh.
+            $connection->statement('set session information_schema_stats_expiry = 0');
+        } catch (PDOException|Illuminate\Database\QueryException) {
+        }
+
+        $advanced = array_column($connection->select(
+            'select table_name as name from information_schema.tables where table_schema = database() and auto_increment > 1'
+        ), 'name');
+
+        foreach ($tables as $table) {
+            if (in_array($table, $advanced, true) || $connection->select('select 1 from ' . $grammar->wrap($table) . ' limit 1') !== []) {
+                $connection->statement('truncate ' . $grammar->wrap($table));
+            }
+        }
+    }
 }
 
 /**
- * Empties a server database for the next test: when no test changed the migrated schema its tables are only
- * emptied (fast), otherwise everything is dropped. The migrations run afterwards either way.
+ * Prepares the sessions of a server database and empties it for the next test.
+ *
+ * @return bool whether the migrated schema was kept, see AfinaServerSchema::reset()
  */
-function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): void
+function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): bool
 {
     static $previous = null;
-    static $migrated = false;
-    static $migratedPrefix = '';
 
     // Closing the last test's sessions rolls back what it left open and frees the server's connection slots.
     foreach ($previous === null ? [] : array_keys($previous->getDatabaseManager()->getConnections()) as $name) {
@@ -119,52 +238,7 @@ function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): vo
         });
     }
 
-    $connection = $capsule->getConnection();
-
-    // Another table prefix leaves the old tables, and the same fingerprint, behind: build the schema anew.
-    if (!$migrated || $migratedPrefix !== $server['prefix'] || !afinaServerSchemaFingerprint(false, $capsule)) {
-        $capsule->schema()->dropAllTables();
-        $migrated = true;
-        $migratedPrefix = $server['prefix'];
-
-        return;
-    }
-
-    $pgsql = $server['driver'] === 'pgsql';
-    $grammar = $connection->getQueryGrammar();
-    // Physical names, prefix included: wrap() quotes one as it is, where wrapTable() and table() would prefix it again.
-    $tables = array_column($capsule->schema()->getTables(), 'name');
-
-    if ($tables === []) {
-        return;
-    }
-
-    if ($pgsql) {
-        // Every table: a test may have emptied one whose sequence has moved on.
-        $connection->statement('truncate ' . implode(', ', array_map([$grammar, 'wrap'], $tables)) . ' restart identity cascade');
-
-        return;
-    }
-
-    // Tables with rows, plus emptied ones whose AUTO_INCREMENT has moved on.
-    try {
-        // MySQL 8 caches the counters for a day; MariaDB has no such setting and always reads them fresh.
-        $connection->statement('set session information_schema_stats_expiry = 0');
-    } catch (PDOException|Illuminate\Database\QueryException) {
-    }
-
-    $advanced = array_column($connection->select(
-        'select table_name as name from information_schema.tables where table_schema = database() and auto_increment > 1'
-    ), 'name');
-    $filled = array_values(array_filter($tables, static fn (string $t) => in_array($t, $advanced, true) || $connection->select('select 1 from ' . $grammar->wrap($t) . ' limit 1') !== []));
-
-    $connection->statement('set foreign_key_checks = 0');
-
-    foreach ($filled as $table) {
-        $connection->statement('truncate ' . $grammar->wrap($table));
-    }
-
-    $connection->statement('set foreign_key_checks = 1');
+    return AfinaServerSchema::reset($capsule, $server);
 }
 
 /** After explicit-id inserts, move a PostgreSQL serial past the largest id so the next generated id is free. */
@@ -263,7 +337,7 @@ function afinaBoot(?string $file = null): Container
     $container->instance('db', $capsule->getDatabaseManager());
     $container->instance('db.schema', $capsule->schema());
 
-    $server === null || afinaResetServerSchema($capsule, $server, $file !== null);
+    $migrated = $server !== null && afinaResetServerSchema($capsule, $server, $file !== null);
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
     // A real sCommerce on the autoload path would switch the bridge on in a bare container (no events bus, no engine).
@@ -276,20 +350,26 @@ function afinaBoot(?string $file = null): Container
     AfinaTestCore::$loginUserId = 0;
     AfinaTestCore::$permissions = [];
 
-    $files = glob(afinaPath('database/migrations/*.php')) ?: [];
-    sort($files);
-    // Each require of a migration declares a new anonymous class that is never freed: load each once.
-    static $migrations = [];
+    if (!$migrated) {
+        $files = glob(afinaPath('database/migrations/*.php')) ?: [];
+        sort($files);
+        // Each require of a migration declares a new anonymous class that is never freed: load each once.
+        static $migrations = [];
 
-    foreach ($files as $file) {
-        ($migrations[$file] ??= require $file)->up();
-    }
+        foreach ($files as $file) {
+            ($migrations[$file] ??= require $file)->up();
+        }
 
-    if ($server !== null) {
-        afinaServerSchemaFingerprint(true, $capsule);
+        $server === null || AfinaServerSchema::remember($capsule);
     }
 
     return $container;
+}
+
+/** The decoded protocol fixture tests/fixtures/protocol/$name.json. */
+function afinaFixture(string $name): array
+{
+    return Elcreator\aFina\Events\Jcs::decode(file_get_contents(afinaPath("tests/fixtures/protocol/{$name}.json")));
 }
 
 /**
