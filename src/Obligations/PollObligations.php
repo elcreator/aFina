@@ -81,7 +81,8 @@ final class PollObligations implements ObligationSource
         }
 
         $cut = Timestamp::format(Carbon::instance($scope->now)->subDays($this->staleDays));
-        $created = Carbon::instance($scope->now)->subDays($this->staleDays)->utc()->format('Y-m-d H:i:s');
+        // created_at is in the application's time zone, checked_at in UTC.
+        $created = Carbon::instance($scope->now)->subDays($this->staleDays)->setTimezone(date_default_timezone_get())->format('Y-m-d H:i:s');
         $query = $db->table(ReconciliationQueries::RECORDS)->whereNotNull('local_id');
 
         foreach (['entity' => 'organization', 'connection' => 'connection_id', 'environment' => 'environment'] as $name => $column) {
@@ -129,7 +130,7 @@ final class PollObligations implements ObligationSource
     /** The moment the oldest problem of a group goes back to, as RFC 3339 UTC. */
     private function oldest(object $r): string
     {
-        $created = $r->oldest_created === null ? null : Timestamp::format(Carbon::parse((string) $r->oldest_created, 'UTC'));
+        $created = $r->oldest_created === null ? null : Timestamp::format(Carbon::parse((string) $r->oldest_created));
         $checked = $r->oldest_checked === null ? null : (string) $r->oldest_checked;
 
         return (string) min(array_filter([$checked, $created], static fn (?string $v) => $v !== null) ?: ['']);
