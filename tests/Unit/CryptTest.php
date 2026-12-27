@@ -143,11 +143,6 @@ it('opens a new secret file under a 0077 umask and restores the umask', function
         public static ?int $openUmask = null;
         public $context;
 
-        public function url_stat(string $path, int $flags)
-        {
-            return false;
-        }
-
         public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool
         {
             self::$openUmask = umask();
@@ -168,12 +163,18 @@ it('opens a new secret file under a 0077 umask and restores the umask', function
         {
             return true;
         }
+
+        /** The folder exists and is writable; the secret file does not exist yet. */
+        public function url_stat(string $path, int $flags): array|false
+        {
+            return str_ends_with($path, '/folder') ? ['mode' => 040777] : false;
+        }
     };
     stream_wrapper_register('afinaprobe', $probe::class);
     $previous = umask(0022);
 
     try {
-        expect(Crypt::provisionFile('afinaprobe://secret'))->toBeTrue()
+        expect(Crypt::provisionFile('afinaprobe://folder/secret'))->toBeTrue()
             ->and($probe::$openUmask & 0077)->toBe(0077)
             ->and(umask())->toBe(0022);
     } finally {

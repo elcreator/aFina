@@ -47,6 +47,37 @@ it('resets the identity of a table the previous test emptied', function () {
     expect((int) Capsule::table('afina_oauth_states')->insertGetId(afinaOAuthStateRow()))->toBe(1);
 })->skip(!afinaOnServer(), 'runs only with AFINA_TEST_DB=pgsql|mysql');
 
+it('keeps the migrated tables between boots, restoring their rows and dropping what a test added', function () {
+    afinaBoot();
+    $seeds = Capsule::table('afina_sequences')->orderBy('name')->get()->all();
+    Capsule::schema()->create('afina_probe', static fn (Blueprint $table) => $table->increments('id'));
+    Capsule::table('afina_sequences')->delete();
+    $builds = AfinaServerSchema::$builds;
+
+    afinaBoot();
+
+    expect(AfinaServerSchema::$builds)->toBe($builds)
+        ->and(Capsule::schema()->hasTable('afina_probe'))->toBeFalse()
+        ->and(Capsule::table('afina_sequences')->orderBy('name')->get()->all())->toEqual($seeds);
+})->skip(!afinaOnServer(), 'runs only with AFINA_TEST_DB=pgsql|mysql');
+
+it('builds the schema anew after a test changed a migrated table or an index of one', function () {
+    afinaBoot();
+    $builds = AfinaServerSchema::$builds;
+    Capsule::schema()->table('afina_sequences', static fn (Blueprint $table) => $table->integer('probe')->nullable());
+
+    afinaBoot();
+    expect(Capsule::schema()->hasColumn('afina_sequences', 'probe'))->toBeFalse()
+        ->and(AfinaServerSchema::$builds)->toBe($builds + 1);
+
+    Capsule::schema()->table('afina_sequences', static fn (Blueprint $table) => $table->index('value', 'afina_probe_index'));
+    afinaBoot();
+
+    expect(array_column(Capsule::schema()->getIndexes('afina_sequences'), 'name'))->not->toContain('afina_probe_index')
+        ->and(Capsule::table('afina_sequences')->count())->toBeGreaterThan(0)
+        ->and(AfinaServerSchema::$builds)->toBe($builds + 2);
+})->skip(!afinaOnServer(), 'runs only with AFINA_TEST_DB=pgsql|mysql');
+
 it('rejects an unknown AFINA_TEST_DB driver', function () {
     $original = getenv('AFINA_TEST_DB');
     putenv('AFINA_TEST_DB=oracle');
