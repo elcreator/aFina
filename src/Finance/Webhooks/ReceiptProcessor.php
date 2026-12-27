@@ -58,25 +58,38 @@ final class ReceiptProcessor
     ) {
     }
 
-    /** Processes due receipts in id order; returns how many were claimed. */
+    /** Processes at most $limit due receipts in id order; returns how many were claimed. */
     public function processDue(int $limit = 50): int
     {
         $now = Carbon::now();
-        $ids = DB::table(self::TABLE)
+        $claimed = 0;
+        $after = 0;
+
+        // A receipt that cannot be claimed after all does not count, so it never holds up the later ones.
+        while ($claimed < $limit && ($ids = self::due($now, $after, $limit - $claimed)) !== []) {
+            foreach ($ids as $id) {
+                $claimed += $this->process($id) === null ? 0 : 1;
+                $after = $id;
+            }
+        }
+
+        return $claimed;
+    }
+
+    /** @return list<int> receipts after an id that may be due; claim() decides */
+    private static function due(Carbon $now, int $after, int $limit): array
+    {
+        return DB::table(self::TABLE)
+            ->where('id', '>', $after)
             ->where(static fn ($q) => $q
                 ->where(static fn ($q) => $q->whereIn('status', [self::RECEIVED, self::RETRY])->where('next_at', '<=', $now))
                 ->orWhere(static fn ($q) => $q->where('status', self::PROCESSING)
                     ->where(static fn ($q) => EventTime::maybePassed($q, 'lease_until', $now))))
             ->orderBy('id')
             ->limit($limit)
-            ->pluck('id');
-        $claimed = 0;
-
-        foreach ($ids as $id) {
-            $claimed += $this->process((int) $id) === null ? 0 : 1;
-        }
-
-        return $claimed;
+            ->pluck('id')
+            ->map(static fn ($id) => (int) $id)
+            ->all();
     }
 
     /** @return string|null the status this call left, or null if the receipt was not claimable */

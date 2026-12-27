@@ -157,6 +157,23 @@ describe('the lease of a webhook receipt', function () {
             ->and(($this->row)()->lease_token)->toBe('held');
     })->with(['stale seconds' => [1798750000], 'no seconds' => [null]]);
 
+    it('does not hold up later receipts when it still runs by one of the columns', function () {
+        afinaSiteZone('Europe/Bratislava');
+        $held = array_map(fn (int $n) => ($this->receipt)(['provider_event_id' => 'evt_held_' . $n, 'lease_until' => Carbon::now()->addSeconds(60),
+            'lease_until_ts' => 1798750000]), [1, 2, 3]);
+        $due = array_map(fn (int $n) => ($this->receipt)(['provider_event_id' => 'evt_due_' . $n, 'status' => ReceiptProcessor::RECEIVED,
+            'lease_token' => null, 'attempts' => 0, 'next_at' => Carbon::now()]), [1, 2, 3]);
+        $attempts = static fn (array $ids): array => DB::table(ReceiptProcessor::TABLE)->whereIn('id', $ids)->orderBy('id')->pluck('attempts')
+            ->map(static fn ($n) => (int) $n)->all();
+
+        expect($this->processor->processDue(2))->toBe(2)
+            ->and($attempts($due))->toBe([1, 1, 0])
+            ->and($this->processor->processDue(2))->toBe(1)
+            ->and($attempts($due))->toBe([1, 1, 1])
+            ->and($attempts($held))->toBe([1, 1, 1])
+            ->and(DB::table(ReceiptProcessor::TABLE)->where('lease_token', 'held')->count())->toBe(3);
+    });
+
     it('lasts its whole time across the repeated hour', function () {
         // Only here: in the other zones a mocked clock is an hour late in the first pass. EventTimeTest reads all three.
         [$zone, $utc] = ['America/New_York', '2026-11-01T05:58:00Z'];
