@@ -87,6 +87,9 @@ final class AfinaServerSchema
 
     private static string $prefix = '';
 
+    /** How many times this process has built the schema. */
+    public static int $builds = 0;
+
     /**
      * Empties the database for the next test. True when the migrated schema was kept, so the migrations must not
      * run again; false when everything was dropped, after a change to a migrated table or another table prefix.
@@ -142,6 +145,7 @@ final class AfinaServerSchema
         $grammar = $connection->getQueryGrammar();
         self::$tables = self::read($connection);
         self::$seeds = self::$serials = [];
+        self::$builds++;
 
         foreach (array_keys(self::$tables) as $table) {
             $rows = $connection->select('select * from ' . $grammar->wrap($table));

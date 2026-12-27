@@ -52,28 +52,30 @@ it('keeps the migrated tables between boots, restoring their rows and dropping w
     $seeds = Capsule::table('afina_sequences')->orderBy('name')->get()->all();
     Capsule::schema()->create('afina_probe', static fn (Blueprint $table) => $table->increments('id'));
     Capsule::table('afina_sequences')->delete();
-    // A column no migration makes: it survives only if the table is not built anew.
-    Capsule::schema()->create('afina_probe_child', static fn (Blueprint $table) => $table->integer('probe_id'));
+    $builds = AfinaServerSchema::$builds;
 
     afinaBoot();
 
-    expect(Capsule::schema()->hasTable('afina_probe'))->toBeFalse()
-        ->and(Capsule::schema()->hasTable('afina_probe_child'))->toBeFalse()
+    expect(AfinaServerSchema::$builds)->toBe($builds)
+        ->and(Capsule::schema()->hasTable('afina_probe'))->toBeFalse()
         ->and(Capsule::table('afina_sequences')->orderBy('name')->get()->all())->toEqual($seeds);
 })->skip(!afinaOnServer(), 'runs only with AFINA_TEST_DB=pgsql|mysql');
 
 it('builds the schema anew after a test changed a migrated table or an index of one', function () {
     afinaBoot();
+    $builds = AfinaServerSchema::$builds;
     Capsule::schema()->table('afina_sequences', static fn (Blueprint $table) => $table->integer('probe')->nullable());
 
     afinaBoot();
-    expect(Capsule::schema()->hasColumn('afina_sequences', 'probe'))->toBeFalse();
+    expect(Capsule::schema()->hasColumn('afina_sequences', 'probe'))->toBeFalse()
+        ->and(AfinaServerSchema::$builds)->toBe($builds + 1);
 
     Capsule::schema()->table('afina_sequences', static fn (Blueprint $table) => $table->index('value', 'afina_probe_index'));
     afinaBoot();
 
     expect(array_column(Capsule::schema()->getIndexes('afina_sequences'), 'name'))->not->toContain('afina_probe_index')
-        ->and(Capsule::table('afina_sequences')->count())->toBeGreaterThan(0);
+        ->and(Capsule::table('afina_sequences')->count())->toBeGreaterThan(0)
+        ->and(AfinaServerSchema::$builds)->toBe($builds + 2);
 })->skip(!afinaOnServer(), 'runs only with AFINA_TEST_DB=pgsql|mysql');
 
 it('rejects an unknown AFINA_TEST_DB driver', function () {
