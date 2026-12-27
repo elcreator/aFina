@@ -48,6 +48,9 @@ final class BuyerMails
     public const PAID_WAIT_SECONDS = 3600;
     /** How long a claimed e-mail may take before it counts as unconfirmed. */
     public const LEASE_SECONDS = 900;
+    /** How long after an erasure tidy() looks for what it left, and how near to it that was decided or claimed (an hour of a clock change included). */
+    private const ERASURE_LOOK_BACK_SECONDS = 7 * 86400;
+    private const ERASURE_NEAR_SECONDS = 2 * 3600;
 
     /** Issuers without {@see DeclaresBuyerMail} whose orders are not e-mailed about: they deliver the documents themselves. */
     public const NOT_MAILED = ['efaktura'];
@@ -445,6 +448,10 @@ final class BuyerMails
             return 0;
         }
 
+        if ($id === null) {
+            $this->finishErasures();
+        }
+
         $now = self::now();
         $of = fn (string $status) => $this->table()->when($id !== null, static fn (Builder $q) => $q->where('uuid', $id))->where('status', $status);
 
@@ -473,6 +480,30 @@ final class BuyerMails
                 ->orWhere(static fn (Builder $q) => $q->where('status', BuyerMail::FAILED)->where('reason', BuyerMail::SERVICE_CANNOT)))
                 ->update(self::skipped(BuyerMail::ERASED) + ['error_code' => null]);
             $rows()->update($none);
+        }
+    }
+
+    /**
+     * Clears what an erasure left when its process ended right after the commit: an e-mail decided at that moment was not
+     * among its rows. The marks of the erasure tell, by the address or the order.
+     */
+    private function finishErasures(): void
+    {
+        $since = Carbon::now()->subSeconds(self::ERASURE_LOOK_BACK_SECONDS);
+
+        foreach ($this->db()->table('afina_erasures')->where('created_at', '>=', $since)->pluck('created_at') as $at) {
+            $at = Carbon::parse($at)->getTimestamp();
+            $near = [$at - self::ERASURE_NEAR_SECONDS, $at + self::ERASURE_NEAR_SECONDS];
+            // The address is written with the decision and again with the claim.
+            $rows = $this->table()->whereNotNull('address_hash')->where(static fn (Builder $q) => $q->whereBetween('decided_ts', $near)->orWhereBetween('claimed_ts', $near))
+                ->get(['id', 'address_hash', 'local_type', 'local_id', 'source']);
+
+            try {
+                self::forget($this->db(), $rows->filter(fn (object $r) => $this->erasures->isHashErased($r->address_hash)
+                    || $this->erasures->isLocalErased($r->local_type, (string) $r->local_id, $r->source))->pluck('id')->all());
+            } catch (ErasurePepperException) {
+                return; // Nothing is decided either until the pepper is back; the next run looks again.
+            }
         }
     }
 
@@ -647,7 +678,9 @@ final class BuyerMails
 
     private function invoiceMailed(OrderIdentity $order): bool
     {
-        return $this->table()->where($order->toArray())->where('purpose', BuyerMail::INVOICE)->whereIn('status', self::LIVE)->exists();
+        return $this->table()->where($order->toArray())->where('purpose', BuyerMail::INVOICE)->whereIn('status', self::LIVE)
+            // One that ran out of time and that nobody looked at since is not sent any more.
+            ->where(static fn (Builder $q) => $q->where('status', '!=', BuyerMail::WAITING)->orWhere('give_up_ts', '>', self::now()))->exists();
     }
 
     /** Whether an invoice of the order will be e-mailed. In doubt it will, so that the buyer does not get both. */

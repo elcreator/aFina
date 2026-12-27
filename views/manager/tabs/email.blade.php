@@ -112,8 +112,8 @@
     <input type="hidden" name="form" value="buyer_mail_template">
     <input type="hidden" name="purpose" value="{{ $t['purpose'] }}">
     <input type="hidden" name="language" value="{{ $t['language'] }}">
-    <label>{{ $ui->t('ui_mail_subject') }}<input type="text" id="af-mail-subject" name="subject" maxlength="{{ $t['max_subject'] }}" value="{{ $subject }}" @readonly(!$canManage)></label>
-    <label>{{ $ui->t('ui_mail_body', ['max' => $t['max_body']]) }}<textarea id="af-mail-body" name="body" rows="14" @readonly(!$canManage)>{{ $body }}</textarea></label>
+    <label style="flex:1 1 100%">{{ $ui->t('ui_mail_subject') }}<input type="text" id="af-mail-subject" name="subject" maxlength="{{ $t['max_subject'] }}" value="{{ $subject }}" @readonly(!$canManage)></label>
+    <label style="flex:1 1 100%;min-width:0">{{ $ui->t('ui_mail_body', ['max' => $t['max_body']]) }}<textarea id="af-mail-body" name="body" rows="14" @readonly(!$canManage)>{{ $body }}</textarea></label>
     @if($canManage)
         <div class="af-small">{{ $ui->t('ui_mail_placeholders') }}:
             @foreach($t['placeholders'] as $p)<button type="button" class="af-btn is-plain" data-insert="{{ $p }}"><code>{{ $p }}</code></button> @endforeach

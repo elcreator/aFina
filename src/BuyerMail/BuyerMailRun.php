@@ -176,7 +176,7 @@ final class BuyerMailRun
 
         $problem = 'NO_FILE_OR_LINK';
 
-        if (($pdf = self::pdf($document)) !== null) {
+        foreach (self::pdfs($document) as $pdf) {
             try {
                 $stream = $this->files->read($pdf);
 
@@ -203,16 +203,11 @@ final class BuyerMailRun
         return $url === null ? $problem : ['params' => ['DOCUMENT_URL' => $url] + $params];
     }
 
-    /** The PDF that is the document, or the newest rendering of it. */
-    private static function pdf(LegalDocument $document): ?DocumentFile
+    /** @return list<DocumentFile> the PDF that is the document, then its renderings, the newest first */
+    private static function pdfs(LegalDocument $document): array
     {
-        foreach ([...$document->filesOf(DocumentFile::ORIGINAL), ...array_reverse($document->filesOf(DocumentFile::VISUAL))] as $file) {
-            if ($file->mime === 'application/pdf' && $file->available()) {
-                return $file;
-            }
-        }
-
-        return null;
+        return array_values(array_filter([...$document->filesOf(DocumentFile::ORIGINAL), ...array_reverse($document->filesOf(DocumentFile::VISUAL))],
+            static fn (DocumentFile $file) => $file->mime === 'application/pdf' && $file->available()));
     }
 
     private function correctedNumber(LegalDocument $document): string
