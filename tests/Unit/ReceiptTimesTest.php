@@ -5,10 +5,13 @@ require_once __DIR__ . '/../finance.php';
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\Operations;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Finance\Webhooks\PrebindReceipts;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
+use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Support\EventTime;
 use Elcreator\aFina\Support\ReceiptTimes;
@@ -63,16 +66,38 @@ it('keeps the moments of a receipt and its zone when the website moves', functio
     'New York to Bratislava' => ['America/New_York', 'Europe/Bratislava'],
 ]);
 
-it('keeps the second pass of the repeated hour apart when a receipt is replayed', function () {
-    ($this->at)('2026-12-06T10:00:00Z', 'Europe/Bratislava');
-    $id = ($this->orphan)();
+it('keeps the second pass of the repeated hour apart when a receipt is replayed', function (string $zone, string $second, string $local) {
+    ($this->at)('2026-12-06T10:00:00Z', $zone);
+    ($this->orphan)();
     // Written here: a mocked clock of PHP cannot be set to each pass.
-    DB::table(ReceiptTimes::TABLE)->update(ReceiptTimes::at('replayed_at', new DateTimeImmutable('2026-10-25T01:15:00Z')) + ['replayed_by' => 'x']);
+    DB::table(ReceiptTimes::TABLE)->update(ReceiptTimes::at('replayed_at', new DateTimeImmutable($second)) + ['replayed_by' => 'x']);
 
-    expect((string) ($this->row)()->replayed_at)->toStartWith('2026-10-25 02:15:00')
-        ->and((new Operations($this->app, new Access(7)))->financeReceipts([])['receipts'][0]['replayed']['at'])->toBe('2026-10-25T01:15:00.000Z')
-        ->and($id)->toBeGreaterThan(0);
-});
+    expect((string) ($this->row)()->replayed_at)->toStartWith($local)
+        ->and((new Operations($this->app, new Access(7)))->financeReceipts([])['receipts'][0]['replayed']['at'])->toBe($second);
+})->with([
+    ['Europe/Bratislava', '2026-10-25T01:15:00.000Z', '2026-10-25 02:15:00'],
+    ['America/New_York', '2026-11-01T06:15:00.000Z', '2026-11-01 01:15:00'],
+    ['Pacific/Auckland', '2027-04-03T14:15:00.000Z', '2027-04-04 02:15:00'],
+]);
+
+it('releases a receipt at the account binding by the moment it arrived, not by the local time', function (int $hours, string $status) {
+    ($this->at)('2027-01-01T00:00:00Z', 'America/New_York');
+    $payment = afinaFinancePay();
+    $connection = afinaFinanceConnectionFor('test');
+    DB::table('afina_connections')->where('id', $connection->id())
+        ->update(['account_key' => Connection::provisionalAccountKey($connection->id()), 'account_key_bound_at' => null]);
+    $body = afinaFinanceBody('evt_wait', 'payment.captured', $payment);
+    $this->app->make(WebhookReceiver::class)->receive($connection->publicId(), $body,
+        ['X-Mock-Signature' => MockPaymentProvider::sign($body, AFINA_FINANCE_SECRET . '_test', Carbon::now()->getTimestamp())]);
+    // By the local time of New York the receipt would look 18 hours older.
+    afinaSiteZone('Pacific/Auckland');
+    afinaAdvance($hours * 3600);
+    $repository = $this->app->make(ConnectionRepository::class);
+    $repository->bindAccountKey($repository->get($connection->id()), 'acct_demo');
+
+    expect(($this->row)()->status)->toBe($status)
+        ->and([($this->row)()->quarantined_at === null, ($this->row)()->quarantined_ts === null])->toBe(array_fill(0, 2, $status === 'received'));
+})->with(['an hour before seven days' => [7 * 24 - 1, 'received'], 'an hour after' => [7 * 24 + 1, 'quarantined']]);
 
 it('times out a receipt awaiting its binding by the moment it arrived, not by the local time', function (int $hours, int $moved) {
     ($this->at)('2027-01-01T00:00:00Z', 'America/New_York');
@@ -117,14 +142,24 @@ it('fills the seconds and the assumed zone of older receipts once, and leaves th
 
 it('keeps the text of UTC times when they become DATETIME', function () {
     $connection = afinaFinanceConnectionFor('test');
-    DB::table('afina_connections')->where('id', $connection->id())->update(['throttled_until' => '2027-03-28 02:30:00.000']);
+    $types = static fn (): array => [Schema::getColumnType('afina_connections', 'throttled_until'), Schema::getColumnType('afina_facts', 'occurred_at')];
+    $mysql = in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true);
     $migration = require afinaPath('database/migrations/2027_01_22_000002_change_afina_utc_timestamps_to_datetime.php');
+    // As an install before this version.
+    $migration->down();
+
+    if ($mysql) {
+        expect($types())->toBe(['timestamp', 'timestamp']);
+    }
+
+    // A time the clocks of no zone skip.
+    DB::table('afina_connections')->where('id', $connection->id())->update(['throttled_until' => '2027-01-15 12:30:00.000']);
     $migration->up();
     $migration->up();
 
-    expect((string) DB::table('afina_connections')->where('id', $connection->id())->value('throttled_until'))->toStartWith('2027-03-28 02:30:00');
+    expect((string) DB::table('afina_connections')->where('id', $connection->id())->value('throttled_until'))->toStartWith('2027-01-15 12:30:00');
 
-    if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
-        expect([Schema::getColumnType('afina_connections', 'throttled_until'), Schema::getColumnType('afina_facts', 'occurred_at')])->toBe(['datetime', 'datetime']);
+    if ($mysql) {
+        expect($types())->toBe(['datetime', 'datetime']);
     }
 });
