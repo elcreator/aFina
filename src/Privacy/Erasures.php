@@ -62,6 +62,29 @@ final class Erasures
     }
 
     /**
+     * A local identity as an identifier for remember(). Its bare id is marked too, but does not say what it is the id
+     * of: order 42 is not customer 42.
+     *
+     * @param string $source '' when it is not known, which stands for all
+     */
+    public static function local(string $type, string $id, string $source = ''): string
+    {
+        return "local\0{$type}\0" . ($source === '' ? '*' : "={$source}") . "\0{$id}";
+    }
+
+    /** Whether a local identity was erased: by its own mark, or by one that does not know its source. */
+    public function isLocalErased(string $type, string $id, string $source): bool
+    {
+        if (!$this->canMatch()) {
+            return false;
+        }
+
+        $marks = [self::local($type, $id, $source), self::local($type, $id)];
+
+        return $this->exists([...$marks, ...array_map(self::normalize(...), $marks)]);
+    }
+
+    /**
      * Whether any of the entities was erased: by its own mark, by one that does not know its organization or
      * environment, or by an id of its connection of which nobody knows the entity, as before entities had marks (any
      * entity with that id in the connection, since such a mark has no type).

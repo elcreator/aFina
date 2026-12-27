@@ -139,7 +139,8 @@ A claim not reported within 15 minutes becomes `unconfirmed` too. If you find pr
 Codes hold no personal data; free text is stored as `UNREADABLE_CODE`.
 
 aFina keeps the address masked and as a keyed hash, only for e-mails that are to be sent or were claimed, and
-[an erasure](../privacy.md) removes both.
+[an erasure](../privacy.md) removes both. An erased buyer gets no e-mail about a later document or payment either. When erasures exist and aFina
+cannot read its erasure pepper, these calls throw `ErasurePepperException` and decide nothing: do not send, and try again later.
 
 ## Checklist
 

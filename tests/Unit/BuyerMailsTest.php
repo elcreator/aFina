@@ -23,6 +23,8 @@ use Elcreator\aFina\Documents\Issuers\IssuerHolding;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Privacy\ErasurePepper;
+use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\Settings\SettingDecision;
@@ -96,10 +98,10 @@ final class AfinaMailingIssuer implements DocumentIssuer, DeclaresBuyerMail
     }
 }
 
-function afinaMailOrder(string $id = '42', ?string $email = 'Jana@Example.test'): OrderSnapshot
+function afinaMailOrder(string $id = '42', ?string $email = 'Jana@Example.test', ?string $customer = null): OrderSnapshot
 {
     $from = afinaIssuerOrder($id);
-    $with = ['customer' => new OrderCustomer(OrderCustomer::PERSON, email: $email)];
+    $with = ['customer' => new OrderCustomer(OrderCustomer::PERSON, email: $email), 'customerId' => $customer];
 
     return new OrderSnapshot(...array_map(static fn ($p) => $with[$p->getName()] ?? $from->{$p->getName()}, (new ReflectionClass(OrderSnapshot::class))->getConstructor()->getParameters()));
 }
@@ -440,7 +442,7 @@ it('holds the longest values in its columns', function () {
 
 it('keeps no address without an erasure pepper', function () {
     afinaMailSettings(AFINA_MAILS_BY_SERVICE);
-    $file = Elcreator\aFina\Privacy\ErasurePepper::defaultFile();
+    $file = ErasurePepper::defaultFile();
     rename($file, $file . '.off');
 
     try {
@@ -472,6 +474,117 @@ it('removes the address with the subject and keeps the e-mail from being sent', 
     'named by the address' => [fn () => new SubjectSelector([], ['JANA@example.test'])],
     'named by the order' => [fn () => new SubjectSelector([['type' => 'order', 'id' => '42']])],
 ]);
+
+it('does not mail a buyer who was erased before', function (Closure $subject, string $email) {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $this->mails->documentIssued(($this->document)(), afinaMailOrder());
+    (new SubjectData())->erase($subject(), 'dpo', 'request');
+    $order = afinaMailOrder(email: $email);
+    $invoice = $this->mails->documentIssued(($this->document)(), $order);
+    $thanks = $this->mails->paymentCaptured('pay_1', $order, 'fakturoid', 'c1', Carbon::now(), invoiceFollows: false);
+    $other = $this->mails->documentIssued(($this->document)(['links' => [DocumentLink::order('scommerce', '43')]]), afinaMailOrder('43', 'petr@example.test'));
+
+    expect($invoice)->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'addressMasked' => null])
+        ->and($thanks)->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'addressMasked' => null])
+        ->and($this->mails->claim($invoice->id, 'fakturoid', $order))->toBeNull()
+        ->and($other->status)->toBe(BuyerMail::WAITING)
+        ->and(DB::table(BuyerMails::TABLE)->whereNotNull('address_hash')->pluck('uuid')->all())->toBe([$other->id]);
+})->with([
+    'by the address' => [fn () => new SubjectSelector([], ['JANA@example.test']), 'Jana@Example.test'],
+    'by the order, with another address now' => [fn () => new SubjectSelector([['type' => 'order', 'id' => '42']]), 'new@example.test'],
+    'by the order of its shop' => [fn () => new SubjectSelector([['type' => 'order', 'id' => '42', 'source' => 'scommerce']]), 'new@example.test'],
+]);
+
+it('knows an erased customer by the account of the order, and an order from a customer of the same number', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'evo_user', 'id' => '43']]), 'dpo', 'request');
+
+    expect($this->mails->documentIssued(($this->document)(), afinaMailOrder(customer: '43'))->reason)->toBe(BuyerMail::ERASED)
+        ->and($this->mails->documentIssued(($this->document)(['links' => [DocumentLink::order('scommerce', '43')]]), afinaMailOrder('43', customer: '7'))->status)->toBe(BuyerMail::WAITING);
+});
+
+it('does not revive or claim an e-mail to a buyer who was erased meanwhile', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $this->fakturoid->problem = 'PLAN_TOO_LOW';
+    $cannot = $this->mails->documentIssued(($this->document)(), afinaMailOrder());
+    $elsewhere = $this->mails->documentIssued(($this->document)(['links' => [DocumentLink::order('scommerce', '43')]]), afinaMailOrder('43'));
+    $this->fakturoid->problem = null;
+    $refused = $this->mails->documentIssued(($this->document)(), afinaMailOrder());
+    $claim = $this->mails->claim($refused->id, 'fakturoid', afinaMailOrder());
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']], ['jana@example.test']), 'dpo', 'request');
+
+    expect($this->mails->find($cannot->id))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'errorCode' => null])
+        // The erasure could not know this row: it holds no address.
+        ->and($this->mails->find($elsewhere->id)->reason)->toBe(BuyerMail::SERVICE_CANNOT)
+        ->and($this->mails->documentIssued($elsewhere->occasion, afinaMailOrder('43')))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED])
+        ->and($this->mails->refused($refused->id, $claim->token, 'BUSY', Carbon::now())->status)->toBe(BuyerMail::WAITING);
+    DB::table('afina_documents')->update(['restricted_at' => null]); // only the marks are left to tell
+
+    expect($this->mails->claim($refused->id, 'fakturoid', afinaMailOrder()))->toBeNull()
+        ->and($this->mails->find($refused->id))->toMatchObject(['reason' => BuyerMail::ERASED, 'addressMasked' => null])
+        ->and(DB::table(BuyerMails::TABLE)->whereNotNull('address_hash')->count())->toBe(0);
+});
+
+it('keeps no address and sends nothing when the buyer is erased at the same moment', function (string $step) {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $id = ($this->document)();
+    $mail = $step === 'claim' ? $this->mails->documentIssued($id, afinaMailOrder()) : null;
+    $armed = true;
+    // The marks are committed after this worker looked for them, right before it writes.
+    DB::connection()->beforeExecuting(function (string $sql) use (&$armed, $step) {
+        $sql = afinaPlainSql(strtolower($sql));
+        if ($armed && str_contains($sql, 'afina_buyer_mails') && ($step === 'claim' ? str_contains($sql, 'attempts + 1') : str_starts_with($sql, 'insert'))) {
+            $armed = false;
+            (new Elcreator\aFina\Privacy\Erasures())->remember('00000000-0000-4000-8000-000000000001', ['jana@example.test']);
+        }
+    });
+    $claim = $mail === null ? null : $this->mails->claim($mail->id, 'fakturoid', afinaMailOrder());
+    $mail = $mail === null ? $this->mails->documentIssued($id, afinaMailOrder()) : $this->mails->find($mail->id);
+
+    expect($armed)->toBeFalse()->and($claim)->toBeNull()
+        ->and($mail)->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'addressMasked' => null])
+        ->and(($this->row)($mail->id)->address_hash)->toBeNull();
+})->with(['decide', 'claim']);
+
+it('clears an e-mail that was decided while its buyer was being erased', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $id = ($this->document)(['links' => [DocumentLink::order('scommerce', '43')]]);
+    $late = null;
+    // The erasure has looked for e-mails already, and its marks are not committed yet.
+    DB::connection()->beforeExecuting(function (string $sql) use (&$late, $id) {
+        if ($late === null && str_starts_with(afinaPlainSql(strtolower($sql)), 'insert into afina_erasures')) {
+            $late = false;
+            $mail = ['environment' => 'test', 'source' => 'scommerce', 'local_type' => 'order', 'local_id' => '43', 'purpose' => 'invoice', 'occasion' => $id];
+            $late = (string) Illuminate\Support\Str::uuid();
+            DB::table(BuyerMails::TABLE)->insert($mail + ['uuid' => $late, 'provider' => 'fakturoid', 'sender' => 'service', 'status' => BuyerMail::WAITING, 'happened_ts' => 1, 'decided_ts' => 1,
+                'due_ts' => 1, 'give_up_ts' => Carbon::now()->getTimestamp() + 3600, 'address_masked' => 'J***@Example.test',
+                'address_hash' => (new Elcreator\aFina\Privacy\Erasures())->hash('jana@example.test')]);
+        }
+    });
+    (new SubjectData())->erase(new SubjectSelector([], ['jana@example.test']), 'dpo', 'request');
+
+    expect($this->mails->find((string) $late))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'addressMasked' => null])
+        ->and(($this->row)($late)->address_hash)->toBeNull();
+});
+
+it('decides nothing while it cannot tell whether the buyer was erased', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $mail = $this->mails->documentIssued(($this->document)(), afinaMailOrder());
+    (new SubjectData())->erase(new SubjectSelector([], ['petr@example.test']), 'dpo', 'request');
+    $id = ($this->document)();
+    $file = ErasurePepper::defaultFile();
+    rename($file, $file . '.off');
+
+    try {
+        expect(fn () => afinaMailsOn()->documentIssued($id, afinaMailOrder()))->toThrow(ErasurePepperException::class)
+            ->and(fn () => afinaMailsOn()->claim($mail->id, 'fakturoid', afinaMailOrder()))->toThrow(ErasurePepperException::class);
+    } finally {
+        rename($file . '.off', $file);
+    }
+
+    expect($this->mails->documentIssued($id, afinaMailOrder())->status)->toBe(BuyerMail::WAITING)
+        ->and($this->mails->claim($mail->id, 'fakturoid', afinaMailOrder()))->not->toBeNull();
+});
 
 it('works without its table and creates it once', function () {
     $id = ($this->document)();
