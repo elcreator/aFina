@@ -9,6 +9,7 @@ use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\ObservationStore;
 use Elcreator\aFina\Documents\RecordedObservation;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
@@ -716,14 +717,15 @@ final class CorrectionQueries
         }
 
         $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))
-            ->where('status', $unconfirmed ? '!=' : '=', $unconfirmed ? 'failed' : 'confirmed')->orderBy('id')->get(['uuid', 'amount_minor', 'currency', 'created_at'])->all();
+            ->where('status', $unconfirmed ? '!=' : '=', $unconfirmed ? 'failed' : 'confirmed')->orderBy('id')
+            ->get(['uuid', 'amount_minor', 'currency', 'created_at', ...($db->getSchemaBuilder()->hasColumns('afina_refunds', ['created_ts', 'day_zone']) ? ['created_ts', 'day_zone'] : [])])->all();
         $used = $this->standing($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')));
         $left = [];
 
         foreach ($refunds as $r) {
             if (($open = (int) $r->amount_minor - ($used[$r->uuid] ?? 0)) > 0) {
                 $left[] = ['id' => (string) $r->uuid, 'amount_minor' => (int) $r->amount_minor, 'left_minor' => $open, 'currency' => (string) $r->currency,
-                    'created_at' => self::time($r->created_at)];
+                    'created_at' => ($created = EventTime::told($r, 'created_at')) === null ? null : Timestamp::format($created)];
             }
         }
 

@@ -389,9 +389,8 @@ final class InternalPayments
             'reason' => $refund->reason,
             'actor' => $refund->actorId,
             'idempotency_key' => $key,
-            'created_at' => $now,
             'updated_at' => $now,
-        ]);
+        ] + RowTimes::at('afina_refunds', 'created_at', $now, true));
 
         TransactionJournal::insert($payment, '', FactKind::REFUND, [
             'uuid' => $transaction->uuid,

@@ -1093,7 +1093,8 @@ final class Operations
         // By table name: the kernel reads Finance tables but never imports Finance.
         $refunds = $rows->isEmpty() || !Schema::hasTable('afina_refunds') ? collect() : $this->db()->table('afina_refunds')
             ->whereIn('payment_id', $rows->pluck('id')->all())->orderBy('id')
-            ->get(['payment_id', 'uuid', 'status', 'amount_minor', 'currency', 'provider_refund_id', 'idempotency_key', 'error_code', 'recover_next_at', 'created_at', 'updated_at'])
+            ->get(['payment_id', 'uuid', 'status', 'amount_minor', 'currency', 'provider_refund_id', 'idempotency_key', 'error_code', 'recover_next_at', 'created_at', 'updated_at',
+                ...array_intersect(['created_ts', 'day_zone', 'day_zone_from'], Schema::getColumnListing('afina_refunds'))])
             ->groupBy('payment_id');
 
         return [
@@ -1176,7 +1177,9 @@ final class Operations
                     'error' => $r->error_code === null ? null : (string) $r->error_code,
                     // When afina:finance:recover asks the provider again; null: at its next run, or never for a final refund.
                     'next_check_at' => in_array($r->status, ['confirmed', 'failed'], true) ? null : self::time($r->recover_next_at),
-                    'created_at' => self::time($r->created_at),
+                    'created_at' => self::time(EventTime::told($r, 'created_at')),
+                    'zone' => $r->day_zone ?? null,
+                    'zone_from' => $r->day_zone_from ?? null,
                     'updated_at' => self::time($r->updated_at),
                 ])->values()->all(),
                 'references' => $p->order_local_id === '' ? [] : ($references[$p->order_local_type . ':' . $p->order_local_id] ?? []),

@@ -245,7 +245,7 @@
                         <tbody>
                         @foreach($p['refunds'] as $r)
                             <tr>
-                                <td class="af-small">{{ $ui->time($r['created_at']) }}</td>
+                                <td class="af-small">{{ $ui->time($r['created_at']) }}@if(($r['zone'] ?? null) !== null) ({{ $r['zone'] }})@endif</td>
                                 <td class="num">{{ $ui->money($r['amount_minor'], $r['currency']) }}</td>
                                 <td><span class="af-badge {{ ['confirmed' => 'is-ok', 'failed' => 'is-bad', 'unknown' => 'is-warn'][$r['status']] ?? '' }}">{{ $ui->t('ui_refund_' . $r['status']) }}</span>
                                     @if($r['source'] === 'provider') <span class="af-small af-muted">{{ $ui->t('ui_refund_from_provider') }}</span>@endif

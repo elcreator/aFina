@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: after a change of the website's time zone a refund was told at another time, and one the provider keeps pending looked older or
+  younger than it was, so it could be handed to an operator too early. When a refund was recorded is also kept as UTC seconds
+  (`created_ts`), with its zone (`day_zone`). `afina.payment.list` and the Payments tab tell it as `zone` and `zone_from`. A day of
+  `finance.provider_pending_max_days` is 24 hours. No event changes. **Upgrade:** with the workers stopped, run migration
+  `2027_01_26_000001_add_afina_finance_refund_times`; until it ran, refunds work as before.
+- Fixed: the refunds offered to settle a credit note were told with the website's local time read as UTC, so an hour or more off.
 - Fixed: after a change of the website's time zone a payment was told at another time, its late capture and capture error reviews were
   counted and ordered by it, and a payment still waiting for the customer looked older or younger than it was, so it could be looked up,
   or its checkout replaced, too early. When a payment was opened, captured late, stopped by a capture error, asked to be canceled and

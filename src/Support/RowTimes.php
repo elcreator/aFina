@@ -7,7 +7,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The times of payments, reviews, agent decisions and the posting log (Support\EventTime): `<name>_ts` beside an older `<name>`
+ * The times of payments, refunds, reviews, agent decisions and the posting log (Support\EventTime): `<name>_ts` beside an older `<name>`
  * column in the website's local time. Every method works before the migration of the seconds ran.
  */
 final class RowTimes

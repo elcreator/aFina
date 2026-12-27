@@ -90,6 +90,9 @@ change of the zone cannot end the lease early only if the package writes both co
   way, with their zone: migration `2027_01_25_000001_add_afina_finance_payment_times`. Stop the workers for the update. Until it ran,
   payments work as before. A payment whose seconds are empty counts as the younger of what its local time allows, so it is looked up
   or replaced later, never earlier.
+- **Refunds** keep when they were recorded the same way, with their zone: migration
+  `2027_01_26_000001_add_afina_finance_refund_times`. Stop the workers for the update. Until it ran, refunds work as before. A refund
+  pending at the provider whose seconds are empty counts as the younger too, so it goes to an operator later, never earlier.
 - **Orders of the shop** store their creation time without a zone. aFina keeps the one it first recorded an order with, and the shop's
   own text of it to notice an edit (migration `2027_01_21_000002_add_afina_source_state_local_created_at`), so the change
   publishes nothing and does not choose another document service. An erasure removes that time with the order's

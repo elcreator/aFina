@@ -33,8 +33,9 @@ it('keeps the kernel free of Finance imports', function () {
 it('keeps Finance tables out of the kernel migrations', function () {
     foreach (glob(afinaPath('database/migrations/*.php')) as $file) {
         $source = file_get_contents($file);
-        $finance = str_contains(basename($file), 'finance');
+        // 2026_12_14_000342 is a Finance migration too, though its name says only "refund".
+        $finance = preg_match('/finance|afina_refund/', basename($file)) === 1;
 
-        expect(preg_match('/afina_(payments|transactions|finance_webhook_receipts|refund_requests)\b/', $source) === 1)->toBe($finance);
+        expect(preg_match('/afina_(payments|refunds|transactions|finance_webhook_receipts|refund_requests)\b/', $source) === 1)->toBe($finance);
     }
 });
