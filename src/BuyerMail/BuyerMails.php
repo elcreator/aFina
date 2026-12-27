@@ -506,7 +506,7 @@ final class BuyerMails
             && $this->problem((string) $row->environment, $provider, $connectionId, (string) $row->purpose) === null) {
             // Nothing was sent. The plan was raised meanwhile, or it is another package's turn; claim() checks the rest.
             $this->table()->where('uuid', $id)->where('status', BuyerMail::FAILED)->where('reason', BuyerMail::SERVICE_CANNOT)->update([
-                'status' => BuyerMail::WAITING, 'reason' => null, 'error_code' => null, 'settled_ts' => null, 'provider' => $provider, 'connection_id' => $connectionId,
+                'status' => BuyerMail::WAITING, 'reason' => $paidBy !== null && $paidBy > self::now() ? BuyerMail::AWAITS_PAYMENT : null, 'error_code' => null, 'settled_ts' => null, 'provider' => $provider, 'connection_id' => $connectionId,
                 'due_ts' => max(self::now(), $paidBy ?? 0),
             ]);
         }
