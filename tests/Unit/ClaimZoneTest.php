@@ -12,8 +12,11 @@ use Elcreator\aFina\Documents\Issuers\IssuerException;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Support\EventTime;
+use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
 
 const AFINA_CLAIM_ZONE_MIGRATION = 'database/migrations/2027_01_20_000001_add_afina_claim_and_poll_lease_seconds.php';
 const AFINA_RECEIPT_ZONE_MIGRATION = 'database/migrations/2027_01_20_000002_add_afina_finance_receipt_lease_seconds.php';
@@ -154,6 +157,38 @@ describe('the lease of a webhook receipt', function () {
             ->and(($this->row)()->lease_token)->toBe('held');
     })->with(['stale seconds' => [1798750000], 'no seconds' => [null]]);
 
+    it('lasts its whole time across the repeated hour', function () {
+        // Only here: in the other zones a mocked clock is an hour late in the first pass. EventTimeTest reads all three.
+        [$zone, $utc] = ['America/New_York', '2026-11-01T05:58:00Z'];
+        afinaSiteZone($zone);
+        // The lease ends at an earlier local time than it began.
+        $at = new DateTimeImmutable($utc);
+        Carbon::setTestNow(Carbon::instance($at)->setTimezone($zone));
+        ($this->receipt)(EventTime::columns('lease_until', $at->modify('+300 seconds'), EventTime::LATER));
+        DB::table('afina_checkpoints')->insert(['id' => '00000000-0000-4000-8000-000000000001', 'connection_id' => 'c', 'consumer_id' => 'poll',
+            'cursor_type' => 'updated_at', 'lease_token' => 'held'] + EventTime::columns('lease_until', $at->modify('+300 seconds'), EventTime::LATER));
+        $repo = new ConnectionRepository(new Crypt(Crypt::generateKey()));
+
+        expect($this->processor->processDue())->toBe(0)
+            ->and($repo->hasLivePollLease('c'))->toBeTrue();
+    });
+
+    it('keeps a delivered webhook for later when the migration has not run', function () {
+        $payment = afinaFinancePay();
+        $migration = require afinaPath(AFINA_RECEIPT_ZONE_MIGRATION);
+        $migration->down();
+
+        try {
+            expect(afinaFinanceDeliver(afinaFinanceBody('evt_early', 'payment.captured', $payment))->status)->toBe(200)
+                ->and(($this->row)()->status)->toBe('received');
+        } finally {
+            $migration->up();
+        }
+
+        expect($this->processor->processDue())->toBe(1)
+            ->and(($this->row)()->status)->toBe('done');
+    });
+
     it('writes both columns when it claims', function () {
         afinaSiteZone('Europe/Bratislava');
         $id = ($this->receipt)(['status' => ReceiptProcessor::RECEIVED, 'lease_token' => null, 'next_at' => Carbon::now()]);
@@ -211,10 +246,20 @@ it('gives earlier rows their seconds in the present zone, leaves the repeated ho
             'body_hash' => 'sha256:' . str_repeat('0', 64), 'status' => 'processing', 'lease_until' => $time]);
     }
 
+    $logger = new class extends AbstractLogger {
+        public array $rows = [];
+
+        public function log($level, string|Stringable $message, array $context = []): void
+        {
+            $this->rows[] = [strtok((string) $message, ' ') . ' ' . strtok(' '), $context];
+        }
+    };
+    Container::getInstance()->instance(LoggerInterface::class, $logger);
     // A run that stopped after its first column.
     Schema::table('afina_document_issuers', static fn ($t) => $t->bigInteger('claimed_ts')->nullable());
     $migration->up();
     $receipts->up();
+    $listed = $logger->rows;
     $read = static fn (): array => array_map(static fn ($v) => $v === null ? null : gmdate('Y-m-d H:i:s', (int) $v), [
         ...DB::table('afina_document_issuers')->orderBy('id')->pluck('claimed_ts')->all(),
         ...DB::table('afina_checkpoints')->orderBy('id')->pluck('lease_until_ts')->all(),
@@ -224,5 +269,10 @@ it('gives earlier rows their seconds in the present zone, leaves the repeated ho
     $receipts->up();
 
     expect($first)->toBe(['2026-12-31 23:30:00', null, null, '2026-12-31 23:30:00', null, null, '2026-12-31 23:30:00', null, null])
+        ->and($listed)->toBe([
+            ['aFina: afina_document_issuers.claimed_at', ['zone' => 'Europe/Bratislava', 'ids' => [$id(2)]]],
+            ['aFina: afina_checkpoints.lease_until', ['zone' => 'Europe/Bratislava', 'ids' => [$id(2)]]],
+            ['aFina: afina_finance_webhook_receipts.lease_until', ['zone' => 'Europe/Bratislava', 'ids' => ['2']]],
+        ])
         ->and($read())->toBe($first);
 });
