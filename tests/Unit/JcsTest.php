@@ -3,11 +3,6 @@
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\JcsException;
 
-function afinaFixture(string $name): array
-{
-    return Jcs::decode(file_get_contents(afinaPath("tests/fixtures/protocol/{$name}.json")));
-}
-
 it('reproduces the frozen JCS vectors byte for byte', function () {
     foreach (afinaFixture('jcs')['cases'] as $case) {
         expect(Jcs::encode(Jcs::decode($case['input'])))->toBe($case['expected'], $case['name']);

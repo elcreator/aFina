@@ -70,6 +70,14 @@ final class ModuleController
         return $this->page($request, $request->query->all());
     }
 
+    /** The address of a form, opened as a page: to the tab the form is on. */
+    public function reload(Request $request, string $section): HttpResponse
+    {
+        $tab = $section === 'payment-methods' ? 'connections' : $section;
+
+        return new RedirectResponse(self::moduleUrl($request) . (in_array($tab, self::TABS, true) ? '?' . http_build_query(['tab' => $tab]) : ''), 303, ['Cache-Control' => 'no-store']);
+    }
+
     public function redeliver(Request $request): HttpResponse
     {
         return $this->change($request, 'deliveries', static fn (Operations $o, array $in) => [

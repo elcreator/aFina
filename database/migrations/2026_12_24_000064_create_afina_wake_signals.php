@@ -21,7 +21,7 @@ return new class extends Migration {
                 $table->unsignedBigInteger('seq')->primary(); // the wake_signals counter value
                 IdentityCollation::apply($table->string('subject_key', 323), $driver); // like afina_delivery_wakes
                 $table->string('consumer_id', 128)->nullable(); // null: any consumer
-                $table->timestamp('woken_at', 3); // for the cleanup only
+                $table->timestamp('woken_at', 3)->useCurrent(); // for the cleanup only
 
                 $table->index(['subject_key', 'seq'], 'afina_wake_signals_subject');
                 $table->index('woken_at', 'afina_wake_signals_woken');

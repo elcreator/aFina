@@ -290,3 +290,22 @@ it('lists the latest changes with their origin and never a secret', function () 
         ->not->toContain(AFINA_MCP_MARKER)->not->toContain('aFina::')->not->toContain('ui_set_')
         ->and($detail)->not->toContain(AFINA_MCP_MARKER)->toContain('********');
 });
+
+it('offers the time zone of a planned change as a list, which the page carries once', function () {
+    $this->mappings->put(new MappingChange('product_sku', 'A-1', 'ONE', $this->connection->id(), 'live'));
+    $this->mappings->put(new MappingChange('product_sku', 'A-2', 'TWO', $this->connection->id(), 'live'));
+    $html = (string) afinaManagerGet(['tab' => 'mappings', 'connection' => $this->connection->id()])->getContent();
+
+    // Two forms in every row and the one for a new mapping.
+    expect(substr_count($html, '<select name="time_zone" data-af-zones>'))->toBeGreaterThanOrEqual(5)
+        ->and(preg_replace('~<noscript>.*?</noscript>~s', '', $html))->not->toContain('<input type="text" name="time_zone"')
+        ->and(substr_count($html, '<option value="America/Chicago">'))->toBe(1)
+        ->and(substr_count($html, '<noscript><input type="text" name="time_zone"'))->toBeGreaterThanOrEqual(5)
+        ->and(substr_count($html, '<template id="af-zones">'))->toBe(1);
+});
+
+it('keeps the time zone that was entered selected, also an older name that is no longer listed', function (string $zone) {
+    $html = (string) ($this->preview)(($this->plainMapping)('NEW') + ['effective_on' => Carbon::now()->addYear()->format('Y-m-d'), 'time_zone' => $zone])->getContent();
+
+    expect($html)->toContain('<option value="' . $zone . '" selected>' . $zone . '</option>');
+})->with(['Europe/Bratislava', 'Europe/Kiev']);

@@ -447,8 +447,26 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
         'reviewDismiss' => 'post',
         'reviewAct' => 'post', 'reviewPreview' => 'post', 'reviewPersonal' => 'post',
         'setupCheck' => 'post', 'issuerRules' => 'post', 'settingPreview' => 'post', 'settingConfirm' => 'post', 'settingCancel' => 'post', 'issuerPlanCancel' => 'post', 'issuerAssign' => 'post',
-        'oauthConnect' => 'post', 'oauthCallback' => 'get', 'oauthDone' => 'get',
+        'oauthConnect' => 'post', 'oauthCallback' => 'get', 'oauthDone' => 'get', 'reload' => 'get',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
+});
+
+it('opens the tab when the address of a form is reloaded, for every form', function () {
+    preg_match_all('/Route::post\(\'([^\']+)\'/', (string) file_get_contents(afinaPath('routes/manager.php')), $m);
+    $root = ModuleController::moduleUrl(Illuminate\Http\Request::create('/'));
+
+    foreach ($m[1] as $path) {
+        $answer = afinaManagerRoute('GET', $path);
+        parse_str((string) parse_url((string) $answer->headers->get('Location'), PHP_URL_QUERY), $query);
+
+        expect($answer->getStatusCode())->toBe(303, $path)
+            ->and((string) $answer->headers->get('Location'))->toStartWith($root)
+            ->and($query['tab'] ?? '')->toBeIn(ModuleController::TABS, $path);
+    }
+
+    expect($m[1])->toContain('/connections/save')
+        // The pages themselves are not taken over.
+        ->and((string) afinaManagerRoute('GET', '/oauth/done')->headers->get('Location'))->not->toContain('tab=oauth');
 });
 
 it('reads English for a manager language without its own file', function () {
