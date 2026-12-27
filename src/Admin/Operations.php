@@ -105,6 +105,7 @@ use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\ReceiptTimes;
 use Elcreator\aFina\Transport\RemoteBackfill;
 use Elcreator\aFina\Transport\RemoteDeliverySubscriber;
 use Elcreator\aFina\Transport\RemoteTransportInterface;
@@ -1305,6 +1306,7 @@ final class Operations
         $rows = $installed ? $query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get([
             'id', 'connection_id', 'provider', 'environment', 'event_type', 'provider_event_id', 'status', 'last_error_code', 'attempts', 'replays',
             'received_at', 'quarantined_at', 'updated_at', 'replayed_at', 'replayed_by', 'dismissed_at', 'dismissed_by', 'dismiss_reason',
+            ...ReceiptTimes::columns($this->db()->getName()),
         ]) : collect();
 
         return [
@@ -1323,11 +1325,15 @@ final class Operations
                 'code' => $r->last_error_code === null ? null : (string) $r->last_error_code,
                 'attempts' => (int) $r->attempts,
                 'replays' => (int) $r->replays,
-                'received_at' => self::time($r->received_at),
+                'received_at' => self::time(ReceiptTimes::told($r, 'received_at')),
                 // Receipts quarantined before the time was kept show their last change.
-                'quarantined_at' => self::time($r->quarantined_at ?? $r->updated_at),
-                'replayed' => $r->replayed_at === null ? null : ['at' => self::time($r->replayed_at), 'by' => (string) $r->replayed_by],
-                'dismissed' => $r->dismissed_at === null ? null : ['at' => self::time($r->dismissed_at), 'by' => (string) $r->dismissed_by, 'reason' => (string) $r->dismiss_reason],
+                'quarantined_at' => self::time(ReceiptTimes::told($r, $r->quarantined_at === null ? 'updated_at' : 'quarantined_at')),
+                'replayed' => $r->replayed_at === null ? null : ['at' => self::time(ReceiptTimes::told($r, 'replayed_at')), 'by' => (string) $r->replayed_by],
+                'dismissed' => $r->dismissed_at === null ? null : ['at' => self::time(ReceiptTimes::told($r, 'dismissed_at')), 'by' => (string) $r->dismissed_by,
+                    'reason' => (string) $r->dismiss_reason],
+                // The time zone of the receipt, and whether it was recorded or assumed.
+                'zone' => $r->day_zone ?? null,
+                'zone_from' => $r->day_zone_from ?? null,
             ])->all(),
         ];
     }

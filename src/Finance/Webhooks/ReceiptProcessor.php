@@ -15,6 +15,7 @@ use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
 use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Support\EventTime;
+use Elcreator\aFina\Support\ReceiptTimes;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -254,6 +255,6 @@ final class ReceiptProcessor
                 'last_error_code' => $error,
                 'next_at' => $status === self::RETRY ? $now->copy()->addSeconds($retryIn) : null,
                 'updated_at' => $now,
-            ] + self::NO_LEASE + ($status === self::QUARANTINED ? ['quarantined_at' => $now] : [])) === 1;
+            ] + self::NO_LEASE + ($status === self::QUARANTINED ? ReceiptTimes::at('quarantined_at', $now) : [])) === 1;
     }
 }

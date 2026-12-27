@@ -69,7 +69,7 @@
                 @foreach($data['receipts']['receipts'] as $r)
                     <tr>
                         <td class="num">{{ $r['id'] }}</td>
-                        <td class="af-small">{{ $ui->time($r['quarantined_at']) }}</td>
+                        <td class="af-small">{{ $ui->time($r['quarantined_at']) }}@if(($r['zone'] ?? null) !== null)<br><span class="af-muted">{{ $r['zone'] }}</span>@endif</td>
                         <td>{{ $r['provider'] }} · <span class="af-badge {{ $r['environment'] === 'live' ? 'is-ok' : '' }}">{{ $r['environment'] }}</span></td>
                         <td>{{ $r['event_type'] }}<br><code class="af-small" title="{{ $ui->t('ui_receipt_event_id') }}">{{ $r['provider_event_id'] }}</code></td>
                         <td>@if($r['code'])<code>{{ $r['code'] }}</code>@endif</td>

@@ -708,7 +708,7 @@ it('shows payment notifications in quarantine by their metadata, with a badge, t
             'id' => $held, 'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e55', 'provider' => 'stripe', 'environment' => 'live',
             'event_type' => 'charge.refunded', 'provider_event_id' => 'evt_held', 'status' => 'quarantined', 'code' => 'dashboard_refund_held',
             'attempts' => 1, 'replays' => 0, 'received_at' => '2026-12-06T09:00:00.000Z', 'quarantined_at' => '2026-12-06T09:10:00.000Z',
-            'replayed' => null, 'dismissed' => null,
+            'replayed' => null, 'dismissed' => null, 'zone' => null, 'zone_from' => null,
         ])
         ->and($list['receipts'][0]['quarantined_at'])->toBe('2026-12-06T09:30:00.000Z')
         ->and(afinaMcpOps()->financeReceipts(['status' => 'dismissed'])['receipts'][0])->toMatchArray(['id' => $dismissed,
