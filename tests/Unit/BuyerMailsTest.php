@@ -627,26 +627,28 @@ it('keeps no address and sends nothing when the buyer is erased at the same mome
         ->and(($this->row)($mail->id)->address_hash)->toBeNull();
 })->with(['decide', 'claim']);
 
-it('clears an e-mail that was decided while its buyer was being erased', function () {
+it('clears an e-mail that was decided while its buyer was being erased, but not one about a newer order', function (bool $newer) {
     afinaMailSettings(AFINA_MAILS_BY_SERVICE);
     $id = ($this->document)(['links' => [DocumentLink::order('scommerce', '43')]]);
     $late = null;
     // The erasure has looked for e-mails already, and its marks are not committed yet.
-    DB::connection()->beforeExecuting(function (string $sql) use (&$late, $id) {
+    DB::connection()->beforeExecuting(function (string $sql) use (&$late, $id, $newer) {
         if ($late === null && str_starts_with(afinaPlainSql(strtolower($sql)), 'insert into afina_erasures')) {
             $late = false;
             $mail = ['environment' => 'test', 'source' => 'scommerce', 'local_type' => 'order', 'local_id' => '43', 'purpose' => 'invoice', 'occasion' => $id];
             $late = (string) Illuminate\Support\Str::uuid();
             DB::table(BuyerMails::TABLE)->insert($mail + ['uuid' => $late, 'provider' => 'fakturoid', 'sender' => 'service', 'status' => BuyerMail::WAITING, 'happened_ts' => 1, 'decided_ts' => 1,
                 'due_ts' => 1, 'give_up_ts' => Carbon::now()->getTimestamp() + 3600, 'address_masked' => 'J***@Example.test',
+                'ordered_ts' => Carbon::now()->getTimestamp() + ($newer ? 5 : -5),
                 'address_hash' => (new Elcreator\aFina\Privacy\Erasures())->hash('jana@example.test')]);
         }
     });
     (new SubjectData())->erase(new SubjectSelector([], ['jana@example.test']), 'dpo', 'request');
 
-    expect($this->mails->find((string) $late))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'addressMasked' => null])
-        ->and(($this->row)($late)->address_hash)->toBeNull();
-});
+    expect($this->mails->find((string) $late))->toMatchObject($newer ? ['status' => BuyerMail::WAITING, 'reason' => null]
+        : ['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'addressMasked' => null])
+        ->and(($this->row)($late)->address_hash === null)->toBe(!$newer);
+})->with(['older order' => [false], 'newer order' => [true]]);
 
 it('finishes an erasure whose process ended before it cleared an e-mail decided meanwhile', function (SubjectSelector $subject, string $order, bool $known) {
     afinaMailSettings(AFINA_MAILS_BY_SERVICE);
