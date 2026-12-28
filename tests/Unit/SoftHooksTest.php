@@ -178,7 +178,8 @@ it('fires afina.WebhookRejected from the connector intake for each reason, witho
         ->and($seen[0]['provider'])->toBeNull()
         ->and($seen[1])->toMatchArray(['provider' => null, 'connection_public_id' => $unknown]);
 
-    $json = json_encode($seen->getArrayCopy());
+    // The random id of the connection may contain 4242 by chance.
+    $json = str_replace($id, '', json_encode($seen->getArrayCopy()));
 
     foreach (['4242', 'wrong-key', AFINA_K30_HOOK_KEY, 'xxxx', '"e2"', 'x-signature'] as $leak) {
         expect($json)->not->toContain($leak);
