@@ -100,13 +100,13 @@ Days that are not for the books: the last day of a request to an accountant, the
 settings profile and the overdue mark of a review are UTC days (`Advice/Questionnaires`, `Advice/AdviceNotes`,
 `Profiles/SettingProfiles`, `Admin/Operations`), and guidance and capabilities are judged by the server's day.
 
-### aDolibarr (`51c9e73`)
+### aDolibarr (after 0.1.14)
 
 | Day | Where | Zone |
 | --- | --- | --- |
-| Order date sent | `Orders/OrderDays::keep()`, `Orders/OrderLineBuilder` | Website, kept with the order (`day_zone`) and sent again as it was |
+| Order date sent | `Orders/OrderDays::keep()`, `Orders/OrderLineBuilder` | Business, kept with the order (`day_zone`) and sent again as it was |
 | How that day is written for Dolibarr | `Support/DolibarrDay::timeFor()` | The connection's `time_zone`, so that Dolibarr shows the same day |
-| Dates of invoices, payments and credit notes read back | `Support/DolibarrDay::told()`, `Invoices/MoneyReporter` | The connection's `time_zone`; the payment in aFina is kept in the website's |
+| Dates of invoices, payments and credit notes read back | `Support/DolibarrDay::told()`, `Invoices/MoneyReporter` | The connection's `time_zone`, kept with new payments in aFina; the website's while the field is empty |
 
 ### aZoho (`16cad64`)
 
@@ -117,7 +117,7 @@ settings profile and the overdue mark of a review are UTC days (`Advice/Question
 | Date of a payment read | `Payments/PaymentImporter` | Told by Zoho; whether it has begun is asked at the website |
 | Dates of credit notes in the document register | `Refunds/CreditNoteDocuments`, `CorrectionBackfill` | The organization's |
 
-### aFinaFakturoid (`7d78c1c`)
+### aFinaFakturoid (after 0.1.27)
 
 | Day | Where | Zone |
 | --- | --- | --- |
@@ -125,7 +125,7 @@ settings profile and the overdue mark of a review are UTC days (`Advice/Question
 | Date of a payment sent | `Payments/PaymentPoster::post()` | `fakturoid.timezone` |
 | Issue date of a correction, day of a refund, day of a cancellation | `Refunds/Corrections::issue()`, `Refunds/Refund::day()`, `Refunds/Cancellations::ask()` | `fakturoid.timezone` |
 | Deadlines of advances and corrections | `Advances/AdvanceDeadlines`, `Refunds/RefundDeadlines` | `fakturoid.timezone` |
-| Payments read from the service | `Advances/CaptureRecorder` | The day told; a day counts as begun by the later of `fakturoid.timezone` and the website; the payment in aFina is kept in the website's |
+| Payments read from the service | `Advances/CaptureRecorder` | The day told, in `fakturoid.timezone`, kept with new payments in aFina; a day counts as begun by the later of that zone and the website |
 
 ### aFinaEfaktura (`2e8c560`)
 
