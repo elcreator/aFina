@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Periods\AgentNoticeSetting;
+use Elcreator\aFina\Periods\BusinessZoneSetting;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
@@ -26,6 +27,7 @@ use Elcreator\aFina\Settings\SettingPreview;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingRevision;
 use Elcreator\aFina\Settings\SettingState;
+use Elcreator\aFina\Support\BusinessZone;
 use Illuminate\Container\Container;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -219,7 +221,8 @@ final class SettingAdmin
         $page = $this->history(['limit' => self::PAGE] + array_intersect_key($a, ['before' => true]));
 
         return ['installed' => true, 'planned' => array_map(fn (SettingChange $c) => $this->summary($c, false), $history->open()),
-            'changes' => $page['changes'], 'next_before' => $page['next_before'], 'agent_notice' => $this->agentNotice()];
+            'changes' => $page['changes'], 'next_before' => $page['next_before'], 'agent_notice' => $this->agentNotice(),
+            'business_zone' => (array) BusinessZone::current()];
     }
 
     /** @return array{address: string, valid: bool, file: ?string} who is told about held adjustments of agents; file: the option that sets it */
@@ -261,7 +264,7 @@ final class SettingAdmin
     }
 
     /**
-     * Refuses an agent a mapping that is an accounting decision, and the e-mails to buyers: to change it, plan it, take it
+     * Refuses an agent a mapping that is an accounting decision, the e-mails to buyers and the time zone of the business: to change it, plan it, take it
      * back or withdraw its plan. A preview is how it proposes a value.
      *
      * @param list<SettingKey> $keys
@@ -274,6 +277,10 @@ final class SettingAdmin
             foreach ($keys as $key) {
                 if (in_array($key->kind, [BuyerMailSetting::KIND, MailTemplateSetting::KIND], true) && Actor::isAgent($this->access->actorId())) {
                     throw new SettingException(SettingException::PEOPLE_ONLY, 'Only a person decides which e-mails buyers get and what they say. Tell the owner the value you propose; they save it in the E-mail tab of the manager.', $key);
+                }
+
+                if ($key->kind === BusinessZoneSetting::KIND && Actor::isAgent($this->access->actorId())) {
+                    throw new SettingException(SettingException::PEOPLE_ONLY, BusinessZoneSetting::PEOPLE_ONLY, $key);
                 }
 
                 $kind = $key->kind === MappingSettingKind::KIND ? $kinds->get($key->kind) : null;

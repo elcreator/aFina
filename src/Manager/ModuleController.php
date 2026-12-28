@@ -15,6 +15,7 @@ use Elcreator\aFina\BuyerMail\MailTemplateSetting;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Documents\Issuers\IssuerRules;
 use Elcreator\aFina\Periods\AgentNoticeSetting;
+use Elcreator\aFina\Periods\BusinessZoneSetting;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
@@ -62,7 +63,7 @@ final class ModuleController
     private const SETTING_TABS = ['connections', 'mappings', 'issuers', 'reviews', 'consumers'];
 
     /** Forms saved through the settings' own decision, without a save of their own. */
-    private const STORED_FORMS = ['agent_notice', 'buyer_mail', 'buyer_mail_template'];
+    private const STORED_FORMS = ['agent_notice', 'business_zone', 'buyer_mail', 'buyer_mail_template'];
 
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
@@ -654,6 +655,8 @@ final class ModuleController
             'mapping_delete' => ['settings' => [$mapping + ['remove' => true]]],
             'agent_notice' => ['settings' => [['kind' => AgentNoticeSetting::KIND, 'id' => AgentNoticeSetting::ID]
                 + (($address = trim(self::scalar($in['value'] ?? ''))) === '' ? ['remove' => true] : ['value' => $address])]],
+            'business_zone' => ['settings' => [['kind' => BusinessZoneSetting::KIND, 'id' => BusinessZoneSetting::ID]
+                + (($zone = trim(self::scalar($in['value'] ?? ''))) === '' ? ['remove' => true] : ['value' => $zone])]],
             'revert' => ['revert' => self::scalar($in['change'] ?? '')],
             'buyer_mail' => ['settings' => [['kind' => BuyerMailSetting::KIND, 'id' => BuyerMailSetting::ID, 'environment' => self::scalar($in['environment'] ?? ''),
                 'value' => self::buyerMailValue($in)]]],

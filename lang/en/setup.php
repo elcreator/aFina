@@ -14,6 +14,7 @@ return [
     'check_synchronization' => 'Synchronization',
     'check_decisions' => 'Open decisions',
     'check_time_zone' => 'Time zone of the service',
+    'check_business_zone' => 'Time zone of the business',
 
     'affects_workers' => 'Sending orders, payments and refunds to every connected service. The shop goes on selling.',
     'affects_connection' => 'Everything sent to or read from this service.',
@@ -27,6 +28,7 @@ return [
     'affects_synchronization' => 'How up to date the service and the shop are with each other.',
     'affects_decisions' => 'The work this setting decides about.',
     'affects_time_zone' => 'The day of payments and other records the service dates without a time zone.',
+    'affects_business_zone' => 'The day on which orders, payments and documents near midnight count in the books.',
 
     'ok_workers' => 'Both background runs reported within the last minutes.',
     'ok_connection' => 'The service accepted the connection with its present settings.',
@@ -40,9 +42,12 @@ return [
     'ok_sync' => 'Nothing is paused or late.',
     'ok_decisions' => 'The package names no decision that is still open.',
     'ok_time_zone' => 'Days of this service are read in :zone.',
+    'ok_business_zone' => 'Set to :zone. Packages that support it take days for the books in it.',
+    'ok_books_zone' => 'This connection takes days for the books in :zone, which has the same days as the time zone of the business (:business).',
 
     'none_disabled' => 'The connection is switched off.',
     'none_connections' => 'No connection is in use.',
+    'none_business_zone' => 'The time zone of the business is not set, so there is nothing to compare.',
     'none_permissions' => 'The package names no permission its accounting work depends on.',
     'none_issuers' => 'No package that issues invoices is installed. Issue them in your accounting service.',
     'none_issuers_connected' => 'No service that issues invoices is connected here. Issue them in your accounting service.',
@@ -169,6 +174,13 @@ return [
 
     'time_zone_missing' => 'The time zone this service works in is not set, so its days may be read in another one.',
     'time_zone_missing_action' => 'Look it up in the service or ask its support, then choose it in the connection.',
+
+    'business_zone_missing' => 'The time zone of the business is not set, so that of the website counts (:zone).',
+    'business_zone_missing_action' => 'Choose the time zone you keep your books in, also when it is the same.',
+    'books_zone_differs' => 'This connection takes days for the books in :zone, and the time zone of the business is :business. Near midnight the same event can have two days.',
+    'books_zone_differs_action' => 'Ask your accountant whether that is meant. If not, correct the time zone of the business here or that of the service in its own settings. aFina changes neither.',
+    'books_zone_invalid' => 'The package names :zone as the time zone it takes days in, which is not the name of a time zone.',
+    'books_zone_invalid_action' => 'Correct the time zone in the settings of the package, such as Europe/Prague.',
 
     'check_failed' => 'The check could not be completed (:error).',
     'check_failed_action' => 'Check again. If this stays, the site\'s log names the cause.',

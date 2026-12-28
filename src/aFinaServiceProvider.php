@@ -456,6 +456,7 @@ class aFinaServiceProvider extends ServiceProvider
             $kinds->add(new Settings\Kinds\MappingSettingKind($app, $app->make(MappingRepository::class)));
             $kinds->add($app->make(IssuerRuleSetting::class));
             $kinds->add($app->make(Periods\AgentNoticeSetting::class));
+            $kinds->add($app->make(Periods\BusinessZoneSetting::class));
             $kinds->add($app->make(BuyerMail\BuyerMailSetting::class));
             $kinds->add($app->make(BuyerMail\MailTemplateSetting::class));
 
