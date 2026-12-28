@@ -17,6 +17,9 @@ final class Erasures
 {
     private const MIN_LENGTH = 6;
 
+    /** From UTC-12 to UTC+14: how wrong a local time can be read when nobody knows its zone. */
+    private const ZONES_APART_SECONDS = 26 * 3600;
+
     /** Prefixes of the marks of an id within one connection: the entity is not known, or has its entity() mark too. */
     private const SCOPED = 'connection';
     private const KNOWN = 'known';
@@ -306,10 +309,12 @@ final class Erasures
     private static function anySince(iterable $marks, \DateTimeInterface $since): bool
     {
         foreach ($marks as $mark) {
-            // A mark from before `erased_ts` has the website's local time. One without any time counts as erased.
-            $at = isset($mark->erased_ts) ? (int) $mark->erased_ts : EventTime::read($mark, 'created_at', EventTime::LATER)?->getTimestamp();
+            // A mark from before `erased_ts` has the local time of a zone that may have changed since: the latest it can mean
+            // counts. One without any time counts as erased.
+            $local = isset($mark->erased_ts) ? null : EventTime::read($mark, 'created_at', EventTime::LATER);
+            $at = $local === null ? $mark->erased_ts ?? null : $local->getTimestamp() + self::ZONES_APART_SECONDS;
 
-            if ($at === null || $at >= $since->getTimestamp()) {
+            if ($at === null || (int) $at >= $since->getTimestamp()) {
                 return true;
             }
         }

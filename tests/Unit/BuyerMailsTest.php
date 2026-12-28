@@ -567,9 +567,11 @@ it('never mails about an erased order, nor when the time of an order or of an ol
         ->and($ask('43', '2027-01-15 10:00:00')->reason)->toBe(BuyerMail::ERASED)
         ->and($ask('44')->status)->toBe(BuyerMail::WAITING);
 
-    // A mark of an older aFina has only the local time of the website; one without a time stays forever.
+    // A mark of an older aFina has only the local time of a website whose zone may have changed; one without a time stays forever.
     DB::table('afina_erasure_marks')->update(['erased_ts' => null]);
-    expect($ask('45')->status)->toBe(BuyerMail::WAITING);
+    expect($ask('45')->reason)->toBe(BuyerMail::ERASED);
+    Carbon::setTestNow(Carbon::now()->addHours(26));
+    expect($ask('47')->status)->toBe(BuyerMail::WAITING);
     DB::table('afina_erasure_marks')->update(['created_at' => null]);
     expect($ask('46')->reason)->toBe(BuyerMail::ERASED);
 });
