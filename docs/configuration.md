@@ -15,7 +15,7 @@ collects them and says where each one is set.
 
 Only `periods.agent_adjustment_notice_email` and `document_issuers.rules` can be set in the manager instead of the config file. The package defaults are in `config/aFina.php` of the
 package; you never edit that file. Do not put secrets in either file, except through `credentials_env`, which names
-an environment variable.
+an environment variable. The [time zone of the business](business-time-zone.md) is set in the manager only.
 
 ## Precedence and when a change applies
 

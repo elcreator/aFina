@@ -9,7 +9,7 @@ Three time zones can differ at once, and none is taken for another:
 | Zone | Where it is set | What it is for |
 | --- | --- | --- |
 | The website's | *Site timezone* in the EVO settings, `SiteDay::zone()` | What customers see |
-| The books' | The time zone of an [accounting period](accounting-periods.md) | Accounting dates |
+| The books' | [*Time zone of the business*](business-time-zone.md), `BusinessZone::current()`; an [accounting period](accounting-periods.md) keeps its own | Days a package takes for the books |
 | The service's | The field `time_zone` of its connection | The days the service tells |
 
 ## The field of the connection

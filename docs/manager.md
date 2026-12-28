@@ -83,7 +83,7 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
 - **Setting history**: the changes of connection settings and mappings that wait for their business day or for a
   decision, and the latest ones with who made them and why; a change opens to its difference and versions and can be
   taken back. The connection and mapping forms show a preview of what changes and who is affected before they save,
-  and can plan the change for a day in a named time zone (afina_manage). See
+  and can plan the change for a day in a named time zone (afina_manage). The [time zone of the business](business-time-zone.md) is set here too. See
   [Versions of accounting settings](settings-history.md#the-manager-and-agent-tools).
 - **Reviews**: the open cases packages hand over through `Review\ReviewSource` (a possible duplicate refund, say),
   by source and code, with the remedy and a few safe facts; the tab shows how many are open. Resolve and Dismiss

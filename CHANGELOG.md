@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: the setting *Time zone of the business* (Setting history tab), the time zone the books are kept in. Only a person changes it, and agents may
+  preview it. Packages read it with `Support\BusinessZone` and keep the zone and the day with their record; not set, the website's
+  zone counts and the setup check `business_zone` says so. A package names the zone it dates the books in with
+  `PackageSetup(booksZone:)`, and the check shows a connection whose days can differ. aFina takes no day with the setting yet:
+  no day, accounting date, event or stored row changes, and there is no migration. See [The time zone of the business](docs/business-time-zone.md).
 - Added: the time zone a service works in, for services that tell a bare day such as a bank's. A package adds the field `time_zone`
   to its connections with `Connections\ProviderZone`, the setup check `time_zone` says while it is not set, and
   `ExternalMovement(dayZone:)` keeps it with new movements and their payments; those recorded before keep the zone they have. `SiteDay::hasBegun()` takes a zone too.

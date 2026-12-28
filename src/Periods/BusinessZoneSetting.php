@@ -18,7 +18,7 @@ final class BusinessZoneSetting extends StoredSettingKind
 {
     public const KIND = 'business_zone';
     public const ID = 'time_zone';
-    public const PEOPLE_ONLY = 'Only a person changes the time zone of the business. Tell the owner the zone you propose; they save it in the Settings tab of the manager.';
+    public const PEOPLE_ONLY = 'Only a person changes the time zone of the business. Tell the owner the zone you propose; they save it in the Setting history tab of the aFina module.';
 
     public static function key(): SettingKey
     {

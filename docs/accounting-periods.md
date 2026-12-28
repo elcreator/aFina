@@ -23,7 +23,8 @@ hashes do not change.
 
 - **A date is a calendar day in a named time zone**, with its source and its origin: `stated` by the source, `derived`
   from a recorded instant, which is kept with it, or `entered` by a person. 23:30 UTC on 31 December is already
-  1 January in Bratislava, and the zone of the books decides.
+  1 January in Bratislava, and the zone of the books decides. The package names it; the setting
+  [time zone of the business](business-time-zone.md) changes no date that is recorded.
 - **A missing date stays missing.** It is never taken from another date and never today. A posting that cannot do
   without it waits until the source gives it.
 - **A recorded date never changes.** Missing ones can be added. A corrected source is a posting of its own.

@@ -34,6 +34,7 @@ nothing by itself.
 | `synchronization` | Paused consumers, late deliveries and the regular runs of the package |
 | `decisions` | Settings with an explained choice and no value, and the open questions of the package |
 | `time_zone` | Whether the connection names the [time zone its service works in](provider-time-zones.md), where the package asks for it |
+| `business_zone` | Whether the [time zone of the business](business-time-zone.md) is set, and which connections take days for the books in one with other days |
 
 A package that does not declare its capabilities or describe its setup leaves the matching checks unknown. aFina does not
 know the country or the kind of company of the seller. Capabilities declared for one of them are therefore unknown too.
@@ -240,6 +241,7 @@ $this->app->afterResolving(SetupChecks::class, function (SetupChecks $checks): v
 ```
 
 - Leave an argument out when you do not know: aFina shows unknown. An empty list says that there is nothing.
+- `booksZone` names the time zone you take days for the books in, see [A connection with a zone of its own](business-time-zone.md#a-connection-with-a-zone-of-its-own).
 - `oneRoute` is `true` only when your package sends an order to exactly one of several accounts.
 - The closure reads local data. It runs often, so it must not call the service.
 - Permissions, switches and refunds come from the [capability declaration](accounting-capabilities.md#declaring-the-capabilities-of-a-package)
