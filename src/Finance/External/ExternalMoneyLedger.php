@@ -355,7 +355,8 @@ final class ExternalMoneyLedger
             : new OrderIdentity((string) $row->environment, (string) $row->commerce_source, (string) $row->order_local_id, (string) $row->order_local_type);
 
         return new MovementState((string) $row->uuid, (string) $row->state, $row->code === null ? null : (string) $row->code, $order,
-            $row->payment_uuid === null ? null : (string) $row->payment_uuid, $this->ledgerKindOf($row->payment_uuid), new Money((int) $row->amount_minor, (string) $row->currency));
+            $row->payment_uuid === null ? null : (string) $row->payment_uuid, $this->ledgerKindOf($row->payment_uuid), new Money((int) $row->amount_minor, (string) $row->currency),
+            ($row->day_zone ?? null) === null ? null : (string) $row->day_zone);
     }
 
     /**

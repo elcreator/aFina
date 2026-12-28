@@ -847,6 +847,7 @@ it('keeps the zone the service works in with a new movement and its payment', fu
 
     expect(afinaDayOnly('2027-01-01', overrides: ['dayZone' => $zone])->status)->toBe(AdoptionResult::ADOPTED)
         ->and(afinaDayZones())->toBe([$zone, '2027-01-01', $zone, 'recorded'])
+        ->and(app(ExternalMoneyLedger::class)->find('test', 'zoho-day', 'org-1', ExternalMovement::PAYMENT, 'pay-1')?->dayZone)->toBe($zone)
         ->and(afinaDayOnly('2027-01-01', overrides: ['dayZone' => $zone])->status)->toBe(AdoptionResult::UNCHANGED)
         ->and(afinaDayOnly('2027-01-02', overrides: ['dayZone' => $zone])->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
     Carbon\Carbon::setTestNow();
