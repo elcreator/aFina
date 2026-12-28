@@ -8,6 +8,10 @@ use Carbon\Carbon;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\SettingAdmin;
 use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Connections\AbstractConnectionSource;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\ProviderZone;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Mcp\Tools\SettingApplyTool;
@@ -23,6 +27,7 @@ use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Settings\SettingHistory;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Setup\PackageSetup;
+use Elcreator\aFina\Setup\SetupChecks;
 use Elcreator\aFina\Setup\SetupRow;
 use Elcreator\aFina\Support\BusinessZone;
 use Elcreator\aFina\Support\SiteDay;
@@ -186,6 +191,24 @@ it('compares only the zone a package says it takes days for the books in', funct
     'nothing to compare with' => [null, 'Europe/Prague', 'inapplicable'],
     'no zone' => ['America/Los_Angeles', 'Prague', 'books_zone_invalid'],
 ]);
+
+it('takes the zone of the bank for one of the books only when the package says so', function () {
+    $this->app->make(ConnectionSources::class)->add(new class () extends AbstractConnectionSource {
+        public function schemas(): array
+        {
+            return [new ConnectionSchema('texas', 'bank', ['live'], [ProviderZone::field()])];
+        }
+    });
+    afinaBusinessZone('America/Los_Angeles');
+    $id = afinaConnections()->create('texas', '', 'live', 'bank', ['time_zone' => 'America/Chicago'])->connection->id();
+    expect(($this->row)($id))->toBeNull();
+
+    $this->app->make(SetupChecks::class)->describe('texas', static fn (Connection $c) => new PackageSetup(booksZone: ProviderZone::of($c->config())));
+    $finding = ($this->row)($id)->result->findings[0];
+
+    expect([$finding->code, $finding->params])->toBe(['books_zone_differs', ['zone' => 'America/Chicago', 'business' => 'America/Los_Angeles']])
+        ->and(SiteDay::zone())->toBe('Europe/Bratislava');
+});
 
 it('leaves out a connection that is off or whose package fails to describe it', function () {
     afinaBusinessZone('America/Los_Angeles');

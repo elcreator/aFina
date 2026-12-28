@@ -11,7 +11,8 @@ business* names the time zone the books are kept in, for packages that take a da
   its versions are in the [setting history](settings-history.md) (`business_zone`, setting `time_zone`).
 - Only a person changes it. An agent may preview a value and tell the owner; applying, planning and taking back are refused.
 - Not set, the website's time zone counts, as before, and the form and the setup check `business_zone` say so. Set it also
-  when it is the same: the check then passes, and a later change of the website's time zone does not reach the books.
+  when it is the same: the check then passes, and a later change of the website's time zone
+  does not move the days of packages that use the setting.
 - No configuration file sets it.
 
 **aFina itself takes no day with it yet**, whether it is set or not. It is for packages that ask for it; which places use which zone
@@ -89,11 +90,15 @@ Read from the code on 2026-12-28; the packages at the commits named. "Website" i
 | Zone kept with payments, refunds and transactions | `Support/EventTime::zone()` | The source's when it names one, else the website's |
 | First day of a settlement in a review | `Settlement/SettlementReviews` | The zone of the reading, else of the connection, else the one kept |
 | Accounting dates, and the day a person enters for an adjustment | `Periods/AccountingDate`, `Periods/PeriodRegistry` | The zone the package gives the posting; that of the ledger when it has none |
-| Dates of legal documents | `Documents/DocumentDates` | The zone the package gives |
+| Dates of legal documents, their deadlines and how long they are kept | `Documents/DocumentDates`, `DocumentDeadline`, `DocumentRetention` | The zone the package gives |
+| Days of a service period | `ServicePeriods/ServicePeriod` | The zone of the source, or the one the caller names |
+| Zone kept with a settlement period whose reading named none | `Settlement/SettlementRequest::dayZone()` | UTC for a period from midnight UTC, else the website's |
+| Whether a duty without a time zone is overdue | `Obligations/ObligationScope::today()` | The website's local day |
 | First day of a change of settings | `Settings/EffectiveDate` | Named by the person each time, never filled in |
 
-Days that are not for the books: the last day of a request to an accountant and the days of advice are UTC days
-(`Advice/Questionnaires`, `Advice/AdviceNotes`), and guidance and capabilities are judged by the server's day.
+Days that are not for the books: the last day of a request to an accountant, the days of advice, the latest approval day of a
+settings profile and the overdue mark in the list of document deadlines are UTC days (`Advice/Questionnaires`, `Advice/AdviceNotes`,
+`Profiles/SettingProfiles`, `Admin/Operations`), and guidance and capabilities are judged by the server's day.
 
 ### aDolibarr (`51c9e73`)
 
