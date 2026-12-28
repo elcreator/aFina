@@ -12,6 +12,9 @@
   `ExternalMovement(dayZone:)` keeps it with new movements and their payments; those recorded before keep the zone they have. `SiteDay::hasBegun()` takes a zone too.
   The title of a settlement review names the day in that zone when the reading named none. No accounting date, event or stored row
   changes, and there is no migration. Which packages need it: [The time zone a service works in](docs/provider-time-zones.md).
+- Changed: a buyer who was erased and orders again gets the e-mails about the new order. Nothing is sent about an erased order, or one placed before
+  the last erasure of its buyer. An import or replay still brings nothing back. **Upgrade:** stop workers during the update and run migration
+  `2027_02_02_000001_add_order_time_to_afina_erasures_and_buyer_mails`; until it ran, no buyer e-mail is sent.
 - Added: aFina decides which e-mails the buyer gets about invoices, proformas, corrections and payments, who sends each and that it is sent
   once. A package whose service can e-mail buyers asks `BuyerMail\BuyerMails` first ([E-mailing the buyer](docs/integration/buyer-mail.md)); one that does
   not works as before. The setting `buyer_mail`, one per environment, has everything off by default, and only a person applies it. `afina:subject:find|export|erase` cover the ledger as `buyer_mails`. **Upgrade:** run migration

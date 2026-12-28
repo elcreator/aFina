@@ -531,6 +531,59 @@ it('knows an erased customer by the account of the order, and an order from a cu
         ->and($this->mails->documentIssued(($this->document)(['links' => [DocumentLink::order('scommerce', '43')]]), afinaMailOrder('43', customer: '7'))->status)->toBe(BuyerMail::WAITING);
 });
 
+it('mails a buyer who orders again after an erasure, until the next one', function (Closure $subject, ?string $customer) {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $old = afinaMailOrder('42', customer: $customer);
+    $second = fn () => ($this->document)(['links' => [DocumentLink::order('scommerce', '43')]]);
+    Carbon::setTestNow(Carbon::now()->addMinute());
+    (new SubjectData())->erase($subject(), 'dpo', 'request');
+    Carbon::setTestNow(Carbon::now()->addMinute());
+    $new = afinaMailOrder('43', customer: $customer);
+    $mail = $this->mails->documentIssued($second(), $new);
+
+    expect($this->mails->documentIssued(($this->document)(), $old)->reason)->toBe(BuyerMail::ERASED)
+        ->and($mail->status)->toBe(BuyerMail::WAITING)
+        ->and($this->mails->claim($mail->id, 'fakturoid', $new))->not->toBeNull();
+    // Near the erasure: what tidy() clears is about older orders only.
+    $this->mails->tidy();
+    expect(($this->row)($mail->id)->address_hash)->not->toBeNull();
+
+    Carbon::setTestNow(Carbon::now()->addMinute());
+    (new SubjectData())->erase($subject(), 'dpo', 'again');
+    expect($this->mails->documentIssued($second(), $new)->reason)->toBe(BuyerMail::ERASED);
+})->with([
+    'by the address' => [fn () => new SubjectSelector([], ['JANA@example.test']), null],
+    'by the account' => [fn () => new SubjectSelector([['type' => 'evo_user', 'id' => '7']]), '7'],
+]);
+
+it('never mails about an erased order, nor when the time of an order or of an old mark does not prove a new one', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']], ['jana@example.test']), 'dpo', 'request');
+    Carbon::setTestNow(Carbon::now()->addHour());
+    $ask = fn (string $id, ?string $placed = null) => $this->mails->documentIssued(($this->document)(['links' => [DocumentLink::order('scommerce', $id)]]),
+        $placed === null ? afinaMailOrder($id) : afinaMailOrder($id)->withCreatedAt($placed));
+
+    expect($ask('42')->reason)->toBe(BuyerMail::ERASED)
+        ->and($ask('43', '2027-01-15 10:00:00')->reason)->toBe(BuyerMail::ERASED)
+        ->and($ask('44')->status)->toBe(BuyerMail::WAITING);
+
+    // The shop kept no creation time: the mapper gives the time it read the order.
+    $row = ['id' => 48, 'created_at' => null, 'currency' => 'EUR', 'cost' => 1, 'status' => 1, 'meta' => ['integration' => ['environment' => 'test']],
+        'user_info' => ['email' => 'jana@example.test']];
+    $unknown = (new Elcreator\aFina\SCommerce\OrderMapper())->snapshot($row, 1)->withRevision(2);
+    expect($unknown->createdAtKnown)->toBeFalse()
+        ->and((new Elcreator\aFina\SCommerce\OrderMapper())->snapshot(['created_at' => '2027-01-15 10:00:00'] + $row, 1)->createdAtKnown)->toBeTrue()
+        ->and($this->mails->documentIssued(($this->document)(['links' => [DocumentLink::order('scommerce', '48')]]), $unknown)->reason)->toBe(BuyerMail::ERASED);
+
+    // A mark of an older aFina has only the local time of a website whose zone may have changed; one without a time stays forever.
+    DB::table('afina_erasure_marks')->update(['erased_ts' => null]);
+    expect($ask('45')->reason)->toBe(BuyerMail::ERASED);
+    Carbon::setTestNow(Carbon::now()->addHours(26));
+    expect($ask('47')->status)->toBe(BuyerMail::WAITING);
+    DB::table('afina_erasure_marks')->update(['created_at' => null]);
+    expect($ask('46')->reason)->toBe(BuyerMail::ERASED);
+});
+
 it('does not revive or claim an e-mail to a buyer who was erased meanwhile', function () {
     afinaMailSettings(AFINA_MAILS_BY_SERVICE);
     $this->fakturoid->problem = 'PLAN_TOO_LOW';
@@ -574,26 +627,28 @@ it('keeps no address and sends nothing when the buyer is erased at the same mome
         ->and(($this->row)($mail->id)->address_hash)->toBeNull();
 })->with(['decide', 'claim']);
 
-it('clears an e-mail that was decided while its buyer was being erased', function () {
+it('clears an e-mail that was decided while its buyer was being erased, but not one about a newer order', function (bool $newer) {
     afinaMailSettings(AFINA_MAILS_BY_SERVICE);
     $id = ($this->document)(['links' => [DocumentLink::order('scommerce', '43')]]);
     $late = null;
     // The erasure has looked for e-mails already, and its marks are not committed yet.
-    DB::connection()->beforeExecuting(function (string $sql) use (&$late, $id) {
+    DB::connection()->beforeExecuting(function (string $sql) use (&$late, $id, $newer) {
         if ($late === null && str_starts_with(afinaPlainSql(strtolower($sql)), 'insert into afina_erasures')) {
             $late = false;
             $mail = ['environment' => 'test', 'source' => 'scommerce', 'local_type' => 'order', 'local_id' => '43', 'purpose' => 'invoice', 'occasion' => $id];
             $late = (string) Illuminate\Support\Str::uuid();
             DB::table(BuyerMails::TABLE)->insert($mail + ['uuid' => $late, 'provider' => 'fakturoid', 'sender' => 'service', 'status' => BuyerMail::WAITING, 'happened_ts' => 1, 'decided_ts' => 1,
                 'due_ts' => 1, 'give_up_ts' => Carbon::now()->getTimestamp() + 3600, 'address_masked' => 'J***@Example.test',
+                'ordered_ts' => Carbon::now()->getTimestamp() + ($newer ? 5 : -5),
                 'address_hash' => (new Elcreator\aFina\Privacy\Erasures())->hash('jana@example.test')]);
         }
     });
     (new SubjectData())->erase(new SubjectSelector([], ['jana@example.test']), 'dpo', 'request');
 
-    expect($this->mails->find((string) $late))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'addressMasked' => null])
-        ->and(($this->row)($late)->address_hash)->toBeNull();
-});
+    expect($this->mails->find((string) $late))->toMatchObject($newer ? ['status' => BuyerMail::WAITING, 'reason' => null]
+        : ['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::ERASED, 'addressMasked' => null])
+        ->and(($this->row)($late)->address_hash === null)->toBe(!$newer);
+})->with(['older order' => [false], 'newer order' => [true]]);
 
 it('finishes an erasure whose process ended before it cleared an e-mail decided meanwhile', function (SubjectSelector $subject, string $order, bool $known) {
     afinaMailSettings(AFINA_MAILS_BY_SERVICE);
@@ -667,10 +722,13 @@ it('works without its table and creates it once', function () {
     $more->up();
     expect($this->mails->documentIssued($id, afinaMailOrder())->reason)->toBe(BuyerMail::NOT_READY);
     $resend = require afinaPath('database/migrations/2027_01_30_000001_add_resend_to_afina_buyer_mails.php');
+    $ordered = require afinaPath('database/migrations/2027_02_02_000001_add_order_time_to_afina_erasures_and_buyer_mails.php');
     $resend->up();
+    expect($this->mails->documentIssued($id, afinaMailOrder())->reason)->toBe(BuyerMail::NOT_READY);
+    $ordered->up();
     $this->mails->documentIssued($id, afinaMailOrder());
 
-    foreach ([$migration, $more, $resend] as $again) {
+    foreach ([$migration, $more, $resend, $ordered] as $again) {
         $again->up();
         $again->down();
     }

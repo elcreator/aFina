@@ -4,6 +4,8 @@ namespace Elcreator\aFina\Privacy;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Reconciliation\EntityIdentity;
+use Elcreator\aFina\Support\EventTime;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -14,6 +16,9 @@ use Illuminate\Support\Facades\DB;
 final class Erasures
 {
     private const MIN_LENGTH = 6;
+
+    /** From UTC-12 to UTC+14: how wrong a local time can be read when nobody knows its zone. */
+    private const ZONES_APART_SECONDS = 26 * 3600;
 
     /** Prefixes of the marks of an id within one connection: the entity is not known, or has its entity() mark too. */
     private const SCOPED = 'connection';
@@ -79,9 +84,30 @@ final class Erasures
             return false;
         }
 
+        return $this->exists(self::localMarks($type, $id, $source));
+    }
+
+    /** @return list<string> */
+    private static function localMarks(string $type, string $id, string $source): array
+    {
         $marks = [self::local($type, $id, $source), self::local($type, $id)];
 
-        return $this->exists([...$marks, ...array_map(self::normalize(...), $marks)]);
+        return [...$marks, ...array_map(self::normalize(...), $marks)];
+    }
+
+    /**
+     * Whether an identifier such as an email was erased at $since or later: of an order placed then, whether its buyer
+     * was erased after it. Only for what may start anew; an import or replay asks isErased().
+     */
+    public function isErasedSince(string $identifier, \DateTimeInterface $since): bool
+    {
+        return $this->canMatch() && $this->since([$identifier, self::normalize($identifier)], $since);
+    }
+
+    /** isLocalErased() at $since or later, for an account that can place new orders. */
+    public function isLocalErasedSince(string $type, string $id, string $source, \DateTimeInterface $since): bool
+    {
+        return $this->canMatch() && $this->since(self::localMarks($type, $id, $source), $since);
     }
 
     /**
@@ -123,6 +149,12 @@ final class Erasures
     public function isHashErased(string $hash): bool
     {
         return DB::table('afina_erasure_marks')->where('keyed', true)->where('identifier_hash', $hash)->exists();
+    }
+
+    /** isHashErased() at $since or later. */
+    public function isHashErasedSince(string $hash, \DateTimeInterface $since): bool
+    {
+        return self::anySince(DB::table('afina_erasure_marks')->where('keyed', true)->where('identifier_hash', $hash)->get(), $since);
     }
 
     /**
@@ -195,9 +227,20 @@ final class Erasures
             }
         }
 
+        $hashes = array_values(array_unique($hashes));
+        sort($hashes); // Two erasures that share marks lock them in the same order.
+        $timed = DB::getSchemaBuilder()->hasColumn('afina_erasure_marks', 'erased_ts');
+        $at = EventTime::seconds($now, EventTime::LATER);
+
         DB::table('afina_erasure_marks')->insertOrIgnore(array_map(static fn (string $hash) => [
             'identifier_hash' => $hash, 'erasure_id' => $erasureId, 'keyed' => true, 'created_at' => $now,
-        ], array_values(array_unique($hashes))));
+        ] + ($timed ? ['erased_ts' => $at] : []), $hashes));
+
+        // A mark stays the one of the first erasure, but says when the last one was: orders placed between them are erased too.
+        foreach ($timed ? array_chunk($hashes, 250) : [] as $chunk) {
+            DB::table('afina_erasure_marks')->whereIn('identifier_hash', $chunk)
+                ->where(static fn ($q) => $q->whereNull('erased_ts')->orWhere('erased_ts', '<', $at))->update(['erased_ts' => $at]);
+        }
     }
 
     public static function isEmail(string $value): bool
@@ -237,15 +280,41 @@ final class Erasures
     private function exists(array $identifiers): bool
     {
         foreach (array_chunk(array_values(array_unique($identifiers)), 250) as $chunk) {
-            $digests = array_map(static fn (string $id) => hash('sha256', $id), $chunk);
-            $keyed = array_map(fn (string $digest) => $this->pepper->mark($digest), $digests);
+            if ($this->marks($chunk)->exists()) {
+                return true;
+            }
+        }
 
-            $found = DB::table('afina_erasure_marks')
-                ->where(fn ($q) => $q->where('keyed', true)->whereIn('identifier_hash', $keyed))
-                ->orWhere(fn ($q) => $q->where('keyed', false)->whereIn('identifier_hash', $digests))
-                ->exists();
+        return false;
+    }
 
-            if ($found) {
+    /** @param list<string> $identifiers at most 250 */
+    private function marks(array $identifiers): Builder
+    {
+        $digests = array_map(static fn (string $id) => hash('sha256', $id), $identifiers);
+        $keyed = array_map(fn (string $digest) => $this->pepper->mark($digest), $digests);
+
+        return DB::table('afina_erasure_marks')
+            ->where(fn ($q) => $q->where('keyed', true)->whereIn('identifier_hash', $keyed))
+            ->orWhere(fn ($q) => $q->where('keyed', false)->whereIn('identifier_hash', $digests));
+    }
+
+    /** @param list<string> $identifiers at most 250 */
+    private function since(array $identifiers, \DateTimeInterface $since): bool
+    {
+        return self::anySince($this->marks(array_values(array_unique($identifiers)))->get(), $since);
+    }
+
+    /** @param iterable<object> $marks */
+    private static function anySince(iterable $marks, \DateTimeInterface $since): bool
+    {
+        foreach ($marks as $mark) {
+            // A mark from before `erased_ts` has the local time of a zone that may have changed since: the latest it can mean
+            // counts. One without any time counts as erased.
+            $local = isset($mark->erased_ts) ? null : EventTime::read($mark, 'created_at', EventTime::LATER);
+            $at = $local === null ? $mark->erased_ts ?? null : $local->getTimestamp() + self::ZONES_APART_SECONDS;
+
+            if ($at === null || (int) $at >= $since->getTimestamp()) {
                 return true;
             }
         }
