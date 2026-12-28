@@ -34,6 +34,7 @@ final readonly class OrderSnapshot
      * @param PaymentMethod|null $paymentMethod the method the buyer chose; null when the source stored none
      * @param ShippingMethod|null $shippingMethod the delivery method as a structured value; `shipping` stays the source's free fields. A derived
      *        one (ShippingMethod::$derived) is in toArray()'s `electronic_delivery`, not in its `shipping_method`
+     * @param bool $createdAtKnown false when the source has no creation time and $createdAt is only when it was read; not in toArray()
      */
     public function __construct(
         public string $source,
@@ -64,6 +65,7 @@ final readonly class OrderSnapshot
         public ?string $domain = null,
         public ?PaymentMethod $paymentMethod = null,
         public ?ShippingMethod $shippingMethod = null,
+        public bool $createdAtKnown = true,
     ) {
         if ($paymentSchedule !== null && (!array_is_list($paymentSchedule)
             || array_filter($paymentSchedule, static fn ($item) => !$item instanceof PaymentInstallment) !== [])) {
@@ -77,7 +79,7 @@ final readonly class OrderSnapshot
             $this->guestIdentity, $this->contact, $this->shipping, $this->status, $this->paymentStatus, $this->createdAt,
             $this->updatedAt, $this->currency, $this->total, $this->lines, $this->deleted, $this->reference, $this->totals,
             $this->customer, $this->billingAddress, $this->deliveryRequired, $this->paymentSchedule, $this->meta, $this->lang,
-            $this->domain, $this->paymentMethod, $this->shippingMethod);
+            $this->domain, $this->paymentMethod, $this->shippingMethod, $this->createdAtKnown);
     }
 
     /** The same order with the creation time (Events\Timestamp) it was first recorded with. */

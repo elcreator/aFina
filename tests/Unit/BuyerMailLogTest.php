@@ -440,9 +440,12 @@ it('has words for every status and reason', function () {
 it('continues an update that stopped halfway, and lets each e-mail in once', function () {
     $mail = ($this->ended)();
     $migration = require afinaPath('database/migrations/2027_01_30_000001_add_resend_to_afina_buyer_mails.php');
-    Illuminate\Support\Facades\Schema::table(BuyerMails::TABLE, static fn ($t) => $t->dropColumn('resent_ts'));
+    Illuminate\Support\Facades\Schema::table(BuyerMails::TABLE, static fn ($t) => $t->dropColumn(['resent_ts', 'ordered_ts']));
     expect($this->mails->installed())->toBeFalse();
     $migration->up();
+    expect($this->mails->installed())->toBeFalse();
+    (require afinaPath('database/migrations/2027_02_02_000001_add_order_time_to_afina_erasures_and_buyer_mails.php'))->up();
+    expect($this->mails->installed())->toBeTrue();
     $migration->up();
     $migration->down();
     $row = (array) DB::table(BuyerMails::TABLE)->where('uuid', $mail->id)->first();

@@ -34,7 +34,7 @@ return new class extends Migration {
             Schema::table(self::TABLE, static fn (Blueprint $t) => $t->dropUnique('afina_buyer_mails_once'));
         }
 
-        // When a person had it sent again. Last: BuyerMails::installed() looks for it.
+        // When a person had it sent again.
         $this->add(['resent_ts' => static fn (Blueprint $t) => $t->bigInteger('resent_ts')->nullable()]);
     }
 
