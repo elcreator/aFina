@@ -15,8 +15,8 @@ business* names the time zone the books are kept in, for packages that take a da
   does not move the days of packages that use the setting.
 - No configuration file sets it.
 
-**aFina itself takes no day with it yet**, whether it is set or not. It is for packages that ask for it; which places use which zone
-is listed [below](#which-zone-each-day-is-taken-in).
+aFina itself takes two days with it: the day of money received by hand, proposed, latest and kept with new entries, and whether a review
+with a bare deadline day is overdue. Everything else is for packages that ask for it; which places use which zone is listed [below](#which-zone-each-day-is-taken-in).
 
 ## Taking a day with it
 
@@ -82,8 +82,8 @@ Read from the code on 2026-12-28; the packages at the commits named. "Website" i
 
 | Day | Where | Zone |
 | --- | --- | --- |
-| Day of money received by hand, proposed and default | `SCommerce/Payments/ManualReceipts::form()`, `record()` | Website, kept with the money |
-| Day of money an operator accepts for an order marked as paid, and the latest day allowed | `SCommerce/Payments/ManualMoney` | Website, kept with the money |
+| Day of money received by hand, proposed and default | `SCommerce/Payments/ManualReceipts::form()`, `record()` | Business, kept with the money |
+| Day of money an operator accepts for an order marked as paid, and the latest day allowed | `SCommerce/Payments/ManualMoney` | Business when the person tells it, kept with the money; website where the shop only marked it as paid |
 | Time of a payment the shop records | `SCommerce/Payments/SCommerceLedger` | Website |
 | Day of a payment or refund evidenced by hand | `Finance/External/ManualEvidence`, `ExternalMoneyLedger` | Told by the person; its zone is the website's |
 | Day of a payment from an accounting service or bank | `Finance/External/ExternalMoneyLedger` | The zone the package reports, else the website's; kept |
@@ -93,7 +93,7 @@ Read from the code on 2026-12-28; the packages at the commits named. "Website" i
 | Dates of legal documents, their deadlines and how long they are kept | `Documents/DocumentDates`, `DocumentDeadline`, `DocumentRetention` | The zone the package gives |
 | Days of a service period | `ServicePeriods/ServicePeriod` | The zone of the source, or the one the caller names |
 | Zone kept with a settlement period whose reading named none | `Settlement/SettlementRequest::dayZone()` | UTC for a period from midnight UTC, else the website's |
-| Whether a duty without a time zone is overdue | `Obligations/ObligationScope::today()` | The website's local day |
+| Whether a duty without a time zone is overdue | `Obligations/ObligationScope::today()` | Business |
 | First day of a change of settings | `Settings/EffectiveDate` | Named by the person each time, never filled in |
 
 Days that are not for the books: the last day of a request to an accountant, the days of advice, the latest approval day of a

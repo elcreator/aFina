@@ -12,6 +12,7 @@ use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\Support\BusinessZone;
 use Elcreator\aFina\Support\EventTime;
 use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Database\Eloquent\Model;
@@ -469,8 +470,8 @@ final class ManualMoney
 
             $method = is_string($inputs['method'] ?? null) ? trim($inputs['method']) : '';
             $paidOn = is_string($inputs['paid_on'] ?? null) ? trim($inputs['paid_on']) : '';
-            // The person tells the day now, so in the website's zone of now, whatever it was when the review opened.
-            $zone = SiteDay::zone();
+            // The person tells the day now, so in the zone of the business as it is now, whatever it was when the review opened.
+            $zone = BusinessZone::current()->zone;
             $ref = is_string($inputs['transaction_ref'] ?? null) ? trim($inputs['transaction_ref']) : '';
 
             if (!in_array($method, $this->methodsOf($entry), true)) {

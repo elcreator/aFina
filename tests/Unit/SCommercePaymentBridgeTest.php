@@ -2182,7 +2182,7 @@ it('holds an order marked paid until a person says how and when the money came',
             'reason' => 'cash in the till', 'payment_uuid' => $payment->uuid]);
 })->with(['status', 'turned', 'bulk']);
 
-it('takes the day of a receipt at the website whatever the time zone of the business is', function (?string $business) {
+it('takes the day of a receipt in the time zone of the business, else at the website', function (?string $business, string $day, string $zone) {
     afinaShopMethod('cash');
     afinaShopScan();
     afinaBusinessZone($business);
@@ -2196,15 +2196,23 @@ it('takes the day of a receipt at the website whatever the time zone of the busi
         $recorded = afinaManualReceipt($order, '10.00', 'cash');
         $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $recorded['payment'], 'orderId' => $order->id]]);
 
-        expect($form['today'])->toBe('2027-01-01')
-            ->and((array) DB::table(ManualMoney::TABLE)->first(['paid_on', 'day_zone']))->toBe(['paid_on' => '2027-01-01', 'day_zone' => 'Europe/Bratislava'])
-            ->and((array) DB::table('afina_transactions')->first(['day_zone', 'day_zone_from']))->toBe(['day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'recorded']);
+        $counted = new DateTimeImmutable((string) DB::table('afina_transactions')->value('occurred_at'), new DateTimeZone('UTC'));
+
+        expect($form['today'])->toBe($day)
+            ->and((array) DB::table(ManualMoney::TABLE)->first(['paid_on', 'day_zone']))->toBe(['paid_on' => $day, 'day_zone' => $zone])
+            ->and((array) DB::table('afina_transactions')->first(['day_zone', 'day_zone_from']))->toBe(['day_zone' => $zone, 'day_zone_from' => 'recorded'])
+            ->and(\Elcreator\aFina\Support\SiteDay::of($counted, $zone))->toBe($day)
+            ->and($counted <= Carbon::now())->toBeTrue();
+
+        // The day after the one in that zone has not begun.
+        $next = (new DateTimeImmutable($day))->modify('+1 day')->format('Y-m-d');
+        expect(afinaReceiptRefusal(fn () => $this->app->make(ManualReceipts::class)->record((int) $order->id, '1.00', 'cash', '', str_repeat('c', 32), 7, $next)))->toBe('date');
     } finally {
         unset(AfinaTestCore::$config['site_timezone']);
     }
-})->with([null, 'America/Los_Angeles']);
+})->with([[null, '2027-01-01', 'Europe/Bratislava'], ['America/Los_Angeles', '2026-12-31', 'America/Los_Angeles'], ['Pacific/Auckland', '2027-01-01', 'Pacific/Auckland']]);
 
-it('keeps the time zone in which a person told the day of the money', function () {
+it('keeps the time zone in which a person told the day of the money', function (?string $business) {
     afinaShopMethod('cash');
     afinaShopScan();
 
@@ -2214,18 +2222,19 @@ it('keeps the time zone in which a person told the day of the money', function (
         afinaShopScan();
         $zones = static fn (string $table): array => (array) DB::table($table)->first(['day_zone', 'day_zone_from']);
         $held = $zones(ManualMoney::TABLE);
-        // The day is told after the website moved, so in the new zone.
+        // The day is told after the website moved, so in the new zone, or in that of the business.
         AfinaTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+        afinaBusinessZone($business);
         $reviews = afinaPaidFlags();
         $reviews->resolveWithInputs($reviews->open(1)[0]->id, 'received', 'manager:1', '', ['method' => 'cash', 'paid_on' => afinaDaysAgo(3), 'transaction_ref' => '']);
 
         expect($held)->toBe(['day_zone' => 'America/New_York', 'day_zone_from' => 'recorded'])
-            ->and($zones(ManualMoney::TABLE))->toBe(['day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'recorded'])
+            ->and($zones(ManualMoney::TABLE))->toBe(['day_zone' => $business ?? 'Europe/Bratislava', 'day_zone_from' => 'recorded'])
             ->and($zones('afina_transactions'))->toBe($zones(ManualMoney::TABLE));
     } finally {
         unset(AfinaTestCore::$config['site_timezone']);
     }
-});
+})->with([null, 'America/Los_Angeles']);
 
 it('keeps a paid status declined as no money out for good', function () {
     afinaShopScan();

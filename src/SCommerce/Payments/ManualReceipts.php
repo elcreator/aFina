@@ -6,7 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
-use Elcreator\aFina\Support\SiteDay;
+use Elcreator\aFina\Support\BusinessZone;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Seiger\sCommerce\Events\EventScope;
@@ -108,7 +108,7 @@ final class ManualReceipts
             'currency' => strtoupper((string) $order->getAttribute('currency')),
             'methods' => $methods,
             'nonce' => bin2hex(random_bytes(16)),
-            'today' => SiteDay::today(),
+            'today' => BusinessZone::current()->dayOf(Carbon::now()),
         ];
     }
 
@@ -146,8 +146,9 @@ final class ManualReceipts
             throw new ManualReceiptException(ManualReceiptException::FORM);
         }
 
-        $zone = SiteDay::zone();
-        $paidOn = trim($paidOn) === '' ? SiteDay::of(Carbon::now(), $zone) : trim($paidOn);
+        $books = BusinessZone::current();
+        $zone = $books->zone;
+        $paidOn = trim($paidOn) === '' ? $books->dayOf(Carbon::now()) : trim($paidOn);
         $reference = trim($reference);
 
         if (!ManualMoney::validDate($paidOn, $zone)) {
