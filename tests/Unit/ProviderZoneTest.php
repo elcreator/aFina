@@ -55,7 +55,7 @@ it('is an optional choice of IANA names without a default in every kind of decla
 
         expect($field->toArray())->toBe(ProviderZone::field()->toArray())
             ->and([$field->type, $field->required, $field->default])->toBe(['enum', false, null])
-            ->and($field->options)->toContain('America/Chicago', 'UTC')->not->toContain('+02:00', 'CET')
+            ->and($field->options)->toContain('America/Chicago', 'UTC')->not->toContain('+02:00')->not->toContain('CET')
             ->and(ProviderZone::declaredBy($schema))->toBeTrue();
     }
 
@@ -88,6 +88,14 @@ it('says that the zone is not set, only for the shared field, until it is chosen
     expect(afinaSetupCodes('time_zone'))->toBe(['attention:time_zone_missing']);
 });
 
+it('shows the field in the form with its help and an empty first choice', function () {
+    afinaZoneKinds(afinaSetupBoot());
+    $html = (string) afinaManagerGet(['tab' => 'connections', 'add' => 'texas'])->getContent();
+
+    expect($html)->toContain('Time zone of the service')->toContain('The service sends days without it.')
+        ->toMatch('~<select name="[^"]*time_zone[^"]*"[^>]*>\s*<option value=""></option>~');
+});
+
 it('has a text for everything the check says', function () {
     $lang = require dirname(__DIR__, 2) . '/lang/en/setup.php';
 
@@ -112,10 +120,12 @@ it('names the day of a settlement in the zone of the connection when the reading
         // What the period keeps is what it was read with.
         ->and($kept[0]->period_from)->toBe($from)
         ->and($kept[0]->day_zone_from)->toBe($named === null ? 'assumed' : 'recorded')
-        ->and($kept[0]->day_zone)->toBe($named ?? $site);
+        ->and($kept[0]->day_zone)->toBe($named ?? (str_ends_with($from, 'T00:00:00.000Z') ? 'UTC' : $site));
 })->with([
     'the connection' => ['Europe/Bratislava', '2026-12-31T22:30:00.000Z', null, 'Pacific/Auckland', '2027-01-01'],
-    'three zones apart' => ['Pacific/Auckland', '2027-01-01T05:30:00.000Z', null, 'America/Chicago', '2026-12-31'],
+    'west of the website' => ['Pacific/Auckland', '2027-01-01T05:30:00.000Z', null, 'America/Chicago', '2026-12-31'],
+    'midnight UTC' => ['Europe/Bratislava', '2027-01-01T00:00:00.000Z', null, 'America/Chicago', '2026-12-31'],
+    'three zones: business in California, bank in Texas' => ['Europe/Bratislava', '2027-01-01T06:30:00.000Z', 'America/Los_Angeles', 'America/Chicago', '2026-12-31'],
     'the reading goes first' => ['Europe/Bratislava', '2027-01-01T05:30:00.000Z', 'America/New_York', 'America/Chicago', '2027-01-01'],
     'not set, as before' => ['Europe/Bratislava', '2026-12-31T23:30:00.000Z', null, null, '2027-01-01'],
 ]);

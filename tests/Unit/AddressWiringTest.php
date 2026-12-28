@@ -116,6 +116,7 @@ it('runs every setup check in the container of the service providers, and schedu
         expect(array_column(array_map(static fn ($f) => $f->toArray(), $row->result->findings), 'code'))->not->toContain('check_failed')->not->toContain('package_failed');
     }
 
-    expect(count($answers))->toBe(count($this->app->make(Elcreator\aFina\Setup\SetupChecks::class)->all()))
+    // No connection here is of a package that asks for the time zone of its service.
+    expect(array_values(array_diff(array_keys($this->app->make(Elcreator\aFina\Setup\SetupChecks::class)->all()), array_keys($answers))))->toBe(['time_zone'])
         ->and(array_filter($health->rows(), static fn ($row) => $row->stale !== null))->toBe([]);
 });

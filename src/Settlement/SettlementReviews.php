@@ -117,7 +117,7 @@ final class SettlementReviews implements ResolvesWithAction
     {
         $schema = DB::connection()->getSchemaBuilder();
         $later = [...($schema->hasColumn(SettlementQueries::REVIEWS, 'opened_ts') ? ['r.opened_ts'] : []),
-            ...($schema->hasColumn(SettlementQueries::PERIODS, 'day_zone') ? ['p.day_zone', 'p.day_zone_from'] : [])];
+            ...($schema->hasColumns(SettlementQueries::PERIODS, ['day_zone', 'day_zone_from']) ? ['p.day_zone', 'p.day_zone_from'] : [])];
 
         return DB::table(SettlementQueries::REVIEWS . ' as r')->join(SettlementQueries::PERIODS . ' as p', 'p.id', '=', 'r.period_id')->whereNull('r.closed_at')
             ->select(['r.id', 'r.code', 'r.findings', 'r.opened_at', 'r.balance', 'r.currency', 'p.uuid', 'p.provider', 'p.environment', 'p.connection_id', 'p.account', 'p.period_from', 'p.period_to', ...$later]);
