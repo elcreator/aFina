@@ -97,7 +97,7 @@ Read from the code on 2026-12-28; the packages at the commits named. "Website" i
 | First day of a change of settings | `Settings/EffectiveDate` | Named by the person each time, never filled in |
 
 Days that are not for the books: the last day of a request to an accountant, the days of advice, the latest approval day of a
-settings profile and the overdue mark in the list of document deadlines are UTC days (`Advice/Questionnaires`, `Advice/AdviceNotes`,
+settings profile and the overdue mark of a review are UTC days (`Advice/Questionnaires`, `Advice/AdviceNotes`,
 `Profiles/SettingProfiles`, `Admin/Operations`), and guidance and capabilities are judged by the server's day.
 
 ### aDolibarr (`51c9e73`)
