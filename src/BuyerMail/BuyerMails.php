@@ -16,6 +16,7 @@ use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\RecordedObservation;
 use Elcreator\aFina\Events\EventValidator;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\Erasures;
 use Elcreator\aFina\Security\Actor;
@@ -38,7 +39,7 @@ final class BuyerMails
 {
     public const TABLE = 'afina_buyer_mails';
     /** The one the latest migration adds last. @internal */
-    public const LAST_COLUMN = 'resent_ts';
+    public const LAST_COLUMN = 'ordered_ts';
 
     /** What happened longer ago is history and is not e-mailed. */
     public const HISTORY_SECONDS = 7 * 86400;
@@ -218,7 +219,7 @@ final class BuyerMails
         // The one statement that decides who sends.
         $won = $this->waiting($id)->where('provider', $mail->provider)->where('due_ts', '<=', $now)->where('give_up_ts', '>', $now)->update([
             'status' => BuyerMail::SENDING, 'token' => $token, 'reason' => null, 'error_code' => null, 'claimed_ts' => $now, 'lease_until_ts' => $now + self::LEASE_SECONDS,
-            'attempts' => DB::raw('attempts + 1'),
+            'attempts' => DB::raw('attempts + 1'), 'ordered_ts' => self::orderedAt($order)?->getTimestamp(),
         ] + $this->kept((string) $address)) === 1;
 
         // Asked again after the write: an erasure that ended meanwhile did not see the address, and an invoice may have been decided.
@@ -361,7 +362,7 @@ final class BuyerMails
                     'status' => BuyerMail::WAITING, 'sender' => $sender['sender'], 'setting_version' => $sender['version'],
                     'decided_ts' => $now, 'due_ts' => $now, 'give_up_ts' => $now + self::GIVE_UP_SECONDS,
                 ] + array_intersect_key((array) $row, array_flip(['environment', 'source', 'local_type', 'local_id', 'purpose', 'occasion', 'provider', 'connection_id',
-                    'happened_ts', 'day_zone', 'day_zone_from', 'paid_ts']))) !== 1) {
+                    'happened_ts', 'day_zone', 'day_zone_from', 'paid_ts', 'ordered_ts']))) !== 1) {
                 throw new BuyerMailException('The e-mail changed meanwhile. Look at it again.');
             }
         });
@@ -507,10 +508,11 @@ final class BuyerMails
             $near = [$at - self::ERASURE_NEAR_SECONDS, $at + self::ERASURE_NEAR_SECONDS];
             // The address is written with the decision and again with the claim.
             $rows = $this->table()->whereNotNull('address_hash')->where(static fn (Builder $q) => $q->whereBetween('decided_ts', $near)->orWhereBetween('claimed_ts', $near))
-                ->get(['id', 'address_hash', 'local_type', 'local_id', 'source']);
+                ->get(['id', 'address_hash', 'local_type', 'local_id', 'source', 'ordered_ts']);
 
             try {
-                self::forget($this->db(), $rows->filter(fn (object $r) => $this->erasures->isHashErased($r->address_hash)
+                self::forget($this->db(), $rows->filter(fn (object $r) => ($r->ordered_ts === null ? $this->erasures->isHashErased($r->address_hash)
+                        : $this->erasures->isHashErasedSince($r->address_hash, new \DateTimeImmutable('@' . (int) $r->ordered_ts)))
                     || $this->erasures->isLocalErased($r->local_type, (string) $r->local_id, $r->source))->pluck('id')->all());
             } catch (ErasurePepperException) {
                 return; // Nothing is decided either until the pepper is back; the next run looks again.
@@ -567,6 +569,7 @@ final class BuyerMails
             'uuid' => (string) Str::uuid(), 'provider' => $provider, 'connection_id' => $connectionId, 'sender' => $set['on'] ? $set['sender'] : null,
             'setting_version' => $set['version'], 'happened_ts' => EventTime::seconds($happenedAt, EventTime::EARLIER), 'decided_ts' => $now,
             'due_ts' => max($now, $paidBy ?? $now), 'give_up_ts' => $giveUp, 'paid_ts' => $paid === true ? $now : null,
+            'ordered_ts' => self::orderedAt($snapshot)?->getTimestamp(),
         ] + EventTime::zone($zone));
         $row = $this->table()->where($key)->first() ?? throw new BuyerMailException('The decision about the e-mail was not stored.');
 
@@ -588,23 +591,34 @@ final class BuyerMails
         return $this->find((string) $row->uuid);
     }
 
-    /** Whether the address, the order or the account that placed it was erased (Privacy\SubjectData). */
+    /**
+     * Whether the order was erased, or the address or the account that placed it since it was placed (Privacy\SubjectData).
+     * A buyer who orders again after an erasure gets the e-mails about the new order.
+     */
     private function erased(OrderIdentity $order, OrderSnapshot $snapshot, #[\SensitiveParameter] ?string $address): bool
     {
-        if ($address !== null && $this->erasures->isErased($address)) {
+        $placed = self::orderedAt($snapshot);
+
+        if ($this->erasures->isLocalErased($order->localType, $order->localId, $order->source)
+            || ($address !== null && ($placed === null ? $this->erasures->isErased($address) : $this->erasures->isErasedSince($address, $placed)))) {
             return true;
         }
 
         // An erasure names the account of a customer by either type.
-        $locals = [[$order->localType, $order->localId], ...($snapshot->customerId === null ? [] : [['customer', $snapshot->customerId], ['evo_user', $snapshot->customerId]])];
-
-        foreach ($locals as [$type, $id]) {
-            if ($this->erasures->isLocalErased($type, $id, $order->source)) {
+        foreach ($snapshot->customerId === null ? [] : ['customer', 'evo_user'] as $type) {
+            if ($placed === null ? $this->erasures->isLocalErased($type, $snapshot->customerId, $order->source)
+                : $this->erasures->isLocalErasedSince($type, $snapshot->customerId, $order->source, $placed)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /** When the order was placed; null when the shop does not say it in a way that can be read. */
+    private static function orderedAt(OrderSnapshot $order): ?\DateTimeImmutable
+    {
+        return Timestamp::parse($order->createdAt);
     }
 
     /** A later call about the same document or payment. */

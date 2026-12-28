@@ -206,7 +206,8 @@ Not sent again: an e-mail about a cancelled document, an order whose issuer want
 service, an e-mail decided while its purpose was off, a thanks for a payment whose invoice is e-mailed, and any after an erasure.
 
 aFina keeps the address masked and as a keyed hash, only for e-mails that are to be sent or were claimed, and
-[an erasure](../privacy.md) removes both. An erased buyer gets no e-mail about a later document or payment either. When erasures exist and aFina
+[an erasure](../privacy.md) removes both. An erased buyer gets no e-mail about a later document or payment of an order
+placed before the erasure either; an order placed after it is e-mailed about as any other. When erasures exist and aFina
 cannot read its erasure pepper, these calls throw `ErasurePepperException` and decide nothing: do not send, and try again later.
 
 ## Checklist
