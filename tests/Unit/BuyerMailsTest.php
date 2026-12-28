@@ -567,6 +567,14 @@ it('never mails about an erased order, nor when the time of an order or of an ol
         ->and($ask('43', '2027-01-15 10:00:00')->reason)->toBe(BuyerMail::ERASED)
         ->and($ask('44')->status)->toBe(BuyerMail::WAITING);
 
+    // The shop kept no creation time: the mapper gives the time it read the order.
+    $row = ['id' => 48, 'created_at' => null, 'currency' => 'EUR', 'cost' => 1, 'status' => 1, 'meta' => ['integration' => ['environment' => 'test']],
+        'user_info' => ['email' => 'jana@example.test']];
+    $unknown = (new Elcreator\aFina\SCommerce\OrderMapper())->snapshot($row, 1)->withRevision(2);
+    expect($unknown->createdAtKnown)->toBeFalse()
+        ->and((new Elcreator\aFina\SCommerce\OrderMapper())->snapshot(['created_at' => '2027-01-15 10:00:00'] + $row, 1)->createdAtKnown)->toBeTrue()
+        ->and($this->mails->documentIssued(($this->document)(['links' => [DocumentLink::order('scommerce', '48')]]), $unknown)->reason)->toBe(BuyerMail::ERASED);
+
     // A mark of an older aFina has only the local time of a website whose zone may have changed; one without a time stays forever.
     DB::table('afina_erasure_marks')->update(['erased_ts' => null]);
     expect($ask('45')->reason)->toBe(BuyerMail::ERASED);

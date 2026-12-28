@@ -212,6 +212,7 @@ final class OrderMapper
             self::text($row['domain'] ?? null),
             $this->paymentMethod($payment),
             $method,
+            !in_array($row['created_at'] ?? null, [null, ''], true),
         );
     }
 

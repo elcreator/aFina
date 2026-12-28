@@ -618,7 +618,7 @@ final class BuyerMails
     /** When the order was placed; null when the shop does not say it in a way that can be read. */
     private static function orderedAt(OrderSnapshot $order): ?\DateTimeImmutable
     {
-        return Timestamp::parse($order->createdAt);
+        return $order->createdAtKnown ? Timestamp::parse($order->createdAt) : null;
     }
 
     /** A later call about the same document or payment. */
