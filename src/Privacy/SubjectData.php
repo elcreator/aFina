@@ -515,9 +515,14 @@ final class SubjectData
 
         $removed = [];
         $lateMails = static fn () => null;
-        $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed, &$lateMails) {
+        $erasedAt = PHP_INT_MAX;
+        $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed, &$lateMails, &$erasedAt) {
             [$identifiers, $rows, $locals, $externals] = $this->locate($db, $subject);
-            $lateMails = fn () => BuyerMails::forget($db, $this->buyerMails($db, $locals, $externals, collect($rows['documents']), collect($rows['source_state']))->pluck('id')->all());
+            // Not one about an order placed after the marks: the buyer ordered again.
+            $lateMails = function () use ($db, $locals, $externals, $rows, &$erasedAt): void {
+                BuyerMails::forget($db, $this->buyerMails($db, $locals, $externals, collect($rows['documents']), collect($rows['source_state']))
+                    ->reject(static fn (object $row) => (int) ($row->ordered_ts ?? 0) > $erasedAt)->pluck('id')->all());
+            };
             $match = self::probes($locals, $externals);
             $left = [];
             $review = [];
@@ -578,6 +583,7 @@ final class SubjectData
             // Its orders, so that no e-mail about one is decided later.
             $typed = [...$locals, ...array_map(static fn (array $r) => [(string) $r['local_type'], (string) $r['local_id'], (string) $r['source']], [...$rows['source_state'], ...$rows['buyer_mails']])];
             $this->erasures->remember($erasureId, [...$identifiers, ...array_map(static fn (array $l) => Erasures::local(...$l), $typed), ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
+            $erasedAt = Carbon::now()->getTimestamp();
 
             return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
