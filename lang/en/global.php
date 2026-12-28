@@ -306,6 +306,9 @@ return [
     'ui_credentials' => 'Credentials',
     'ui_credentials_present' => 'Present',
     'ui_credentials_missing' => 'Missing',
+    'connection_field_time_zone' => 'Time zone of the service',
+    'connection_field_time_zone_help' => 'The time zone the service works in, such as America/Chicago. It may differ from the time zone of this website and of your business. The service sends days without it.',
+
     'ui_connection_add' => 'Add connection',
     'ui_connection_add_start' => 'Continue',
     'ui_connection_add_title' => 'New connection: :provider',

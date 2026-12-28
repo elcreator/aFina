@@ -65,3 +65,12 @@ it('refuses what is no calendar day', function (string $day) {
         ->and(fn () => SiteDay::at($day))->toThrow(InvalidArgumentException::class)
         ->and(fn () => SiteDay::hasBegun($day))->toThrow(InvalidArgumentException::class);
 })->with(['2026-02-30', '2026-2-3', "2026-12-05\n", '05.12.2026', '']);
+
+it('tells whether a day has begun in the zone asked for', function () {
+    AfinaTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    Carbon::setTestNow('2026-12-31 11:30:00');
+    expect([SiteDay::hasBegun('2027-01-01'), SiteDay::hasBegun('2027-01-01', 'Pacific/Auckland')])->toBe([false, true]);
+
+    Carbon::setTestNow('2026-12-31 23:30:00');
+    expect([SiteDay::hasBegun('2027-01-01'), SiteDay::hasBegun('2027-01-01', 'America/Chicago')])->toBe([true, false]);
+});

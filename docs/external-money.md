@@ -324,7 +324,8 @@ because the review has closed or changed.
 ### Another day
 
 The day matters for tax periods, so aFina watches it as it watches the amount. The movement keeps the day it was adopted
-with and the day the service showed last. The day is taken at the website (the EVO setting *Site timezone*) when the
+with and the day the service showed last. The day is taken in the time zone the package names for the service,
+else at the website (the EVO setting *Site timezone*), when the
 movement is recorded, and stays, see [the policy](#days-and-time-zones); another
 hour of the same day is no change. When they differ, the payment stays adopted, `EXTERNAL_MONEY_CASH_REDATED` opens and
 names both days. Nothing moves the day in Finance and no event of Finance is sent; the only decision is *Settled by the accountant*.
@@ -348,8 +349,8 @@ every new day.
 
 The accounting date of outside money is fixed once:
 
-1. Four facts are kept apart: the time the service told, or that it told only a day; the website's time zone when the
-   movement was recorded; the day it is counted with; and the day the service shows now.
+1. Four facts are kept apart: the time the service told, or that it told only a day; the time zone kept when the
+   movement was recorded: the one [the service works in](provider-time-zones.md) where the package names it (`dayZone`), else the website's; the day it is counted with; and the day the service shows now.
 2. The day is set once, when the money is counted. No setting, upgrade or time zone change moves it. A person who settles a
    review adds another day beside it and does not replace it.
 3. A reported day is compared with it as it is, in no time zone.
@@ -372,9 +373,9 @@ What this means for a package:
   null. The day is compared as it is, in no time zone. Finance records the payment at `SiteDay::at()` of that day in
   the time zone kept with the movement, so both name the same day.
 - **A service that tells the time**: report `occurredAt` (UTC). Its day is the one in the time zone kept with the
-  movement: the website's when it was recorded.
+  movement: the one named as `dayZone`, else the website's when it was recorded.
 - `Elcreator\aFina\Support\SiteDay` has the website's days for a package: `zone()`, `today()`, `of($time)`,
-  `hasBegun($day)` and `at($day, $zone)`; `at()` takes the website's zone when none is given. It gives a time on that day at the website, never ahead of now once the day has
+  `hasBegun($day, $zone)` and `at($day, $zone)`; the last two take the website's zone when none is given. It gives a time on that day at the website, never ahead of now once the day has
   begun there: midnight UTC where that fits, else the first moment of the day at the website. Hold back a payment dated
   on a day that has not begun: Finance refuses a time more than five minutes ahead. After the website moved east, a movement
   recorded before is refused until the day begins in the zone kept with it; report it again then. Check `class_exists(SiteDay::class)` for an older aFina,

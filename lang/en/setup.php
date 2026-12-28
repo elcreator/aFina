@@ -13,6 +13,7 @@ return [
     'check_features' => 'Accounting work switched off',
     'check_synchronization' => 'Synchronization',
     'check_decisions' => 'Open decisions',
+    'check_time_zone' => 'Time zone of the service',
 
     'affects_workers' => 'Sending orders, payments and refunds to every connected service. The shop goes on selling.',
     'affects_connection' => 'Everything sent to or read from this service.',
@@ -25,6 +26,7 @@ return [
     'affects_features' => 'The accounting work this setting switches on.',
     'affects_synchronization' => 'How up to date the service and the shop are with each other.',
     'affects_decisions' => 'The work this setting decides about.',
+    'affects_time_zone' => 'The day of payments and other records the service dates without a time zone.',
 
     'ok_workers' => 'Both background runs reported within the last minutes.',
     'ok_connection' => 'The service accepted the connection with its present settings.',
@@ -37,6 +39,7 @@ return [
     'ok_features' => 'Every setting the package needs for its accounting work is on.',
     'ok_sync' => 'Nothing is paused or late.',
     'ok_decisions' => 'The package names no decision that is still open.',
+    'ok_time_zone' => 'Days of this service are read in :zone.',
 
     'none_disabled' => 'The connection is switched off.',
     'none_connections' => 'No connection is in use.',
@@ -163,6 +166,9 @@ return [
     'setting_open_action' => 'Open the setting and read its help. Take the question it names along if you are not sure.',
     'decisions_undeclared' => 'The package of :provider does not say whether it leaves decisions to you.',
     'decisions_undeclared_action' => 'Look at the package\'s documentation.',
+
+    'time_zone_missing' => 'The time zone this service works in is not set, so its days may be read in another one.',
+    'time_zone_missing_action' => 'Look it up in the service or ask its support, then choose it in the connection.',
 
     'check_failed' => 'The check could not be completed (:error).',
     'check_failed_action' => 'Check again. If this stays, the site\'s log names the cause.',
