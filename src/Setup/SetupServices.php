@@ -11,7 +11,8 @@ use Illuminate\Contracts\Container\Container;
 final class SetupServices
 {
     private const CHECKS = [Checks\WorkersCheck::class, Checks\ConnectionStatusCheck::class, Checks\PermissionsCheck::class, Checks\IssuersCheck::class, Checks\RoutesCheck::class,
-        Checks\AddressesCheck::class, Checks\MappingsCheck::class, Checks\RefundsCheck::class, Checks\FeaturesCheck::class, Checks\SynchronizationCheck::class, Checks\DecisionsCheck::class];
+        Checks\AddressesCheck::class, Checks\MappingsCheck::class, Checks\RefundsCheck::class, Checks\FeaturesCheck::class, Checks\SynchronizationCheck::class, Checks\DecisionsCheck::class,
+        Checks\ProviderZoneCheck::class];
 
     public static function register(Container $app): void
     {

@@ -238,7 +238,7 @@ it('has an English text for everything its own checks say', function () {
     }
 
     $noText = ['pending_auth', 'needs_reauth', 'checked_at', 'config_revision', 'credentials_revision', 'evidence_days', 'late_minutes', 'consumer_id', 'next_at', 'created_at',
-        'ran_at', 'ran_by', 'check_key', 'connection_id', 'afina_deliveries', 'afina_setup_results', 'decision_open'];
+        'ran_at', 'ran_by', 'check_key', 'connection_id', 'afina_deliveries', 'afina_setup_results', 'decision_open', 'time_zone'];
     // Their next action comes from the package.
     // decision_open has the question of the package as its text.
     $packageAction = ['permission_missing', 'refunds_off', 'refunds_refused', 'refunds_unverified', 'refunds_manual', 'feature_off'];

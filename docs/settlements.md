@@ -111,8 +111,9 @@ reviews, so a window that moves every day makes many.
 
 A review names the day its period starts. Where that day is not the UTC one, pass the start as a `DateTime` in the named
 zone it is a day of, such as `new DateTimeImmutable('2027-01-01 00:00', new DateTimeZone('America/Chicago'))`. The zone is
-kept with the period. Without one, a start at midnight UTC is a UTC day, and any other is told in the website's zone of
-the first reading.
+kept with the period. Without one, the title takes the [time zone of the connection](provider-time-zones.md) where it is set, also for a
+start at midnight UTC and for periods read before it was; the period and its movements do not change. Else a start at midnight UTC
+is a UTC day, and any other is told in the website's zone of the first reading.
 
 ## Resuming a reading
 

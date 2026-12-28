@@ -37,11 +37,12 @@ final class SiteDay
     /**
      * Whether the day has begun at the website. A payment dated later is still ahead: Finance refuses its time.
      *
+     * @param string|null $zone an IANA name to ask in instead, such as the one a movement names (ExternalMovement::$dayZone)
      * @throws \InvalidArgumentException
      */
-    public static function hasBegun(string $day): bool
+    public static function hasBegun(string $day, ?string $zone = null): bool
     {
-        return self::start($day) <= Carbon::now();
+        return self::start($day, $zone) <= Carbon::now();
     }
 
     /**

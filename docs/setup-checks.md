@@ -33,6 +33,7 @@ nothing by itself.
 | `features` | Other accounting work that a setting switches off |
 | `synchronization` | Paused consumers, late deliveries and the regular runs of the package |
 | `decisions` | Settings with an explained choice and no value, and the open questions of the package |
+| `time_zone` | Whether the connection names the [time zone its service works in](provider-time-zones.md), where the package asks for it |
 
 A package that does not declare its capabilities or describe its setup leaves the matching checks unknown. aFina does not
 know the country or the kind of company of the seller. Capabilities declared for one of them are therefore unknown too.

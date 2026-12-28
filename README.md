@@ -123,7 +123,7 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [Connections and secrets](docs/connections.md), [Versions of accounting settings](docs/settings-history.md),
   [Approved settings profiles](docs/setting-profiles.md), [Who decided what](docs/decision-evidence.md)
 - [Finance](docs/finance.md), [Legal documents](docs/legal-documents.md), [Foreign exchange](docs/foreign-exchange.md), [One invoicing service per order](docs/document-issuers.md)
-- [Taxes](docs/taxes.md), [Accounting periods](docs/accounting-periods.md), [Service periods](docs/service-periods.md), [Accounting capabilities](docs/accounting-capabilities.md), [Legal basis](docs/legal-basis.md)
+- [Taxes](docs/taxes.md), [Accounting periods](docs/accounting-periods.md), [The time zone a service works in](docs/provider-time-zones.md), [Service periods](docs/service-periods.md), [Accounting capabilities](docs/accounting-capabilities.md), [Legal basis](docs/legal-basis.md)
 - [Manager module](docs/manager.md), [AI agents (MCP)](docs/mcp.md), [Permissions](docs/permissions.md)
 - [Data minimisation and data subjects](docs/privacy.md)
 - [sCommerce adapter](docs/scommerce-adapter.md), [Optional transport](docs/transport.md)

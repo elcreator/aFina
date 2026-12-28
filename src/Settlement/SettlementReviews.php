@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Settlement;
 
+use Elcreator\aFina\Connections\ProviderZone;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewException;
@@ -74,15 +75,18 @@ final class SettlementReviews implements ResolvesWithAction
 
         $code = $filters['code'] ?? null;
 
-        return array_values(array_map($this->item(...), $this->query()->when($code !== null, static fn ($q) => $q->where('r.code', $code))
-            ->orderBy('r.opened_at')->orderBy('r.id')->forPage(max(1, $page), self::PAGE_SIZE)->get()->all()));
+        $rows = $this->query()->when($code !== null, static fn ($q) => $q->where('r.code', $code))
+            ->orderBy('r.opened_at')->orderBy('r.id')->forPage(max(1, $page), self::PAGE_SIZE)->get()->all();
+        $zones = ProviderZone::ofConnections(array_column($rows, 'connection_id'));
+
+        return array_values(array_map(fn (object $row) => $this->item($row, $zones), $rows));
     }
 
     public function find(string $id): ?ReviewItem
     {
         $row = ctype_digit($id) && strlen($id) < 19 && $this->installed() ? $this->query()->where('r.id', (int) $id)->first() : null;
 
-        return $row === null ? null : $this->item($row);
+        return $row === null ? null : $this->item($row, ProviderZone::ofConnections([(string) $row->connection_id]));
     }
 
     public function resolve(string $id, string $actor, string $reason): void
@@ -113,13 +117,14 @@ final class SettlementReviews implements ResolvesWithAction
     {
         $schema = DB::connection()->getSchemaBuilder();
         $later = [...($schema->hasColumn(SettlementQueries::REVIEWS, 'opened_ts') ? ['r.opened_ts'] : []),
-            ...($schema->hasColumn(SettlementQueries::PERIODS, 'day_zone') ? ['p.day_zone'] : [])];
+            ...($schema->hasColumn(SettlementQueries::PERIODS, 'day_zone') ? ['p.day_zone', 'p.day_zone_from'] : [])];
 
         return DB::table(SettlementQueries::REVIEWS . ' as r')->join(SettlementQueries::PERIODS . ' as p', 'p.id', '=', 'r.period_id')->whereNull('r.closed_at')
             ->select(['r.id', 'r.code', 'r.findings', 'r.opened_at', 'r.balance', 'r.currency', 'p.uuid', 'p.provider', 'p.environment', 'p.connection_id', 'p.account', 'p.period_from', 'p.period_to', ...$later]);
     }
 
-    private function item(object $row): ReviewItem
+    /** @param array<string, string> $zones of the providers, by connection id */
+    private function item(object $row, array $zones): ReviewItem
     {
         $code = (string) $row->code;
         $findings = SettlementQueries::decode($row->findings);
@@ -149,8 +154,7 @@ final class SettlementReviews implements ResolvesWithAction
             "settlement:{$row->uuid}",
             RowTimes::told($row, 'opened_at'),
             $this->text($why === null ? $key : "{$key}_reason", ['provider' => (string) $row->provider, 'currency' => (string) $row->currency,
-                'from' => SiteDay::of(new \DateTimeImmutable((string) $row->period_from),
-                    SettlementRequest::dayZone(EventTime::isZone((string) ($row->day_zone ?? '')) ? $row->day_zone : null, (string) $row->period_from)), 'difference' => $findings[$code]['numbers']['difference'] ?? '', 'count' => $findings[$code]['numbers']['count'] ?? '',
+                'from' => SiteDay::of(new \DateTimeImmutable((string) $row->period_from), self::dayZone($row, $zones)), 'difference' => $findings[$code]['numbers']['difference'] ?? '', 'count' => $findings[$code]['numbers']['count'] ?? '',
                 'reason' => $why === null ? '' : $this->text("settlement_reason_{$why}")]),
             $this->text($why === null ? "{$key}_remedy" : "{$key}_{$why}_remedy"),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
@@ -158,6 +162,20 @@ final class SettlementReviews implements ResolvesWithAction
             ReviewItem::CLOSABLE_ACTIONS_ONLY,
             pagedDetails: count($details) > ReviewItem::LIST_DETAILS,
         );
+    }
+
+    /**
+     * The zone the title names the day in: the one the request named, else the one its connection works in, else the one
+     * assumed when the period was first read. The period itself is not changed.
+     *
+     * @param array<string, string> $zones
+     */
+    private static function dayZone(object $row, array $zones): string
+    {
+        $kept = EventTime::isZone((string) ($row->day_zone ?? '')) ? (string) $row->day_zone : null;
+        $named = $kept !== null && ($row->day_zone_from ?? null) === EventTime::RECORDED;
+
+        return SettlementRequest::dayZone($named ? $kept : $zones[(string) $row->connection_id] ?? $kept, (string) $row->period_from);
     }
 
     /**

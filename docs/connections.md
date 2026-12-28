@@ -23,6 +23,7 @@ so the rules are the same everywhere:
   of the MCP answers (at most 20 scalar values, secret-like text masked). A value under a secret-like key
   (`token`, `api_key`, `password`, `secret`, `auth`, ...) is masked whole unless it is a flag, empty or a status word
   such as `ok`, `missing`, `invalid` or a check status.
+- A package whose service tells bare days may ask for the [time zone it works in](provider-time-zones.md) (`time_zone`).
 - Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
 - A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the
   package later, so it is never required up front; config sync never overwrites a stored value of it.

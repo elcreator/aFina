@@ -152,7 +152,8 @@ $day = EventTime::dayOf($row, 'occurred_at');                  // the same of a 
 - `columns($name, $at, $side)` gives both columns to write, the older one in the website's local time.
   `maybePassed($query, $name, $now)` narrows a query to rows whose time may have passed; ask `read()` before acting on one.
 - `zone()` gives the website's zone of now. Pass the zone of the source when it tells one: the bank of a business in
-  California may be in Texas, and its 1 January stays 1 January. An `InternalCapture` takes it as `dayZone`.
+  California may be in Texas, and its 1 January stays 1 January. An `InternalCapture` and
+  an `ExternalMovement` take it as `dayZone`. [The time zone a service works in](provider-time-zones.md) has the connection field for it.
 - Never take the day of a stored event in the website's zone of today; the setting may have changed.
 - A day the service or a person told is stored as that day. `SiteDay::at($day, $zone)` gives a time for it.
 - `EARLIER` and `LATER` say where a fraction of a second goes, and which moment counts when a row allows more than one.

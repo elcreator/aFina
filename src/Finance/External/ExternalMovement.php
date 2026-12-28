@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Review\ReviewActionInput;
+use Elcreator\aFina\Support\EventTime;
 use Elcreator\aFina\Support\SiteDay;
 
 /**
@@ -52,6 +53,9 @@ final readonly class ExternalMovement
      * @param string|null $occurredOn the day (Y-m-d) the service shows when it tells no time; then $occurredAt is null. It is
      *        compared as it is, whatever the time zones, and SiteDay::at() gives the time of the payment in
      *        Finance, in the time zone kept with the movement
+     * @param string|null $dayZone the time zone the service works in, an IANA name (Connections\ProviderZone), when it tells
+     *        bare days. A new movement keeps it and takes its day in it; one recorded before keeps the zone it has. Null: the
+     *        website's
      */
     public function __construct(
         public string $source,
@@ -71,6 +75,7 @@ final readonly class ExternalMovement
         public string $ledgerKind = 'final',
         public ?string $reference = null,
         public ?string $occurredOn = null,
+        public ?string $dayZone = null,
     ) {
         $ok = preg_match('/^[a-z][a-z0-9_]{1,26}$/D', $source) === 1
             && EventValidator::boundedString($connectionId, 1, 64)
@@ -92,6 +97,10 @@ final readonly class ExternalMovement
         if (!$ok) {
             throw new FinanceException('An external movement names its source, connection, test or live, kind (' . implode(', ', self::KINDS)
                 . '), remote id and a positive amount; the evidence basis needs evidence, and it has a time or a day, not both.');
+        }
+
+        if ($dayZone !== null && !EventTime::isZone($dayZone)) {
+            throw new FinanceException('The time zone of an external movement is an IANA name such as America/Chicago, not an offset.');
         }
 
         if (count($candidates) > ReviewActionInput::MAX_OPTIONS) {

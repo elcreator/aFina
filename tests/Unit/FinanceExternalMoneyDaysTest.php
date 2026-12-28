@@ -8,6 +8,7 @@ use Elcreator\aFina\Finance\External\AdoptionTarget;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\External\ExternalMoneyReviews;
 use Elcreator\aFina\Finance\External\ExternalMovement;
+use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
@@ -830,3 +831,65 @@ it('refuses a payment whose day has not begun in the zone kept, changes nothing,
     expect(afinaDayOnly('2026-12-06')->status)->toBe(AdoptionResult::ADOPTED)
         ->and(afinaDayIn('America/Los_Angeles', DB::table('afina_transactions')->value('occurred_at')))->toBe('2026-12-06');
 });
+
+/** @return array{0: string, 1: string|null, 2: string, 3: string} zone and day of the movement, zone of its payment and where that is from */
+function afinaDayZones(): array
+{
+    $row = afinaDayRow();
+    $paid = DB::table('afina_transactions')->first();
+
+    return [$row->day_zone, $row->occurred_on, $paid->day_zone, $paid->day_zone_from];
+}
+
+it('keeps the zone the service works in with a new movement and its payment', function (string $site, string $zone) {
+    afinaDayZone($site);
+    Carbon\Carbon::setTestNow('2027-01-02 12:00:00');
+
+    expect(afinaDayOnly('2027-01-01', overrides: ['dayZone' => $zone])->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaDayZones())->toBe([$zone, '2027-01-01', $zone, 'recorded'])
+        ->and(afinaDayOnly('2027-01-01', overrides: ['dayZone' => $zone])->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaDayOnly('2027-01-02', overrides: ['dayZone' => $zone])->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+    Carbon\Carbon::setTestNow();
+})->with([
+    'bank in Texas, site in Bratislava' => ['Europe/Bratislava', 'America/Chicago'],
+    'bank in Texas, site in Auckland' => ['Pacific/Auckland', 'America/Chicago'],
+    'bank in Auckland, site in New York' => ['America/New_York', 'Pacific/Auckland'],
+]);
+
+it('takes the day of a time in the zone the service works in', function () {
+    afinaDayZone('Europe/Bratislava');
+    Carbon\Carbon::setTestNow('2027-01-02 12:00:00');
+    afinaDayObserve(null, 10000, ['occurredAt' => '2026-12-31T23:30:00.000Z', 'dayZone' => 'America/Chicago']);
+
+    expect(afinaDayZones())->toBe(['America/Chicago', '2026-12-31', 'America/Chicago', 'recorded'])
+        // Another time of the same day in Texas, though the next one at the website.
+        ->and(afinaDayObserve(null, 10000, ['occurredAt' => '2026-12-31T12:00:00.000Z', 'dayZone' => 'America/Chicago'])->status)->toBe(AdoptionResult::UNCHANGED);
+});
+
+it('leaves a movement recorded before in the zone it has', function () {
+    afinaDayZone('Europe/Bratislava');
+    Carbon\Carbon::setTestNow('2027-01-02 12:00:00');
+    afinaDayAt('2026-12-31T23:30:00.000Z');
+    $row = afinaDayRow();
+    $finance = afinaDayFinance();
+
+    expect(afinaDayObserve(null, 10000, ['occurredAt' => '2026-12-31T23:30:00.000Z', 'dayZone' => 'America/Chicago'])->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaDayOnly('2027-01-01', overrides: ['dayZone' => 'America/Chicago'])->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaDayRow())->toEqual($row)
+        ->and($row->day_zone)->toBe('Europe/Bratislava')
+        ->and(afinaDayFinance())->toBe($finance);
+});
+
+it('takes a day that has begun where the service works, though not yet at the website', function () {
+    afinaDayZone('Europe/Bratislava');
+    Carbon\Carbon::setTestNow('2026-12-31 11:30:00');
+
+    expect(fn () => afinaDayOnly('2027-01-01', overrides: ['remoteId' => 'pay-2']))->toThrow(FinanceException::class, 'far ahead')
+        ->and(afinaDayOnly('2027-01-01', overrides: ['dayZone' => 'Pacific/Auckland'])->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(substr((string) DB::table('afina_transactions')->value('occurred_at'), 0, 16))->toBe('2026-12-31 11:00');
+    Carbon\Carbon::setTestNow();
+});
+
+it('refuses a zone that is not an IANA name', function (string $zone) {
+    expect(fn () => afinaDayMovement(overrides: ['dayZone' => $zone]))->toThrow(FinanceException::class, 'IANA');
+})->with(['-06:00', '', 'Texas']);

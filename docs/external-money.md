@@ -353,6 +353,8 @@ The accounting date of outside money is fixed once:
 2. The day is set once, when the money is counted. No setting, upgrade or time zone change moves it. A person who settles a
    review adds another day beside it and does not replace it.
 3. A reported day is compared with it as it is, in no time zone.
+   A package that knows the [time zone the service works in](provider-time-zones.md) names it as `dayZone`, and a new
+   movement keeps that one instead of the website's.
 4. A reported time becomes a day in the time zone kept with the movement, never in the website's of today. Movements
    recorded before migration `2027_01_15_000001` have none and use UTC. One recorded without a day by aFina 0.1.87 or older
    takes the website's time zone with its first day.
@@ -372,9 +374,9 @@ What this means for a package:
   null. The day is compared as it is, in no time zone. Finance records the payment at `SiteDay::at()` of that day in
   the time zone kept with the movement, so both name the same day.
 - **A service that tells the time**: report `occurredAt` (UTC). Its day is the one in the time zone kept with the
-  movement: the website's when it was recorded.
+  movement: the one named as `dayZone`, else the website's when it was recorded.
 - `Elcreator\aFina\Support\SiteDay` has the website's days for a package: `zone()`, `today()`, `of($time)`,
-  `hasBegun($day)` and `at($day, $zone)`; `at()` takes the website's zone when none is given. It gives a time on that day at the website, never ahead of now once the day has
+  `hasBegun($day, $zone)` and `at($day, $zone)`; the last two take the website's zone when none is given. It gives a time on that day at the website, never ahead of now once the day has
   begun there: midnight UTC where that fits, else the first moment of the day at the website. Hold back a payment dated
   on a day that has not begun: Finance refuses a time more than five minutes ahead. After the website moved east, a movement
   recorded before is refused until the day begins in the zone kept with it; report it again then. Check `class_exists(SiteDay::class)` for an older aFina,
