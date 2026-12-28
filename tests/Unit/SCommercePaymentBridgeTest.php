@@ -2182,6 +2182,28 @@ it('holds an order marked paid until a person says how and when the money came',
             'reason' => 'cash in the till', 'payment_uuid' => $payment->uuid]);
 })->with(['status', 'turned', 'bulk']);
 
+it('takes the day of a receipt at the website whatever the time zone of the business is', function (?string $business) {
+    afinaShopMethod('cash');
+    afinaShopScan();
+    afinaBusinessZone($business);
+    // 1 January 00:30 in Bratislava, 31 December 15:30 in Los Angeles.
+    Carbon::setTestNow('2026-12-31 23:30:00');
+
+    try {
+        AfinaTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+        $order = afinaBridgeOrder();
+        $form = $this->app->make(ManualReceipts::class)->form($order, 'en');
+        $recorded = afinaManualReceipt($order, '10.00', 'cash');
+        $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $recorded['payment'], 'orderId' => $order->id]]);
+
+        expect($form['today'])->toBe('2027-01-01')
+            ->and((array) DB::table(ManualMoney::TABLE)->first(['paid_on', 'day_zone']))->toBe(['paid_on' => '2027-01-01', 'day_zone' => 'Europe/Bratislava'])
+            ->and((array) DB::table('afina_transactions')->first(['day_zone', 'day_zone_from']))->toBe(['day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'recorded']);
+    } finally {
+        unset(AfinaTestCore::$config['site_timezone']);
+    }
+})->with([null, 'America/Los_Angeles']);
+
 it('keeps the time zone in which a person told the day of the money', function () {
     afinaShopMethod('cash');
     afinaShopScan();

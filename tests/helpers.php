@@ -6,6 +6,7 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Events\Dispatcher;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Facade;
 
 /**
@@ -406,6 +407,13 @@ function afinaSiteZone(?string $zone): void
     }
 
     date_default_timezone_set($zone ?? $server);
+}
+
+/** Stores the time zone of the business as the manager would, or takes it away with null. */
+function afinaBusinessZone(?string $zone): void
+{
+    DB::table('afina_settings')->where('kind', 'business_zone')->delete();
+    $zone === null || DB::table('afina_settings')->insert(['kind' => 'business_zone', 'setting_id' => 'time_zone', 'value' => json_encode($zone), 'version' => 1]);
 }
 
 function afinaRemoveTree(string $path): void

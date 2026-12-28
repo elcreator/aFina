@@ -84,10 +84,24 @@
                     <form class="af-form" method="post" action="{{ $ui->action('settings/preview') }}">
                         @include('aFina::manager.partials.form')
                         <input type="hidden" name="form" value="agent_notice">
-                        <label>{{ $ui->t('ui_agent_notice_address') }}<input type="email" name="value" maxlength="254" value="{{ $old['value'] ?? $told['address'] }}"></label>
+                        <label>{{ $ui->t('ui_agent_notice_address') }}<input type="email" name="value" maxlength="254" value="{{ ($old['form'] ?? 'agent_notice') === 'agent_notice' ? $old['value'] ?? $told['address'] : $told['address'] }}"></label>
                         <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_set_review') }}</button>
                     </form>
                 @endif
+            </section>
+        @endif
+
+        @if(($business = $overview['business_zone'] ?? null) !== null && $preview === null && $detail === null)
+            <section class="af-card">
+                <h2>{{ $ui->t('ui_business_zone_title') }}</h2>
+                <p class="af-small">{{ $ui->t('ui_business_zone_hint') }}</p>
+                @if(!$business['isSet'])<p class="af-small af-warn">{{ $ui->t('ui_business_zone_unset', ['zone' => $business['zone']]) }}</p>@endif
+                <form class="af-form" method="post" action="{{ $ui->action('settings/preview') }}">
+                    @include('aFina::manager.partials.form')
+                    <input type="hidden" name="form" value="business_zone">
+                    <label>{{ $ui->t('ui_business_zone_field') }}@include('aFina::manager.partials.time-zone-select', ['name' => 'value', 'value' => ($old['form'] ?? '') === 'business_zone' ? $old['value'] ?? '' : ($business['isSet'] ? $business['zone'] : '')])</label>
+                    <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_set_review') }}</button>
+                </form>
             </section>
         @endif
 
