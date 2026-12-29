@@ -22,6 +22,7 @@ use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     afinaDocumentsBoot();
@@ -364,7 +365,7 @@ it('moves a last day that came too early later, none earlier, and announces noth
     ];
     // As recorded before: from the year of issue, the last one while the setting said 12 years.
     foreach (['early' => '2036-12-31', 'service' => '2036-12-31', 'late' => '2037-12-31', 'unreadable' => '2036-12-31', 'other years' => '2038-12-31'] as $key => $until) {
-        DB::table('afina_documents')->where('uuid', $ids[$key])->update(['retain_until' => $until]);
+        DB::table('afina_documents')->where('uuid', $ids[$key])->update(['retain_until' => $until, 'retention_year' => null]);
     }
     DB::table('afina_documents')->where('uuid', $ids['unreadable'])->update(['dates' => '{"time_zone":"Nowhere"}']);
     $events = DB::table('afina_events')->count();
@@ -376,6 +377,25 @@ it('moves a last day that came too early later, none earlier, and announces noth
 
     $migration->up();
     expect($ends())->toBe($expected)->and(DB::table('afina_events')->count())->toBe($events);
+
+    // Run again, also after a run that stopped halfway, and beside a document recorded by the new code.
+    DB::table('afina_documents')->where('uuid', $ids['service'])->update(['retain_until' => '2036-12-31', 'retention_year' => null]);
+    $new = $record('A7', ['issue' => '2026-12-20', 'supply' => '2027-01-05']);
+    $migration->up();
+    $migration->up();
+    expect($ends())->toBe($expected)->and(substr((string) DB::table('afina_documents')->where('uuid', $new)->value('retain_until'), 0, 10))->toBe('2037-12-31');
+});
+
+it('counts from the issue date until the migration ran, which then moves the last day once', function () {
+    Schema::table('afina_documents', fn ($table) => $table->dropColumn('retention_year'));
+    $id = afinaDocRegistry()->record(afinaDocInvoice(dates: new DocumentDates('Europe/Bratislava', issue: '2026-12-20', supply: '2027-01-05')))->document->id;
+    $end = static fn () => substr((string) DB::table('afina_documents')->where('uuid', $id)->value('retain_until'), 0, 10);
+    expect($end())->toBe('2036-12-31');
+
+    $migration = require afinaPath('database/migrations/2027_02_05_000001_extend_afina_document_retention.php');
+    $migration->up();
+    $migration->up();
+    expect($end())->toBe('2037-12-31');
 });
 
 it('keeps the document JSON Schema and the PHP contract in step', function () {

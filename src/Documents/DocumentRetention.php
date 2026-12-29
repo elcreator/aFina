@@ -35,9 +35,22 @@ final class DocumentRetention
         $rule = ($jurisdiction === null ? null : ($this->rules["{$jurisdiction}.{$kind}"] ?? $this->rules[$jurisdiction] ?? null)) ?? $this->rules['default'] ?? [];
         $years = is_int($rule['years'] ?? null) && $rule['years'] > 0 ? $rule['years'] : null;
         $basis = is_string($rule['basis'] ?? null) && $rule['basis'] !== '' ? mb_substr($rule['basis'], 0, 191) : null;
-        $day = $dates === null ? null : self::relatesTo($kind, $dates, $servicePeriods);
+        $year = $dates === null ? null : self::yearOf($kind, $dates, $servicePeriods);
 
-        return ['basis' => $basis, 'until' => $years === null || $day === null ? null : ((int) substr($day, 0, 4) + $years) . '-12-31'];
+        return ['basis' => $basis, 'until' => $years === null || $year === null ? null : ($year + $years) . '-12-31'];
+    }
+
+    /**
+     * The year the retention of a document counts from. Null without an issue date.
+     *
+     * @internal for DocumentRegistry and the migration that extends old documents
+     * @param list<ServicePeriod>|null $servicePeriods
+     */
+    public static function yearOf(string $kind, DocumentDates $dates, ?array $servicePeriods): ?int
+    {
+        $day = self::relatesTo($kind, $dates, $servicePeriods);
+
+        return $day === null ? null : (int) substr($day, 0, 4);
     }
 
     /**
@@ -45,10 +58,9 @@ final class DocumentRetention
      * records, else its issue date. A service period that ends later moves it later. A credit note also counts in the
      * year it was issued. Null without an issue date.
      *
-     * @internal also for the migration that extends old documents
      * @param list<ServicePeriod>|null $servicePeriods
      */
-    public static function relatesTo(string $kind, DocumentDates $dates, ?array $servicePeriods): ?string
+    private static function relatesTo(string $kind, DocumentDates $dates, ?array $servicePeriods): ?string
     {
         if ($dates->issue === null) {
             return null;
