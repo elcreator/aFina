@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: a package can send its own e-mails through aFina with `BuyerMail\PackageMails::send()`. It gets back whether the e-mail was sent, failed or
+  may have been sent; nothing of it is in the EVO Event Log. aFina holds none back and repeats none. Each attempt is listed on the E-mail tab under *E-mails of
+  other packages*, with a masked address and without the text. `afina:subject:find|export|erase` cover them as `package_mails`, and
+  `PackageMails::forget()` removes one address. See [Sending your package's own e-mails](docs/integration/package-mail.md). **Upgrade:** run migration
+  `2027_02_03_000001_create_afina_package_mails`; until it ran, such e-mails are sent but not recorded.
 - Added: the setting *Time zone of the business* (Setting history tab), the time zone the books are kept in. Only a person changes it, and agents may
   preview it. Packages read it with `Support\BusinessZone` and keep the zone and the day with their record; not set, the website's
   zone counts and the setup check `business_zone` says so. A package names the zone it dates the books in with

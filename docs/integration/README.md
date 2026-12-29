@@ -7,6 +7,7 @@ Pick the page that matches what your package does. The common contract (roles, p
 - [Connecting accounting and ERP systems](accounting-erp.md): deliveries, parked deliveries, mappings, order queries and legal documents.
 - [Issuing documents for orders](document-issuer.md): claiming an order before you invoice it, so two packages never invoice the same one.
 - [E-mailing the buyer](buyer-mail.md): asking aFina before your service e-mails an invoice or a thank you.
+- [Sending your package's own e-mails](package-mail.md): through aFina's transport and in its log.
 - [Reconciliation](../reconciliation.md): finding out what changed in the service after your export.
 - [Provider settlements](../settlements.md): reporting what moved the provider's balance, from fees to payouts.
 - [Subscriptions and SaaS](subscriptions-saas.md): recurring payments, one order per period.
