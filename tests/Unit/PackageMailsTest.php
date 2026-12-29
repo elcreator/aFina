@@ -264,6 +264,34 @@ it('does not take an order of another shop or type for the one that is erased', 
     expect(($this->addresses)())->toBe(['J***@Example.test', 'J***@Example.test', null]);
 });
 
+it('clears an address recorded long before its erasure in a transaction that was still open', function () {
+    $this->mails->send(($this->mail)());
+    $this->mails->send(($this->mail)(audience: PackageMail::BUYER, order: ($this->order)(), recipient: 'petr@example.test'));
+    $late = array_map(static fn (object $r) => array_diff_key((array) $r, ['id' => 1]), ($this->rows)());
+    (new SubjectData())->erase(new SubjectSelector([], ['jana@example.test']), 'dpo', 'request');
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42', 'source' => 'scommerce']]), 'dpo', 'request');
+    DB::table(PackageMails::TABLE)->delete();
+    DB::table(PackageMails::TABLE)->insert(['recorded_ts' => $late[0]['recorded_ts'] - 30 * 86400] + $late[0]);
+    DB::table(PackageMails::TABLE)->insert(['recorded_ts' => $late[1]['recorded_ts'] - 20 * 3600] + $late[1]);
+    $this->mails->send(($this->mail)(recipient: 'eva@example.test'));
+
+    $this->mails->finishErasures();
+
+    expect(($this->addresses)())->toBe([null, null, 'e***@example.test']);
+});
+
+it('exports neither the address of a member to who placed the order, nor that order to the member', function () {
+    $this->mails->send(($this->mail)(audience: PackageMail::MEMBER, order: ($this->order)(), recipient: 'eva@example.test'));
+    $this->mails->send(($this->mail)(audience: PackageMail::MEMBER, recipient: 'eva@example.test', reference: '9'));
+    $data = new SubjectData();
+
+    expect($data->export(new SubjectSelector([['type' => 'order', 'id' => '42', 'source' => 'scommerce']]))['locations']['package_mails'][0])
+        ->toMatchArray(['address_masked' => null, 'local_id' => '42']);
+    $own = $data->export(new SubjectSelector([], ['eva@example.test']))['locations']['package_mails'];
+    expect($own[0])->toMatchArray(['address_masked' => 'e***@example.test', 'local_id' => null, 'source' => null])
+        ->and($own[1])->toMatchArray(['address_masked' => 'e***@example.test', 'reference' => '9']);
+});
+
 it('erases without the table, as before the migration', function () {
     Schema::drop(PackageMails::TABLE);
 

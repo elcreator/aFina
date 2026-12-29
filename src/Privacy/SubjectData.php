@@ -798,11 +798,12 @@ final class SubjectData
                 $own = $row->address_hash !== null && in_array($row->address_hash, $hashes, true);
                 $about = array_filter($locals, static fn (array $l) => $l[0] === $row->local_type && $l[1] === $row->local_id && in_array($l[2], ['', $row->source], true)) !== [];
 
-                if (!$own && in_array($row->audience, [PackageMail::RECIPIENT, PackageMail::OPERATOR], true)) {
+                // The audience does not tell whose address it is: a member may be somebody else than who placed the order.
+                if (!$own) {
                     $row->address_masked = null;
                 }
 
-                if (!$about && $row->audience === PackageMail::RECIPIENT) {
+                if (!$about && ($row->audience === PackageMail::RECIPIENT || ($row->local_id !== null && $row->audience !== PackageMail::BUYER))) {
                     $row->source = $row->local_type = $row->local_id = $row->reference = null;
                 }
 

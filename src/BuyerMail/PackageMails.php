@@ -23,9 +23,11 @@ final class PackageMails
 
     private const SAVEPOINT = 'afina_package_mail';
 
-    /** How long after an erasure finishErasures() looks for what it left, and how near to it that was recorded (an hour of a clock change included). */
+    /** How long after the erasure of an order finishErasures() looks for what it left, and how long before it that may have been recorded. */
     private const ERASURE_LOOK_BACK_SECONDS = 7 * 86400;
-    private const ERASURE_NEAR_SECONDS = 2 * 3600;
+    private const ERASURE_OPEN_SECONDS = 86400;
+    /** How long after it: an hour of a clock change included. */
+    private const ERASURE_AFTER_SECONDS = 2 * 3600;
 
     public function __construct(
         private SiteHtmlMail $mail,
@@ -114,11 +116,16 @@ final class PackageMails
             return;
         }
 
+        // By the address whenever it was recorded: the transaction may have been open for any time.
+        self::clear($this->db(), $this->table()->whereIn('address_hash', $this->db()->table('afina_erasure_marks')->select('identifier_hash')->where('keyed', true))->pluck('id')->all());
+
+        // An order is no plain hash to compare with, so only records near an erasure are looked at.
         $since = Carbon::now()->subSeconds(self::ERASURE_LOOK_BACK_SECONDS);
 
         foreach ($this->db()->table('afina_erasures')->where('created_at', '>=', $since)->pluck('created_at') as $at) {
             $at = Carbon::parse($at)->getTimestamp();
-            $this->clearErased($this->table()->whereNotNull('address_hash')->whereBetween('recorded_ts', [$at - self::ERASURE_NEAR_SECONDS, $at + self::ERASURE_NEAR_SECONDS]));
+            $this->clearErased($this->table()->whereNotNull('address_hash')->whereNotNull('local_id')
+                ->whereBetween('recorded_ts', [$at - self::ERASURE_OPEN_SECONDS, $at + self::ERASURE_AFTER_SECONDS]));
         }
     }
 
