@@ -166,7 +166,8 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
   call; `paid: false` with `awaitsPayment: false` means that you stopped waiting.
   For a proforma, `paid: true` closes an e-mail that still waits: the buyer is not asked for the money again. It cannot be sent again either.
 - **`sentElsewhere: true`** when the service shows that somebody e-mailed the document without aFina. An e-mail that still waits is closed. One that
-  is being sent, was sent or is unclear stays as it is, and so does one a person has [sent again](#sending-again). Do not say it of a document your package itself
+  is being sent goes on, but is not tried again when the sender refuses it for a passing cause. One that was sent or is unclear stays as it is, and so does one
+  a person has [sent again](#sending-again). Do not say it of a document your package itself
   marked as sent.
 - **`payment_id`** is the one of the `PaymentCaptured` event. Two packages that name another id thank twice.
 - **`invoiceFollows`** says whether an invoice for this payment is still to come. Leave it out when you do not know: with invoice
