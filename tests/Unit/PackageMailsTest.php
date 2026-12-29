@@ -211,7 +211,7 @@ it('clears a record the erasure could not see when its process ended, with the s
     $this->mails->send(($this->mail)(order: ($this->order)('77'), recipient: 'petr@example.test'));
     $kept = DB::table(PackageMails::TABLE)->orderBy('id')->first();
     (new SubjectData())->erase($order ? new SubjectSelector([['type' => 'order', 'id' => '42']]) : new SubjectSelector([], ['jana@example.test']), 'dpo', 'request');
-    DB::table(PackageMails::TABLE)->where('id', $kept->id)->update(['address_masked' => $kept->address_masked, 'address_hash' => $kept->address_hash]);
+    DB::table(PackageMails::TABLE)->where('id', $kept->id)->update((array) $kept);
     Carbon::setTestNow(Carbon::now()->addDays(2));
     (new aFinaServiceProvider($this->app))->register();
     $command = $this->app->make(BuyerMailsCommand::class);
@@ -264,6 +264,10 @@ it('does not take an order of another shop or type for the one that is erased', 
     expect(($this->addresses)())->toBe(['J***@Example.test', 'J***@Example.test', null]);
 });
 
+it('keeps no reference that the reader sees in the e-mail, however the HTML spells it', function (string $html) {
+    expect(($this->mail)(reference: 'ABCD1234', html: $html)->keptReference())->toBeNull();
+})->with(['<p>ABCD&#49;234</p>', '<p>AB<b>CD&#x31;</b>234</p>', '<a href="https://shop.test/g/ABCD%31234">open</a>']);
+
 it('clears an address recorded long before its erasure in a transaction that was still open', function () {
     $this->mails->send(($this->mail)());
     $this->mails->send(($this->mail)(audience: PackageMail::BUYER, order: ($this->order)(), recipient: 'petr@example.test'));
@@ -272,7 +276,9 @@ it('clears an address recorded long before its erasure in a transaction that was
     (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42', 'source' => 'scommerce']]), 'dpo', 'request');
     DB::table(PackageMails::TABLE)->delete();
     DB::table(PackageMails::TABLE)->insert(['recorded_ts' => $late[0]['recorded_ts'] - 30 * 86400] + $late[0]);
-    DB::table(PackageMails::TABLE)->insert(['recorded_ts' => $late[1]['recorded_ts'] - 20 * 3600] + $late[1]);
+    DB::table(PackageMails::TABLE)->insert(['recorded_ts' => $late[1]['recorded_ts'] - 30 * 86400] + $late[1]);
+    // The command did not run for weeks after the erasure.
+    DB::table('afina_erasures')->update(['created_at' => '2020-01-01 00:00:00']);
     $this->mails->send(($this->mail)(recipient: 'eva@example.test'));
 
     $this->mails->finishErasures();

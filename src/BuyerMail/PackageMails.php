@@ -23,11 +23,8 @@ final class PackageMails
 
     private const SAVEPOINT = 'afina_package_mail';
 
-    /** How long after the erasure of an order finishErasures() looks for what it left, and how long before it that may have been recorded. */
-    private const ERASURE_LOOK_BACK_SECONDS = 7 * 86400;
-    private const ERASURE_OPEN_SECONDS = 86400;
-    /** How long after it: an hour of a clock change included. */
-    private const ERASURE_AFTER_SECONDS = 2 * 3600;
+    /** Keyed hashes that may be among the marks of the erasures. */
+    private const HASHES = ['address_hash', 'order_hash', 'any_order_hash'];
 
     public function __construct(
         private SiteHtmlMail $mail,
@@ -98,7 +95,7 @@ final class PackageMails
         $changed = 0;
 
         foreach (array_chunk($ids, 500) as $chunk) {
-            $changed += $db->table(self::TABLE)->whereIn('id', $chunk)->update(['address_masked' => null, 'address_hash' => null]);
+            $changed += $db->table(self::TABLE)->whereIn('id', $chunk)->update(['address_masked' => null] + array_fill_keys(self::HASHES, null));
         }
 
         return $changed;
@@ -116,17 +113,7 @@ final class PackageMails
             return;
         }
 
-        // By the address whenever it was recorded: the transaction may have been open for any time.
-        self::clear($this->db(), $this->table()->whereIn('address_hash', $this->db()->table('afina_erasure_marks')->select('identifier_hash')->where('keyed', true))->pluck('id')->all());
-
-        // An order is no plain hash to compare with, so only records near an erasure are looked at.
-        $since = Carbon::now()->subSeconds(self::ERASURE_LOOK_BACK_SECONDS);
-
-        foreach ($this->db()->table('afina_erasures')->where('created_at', '>=', $since)->pluck('created_at') as $at) {
-            $at = Carbon::parse($at)->getTimestamp();
-            $this->clearErased($this->table()->whereNotNull('address_hash')->whereNotNull('local_id')
-                ->whereBetween('recorded_ts', [$at - self::ERASURE_OPEN_SECONDS, $at + self::ERASURE_AFTER_SECONDS]));
-        }
+        $this->clearErased();
     }
 
     public function installed(): bool
@@ -171,7 +158,7 @@ final class PackageMails
         // Asked again once the record is visible: an erasure that ended meanwhile did not see it.
         $again = function () use ($id, $mail): void {
             try {
-                $this->clearErased($this->table()->where('id', $id));
+                $this->clearErased((int) $id);
             } catch (\Throwable $e) {
                 $this->warn('aFina could not check the record of an e-mail against the erasures.', $mail, $e);
             }
@@ -187,11 +174,11 @@ final class PackageMails
     /**
      * What is stored of the address: nothing for one that was erased, or without an erasure pepper, as no erasure could find it.
      *
-     * @return array{address_masked: ?string, address_hash: ?string}
+     * @return array{address_masked: ?string, address_hash: ?string, order_hash: ?string, any_order_hash: ?string}
      */
     private function kept(#[\SensitiveParameter] PackageMail $mail, #[\SensitiveParameter] string $recipient): array
     {
-        $none = ['address_masked' => null, 'address_hash' => null];
+        $none = ['address_masked' => null] + array_fill_keys(self::HASHES, null);
 
         try {
             if (!Erasures::isEmail($recipient) || $this->erasures->isErased($recipient)
@@ -199,27 +186,24 @@ final class PackageMails
                 return $none;
             }
 
-            return ['address_masked' => BuyerMails::masked($recipient), 'address_hash' => $this->erasures->hash(Erasures::normalize($recipient))];
+            // As the marks have it: an order is also erased by a mark that does not know its source.
+            $order = fn (string $source): ?string => $mail->order === null ? null
+                : $this->erasures->hash(Erasures::normalize(Erasures::local($mail->order->localType, $mail->order->localId, $source)));
+
+            return ['address_masked' => BuyerMails::masked($recipient), 'address_hash' => $this->erasures->hash(Erasures::normalize($recipient)),
+                'order_hash' => $order((string) $mail->order?->source), 'any_order_hash' => $order('')];
         } catch (ErasurePepperException) {
             return $none;
         }
     }
 
-    /** Clears those of the records whose address or order was erased. */
-    private function clearErased(Builder $records): void
+    /** Clears the records, or the one, whose address or order was erased, however long ago. */
+    private function clearErased(?int $id = null): void
     {
-        $rows = $records->whereNotNull('address_hash')->get(['id', 'address_hash', 'source', 'local_type', 'local_id']);
-
-        $erased = $rows->filter(function (object $r): bool {
-            try {
-                return $this->erasures->isHashErased((string) $r->address_hash)
-                    || ($r->local_id !== null && $this->erasures->isLocalErased((string) $r->local_type, (string) $r->local_id, (string) $r->source));
-            } catch (ErasurePepperException) {
-                return false; // finishErasures() looks again.
-            }
-        });
-
-        self::clear($this->db(), $erased->pluck('id')->all());
+        foreach (self::HASHES as $column) {
+            self::clear($this->db(), $this->table()->when($id !== null, static fn (Builder $q) => $q->where('id', $id))
+                ->whereIn($column, $this->db()->table('afina_erasure_marks')->select('identifier_hash')->where('keyed', true))->pluck('id')->all());
+        }
     }
 
     /** Never the message of the exception: it may have the address. */

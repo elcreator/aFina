@@ -85,7 +85,7 @@ return ['mail_kind_card_delivered' => 'Gift card delivered']; // lang/en/global.
 ## What is stored
 
 One row per attempt in `afina_package_mails`: package, kind, audience, environment, order, reference, the address masked
-(`j***@example.com`) and as a keyed hash, the outcome with its code, and the time with its zone. Never the subject, the text or a link.
+(`j***@example.com`) and as a keyed hash, keyed hashes of the order by which an erasure finds it, the outcome with its code, and the time with its zone. Never the subject, the text or a link.
 
 A reference is kept only when it is a plain code or id of at most 191 characters. One of 8 or more letters and digits that also stands in the
 e-mail is not kept, as a gift card code or the token of a link would. That is a safety net: give the number of your row.

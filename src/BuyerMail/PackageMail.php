@@ -74,10 +74,14 @@ final readonly class PackageMail
         $needle = $bare($this->reference);
 
         if (strlen($needle) >= self::TELLING_LENGTH) {
-            // With and without the tags: a code may be split by them, or stand in a link.
+            // With and without the tags: a code may be split by them, or stand in a link. Also as the reader sees it, and as a link opens.
             foreach ([$this->subject, $this->html, strip_tags($this->html)] as $text) {
-                if (str_contains($bare($text), $needle)) {
-                    return null;
+                $decoded = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+                foreach ([$text, $decoded, rawurldecode($decoded)] as $form) {
+                    if (str_contains($bare($form), $needle)) {
+                        return null;
+                    }
                 }
             }
         }

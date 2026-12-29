@@ -807,7 +807,7 @@ final class SubjectData
                     $row->source = $row->local_type = $row->local_id = $row->reference = null;
                 }
 
-                unset($row->address_hash);
+                unset($row->address_hash, $row->order_hash, $row->any_order_hash);
 
                 return $row;
             });

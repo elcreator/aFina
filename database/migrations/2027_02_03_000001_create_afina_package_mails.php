@@ -31,6 +31,9 @@ return new class extends Migration {
             IdentityCollation::apply($table->string('reference', 191), $driver)->nullable(); // of the package
             $table->string('address_masked', 254)->nullable();
             $table->string('address_hash', 64)->nullable();
+            // With the address only, to find an erased order again: as a mark of the erasures, with its source and without.
+            $table->string('order_hash', 64)->nullable();
+            $table->string('any_order_hash', 64)->nullable();
             $table->string('outcome', 16); // sent|failed|unconfirmed
             $table->string('error_code', 64)->nullable();
             $table->bigInteger('recorded_ts');
@@ -41,7 +44,8 @@ return new class extends Migration {
             $table->index(['local_id'], 'afina_package_mails_order');
             $table->index(['reference'], 'afina_package_mails_reference');
             $table->index(['address_hash'], 'afina_package_mails_address');
-            $table->index(['recorded_ts'], 'afina_package_mails_time');
+            $table->index(['order_hash'], 'afina_package_mails_order_hash');
+            $table->index(['any_order_hash'], 'afina_package_mails_any_order');
         });
     }
 
