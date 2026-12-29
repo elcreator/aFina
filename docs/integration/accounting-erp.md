@@ -659,8 +659,8 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   on an order (`Subject::of()` with the shop's source, `order` and the order id) wakes when a document of that order
   changes.
 - **Legal dates and money.** Give dates as the document prints them, in the issuer's zone, never cut from a UTC
-  time; the retention end (`documents.retention`, 10 years after the year of issue in SK and CZ) is computed from
-  the issue date. Totals are not negative: a credit note says what it is by its kind. Stacked, withheld or
+  time; the retention end (`documents.retention`, 10 years after the year the document relates to in SK and CZ) is
+  computed from them. Report the supply date or the tax point: with an issue date alone the year of issue counts. Totals are not negative: a credit note says what it is by its kind. Stacked, withheld or
   differently treated taxes go into `taxComponents`, `gross` and `withheld` ([Passing on taxes](#passing-on-taxes)).
 
 ```php

@@ -113,7 +113,9 @@ binding moves it there, and it does not stand for an account the connection move
 
 aFina deletes none of them. They are evidence like the [advice notes](setup-checks.md#technical-checks-and-professional-review):
 the retention periods in the [configuration](configuration.md) (`retention.categories`) are proposals, and no job removes
-these rows. They hold manager ids, not customers' data, so an erasure of a customer does not touch them. The migration has
+these rows. They explain the financial records, so they are to go only together with those, after the same period
+(`financial_evidence`), in a deletion a person approved. aFina has no such deletion yet: it deletes no financial records
+either. Do not delete the rows by hand: later records name earlier ones, and a standing decision counts whatever its age. They hold manager ids, not customers' data, so an erasure of a customer does not touch them. The migration has
 a no-op `down()`.
 
 ## Limits

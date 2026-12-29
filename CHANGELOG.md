@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changed: how long a legal document is kept counts from the year it relates to, no longer from the year of issue: the later of supply and
+  tax point, else the payment it records, else the issue date. A service period that ends in a later year moves the end later, and a credit note counts at
+  least from its year of issue. An invoice issued in January 2027 for December 2026 is now kept until the end of 2036. aFina still deletes no document. **Upgrade:** run
+  migration `2027_02_05_000001_extend_afina_document_retention`; it moves the last day of recorded documents later where it came too early, and none earlier.
 - Added: a package can send its own e-mails through aFina with `BuyerMail\PackageMails::send()`. It gets back whether the e-mail was sent, failed or
   may have been sent; nothing of it is in the EVO Event Log. aFina holds none back and repeats none. Each attempt is listed on the E-mail tab under *E-mails of
   other packages*, with a masked address and without the text. `afina:subject:find|export|erase` cover them as `package_mails`, and

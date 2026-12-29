@@ -29,8 +29,12 @@ are scripts that show no imprint without a browser.
   faktúru po dobu desiatich rokov od skončenia kalendárneho roka, ktorého sa elektronická faktúra týka." Documents
   recorded before this correction keep § 85o(15) as their basis, the number this rule had before it was renumbered.
 - **unverified:** the accounting act's own retention periods.
-- **Used in:** `documents.retention` `SK` in `config/aFina.php`; `KernelCapabilities`. aFina counts from the year of the
-  legal issue date. An invoice issued in the year before the one it relates to needs a year more.
+- **Used in:** `documents.retention` `SK` in `config/aFina.php`; `KernelCapabilities`. aFina counts from the
+  year of the supply or the tax point, whichever is later, else of the payment the document records, else of its issue
+  date. A service period the document states moves the end later when it ends in a later year. A credit note counts from
+  its year of issue when that is later.
+- **unverified:** that the year an invoice relates to is the year of its supply, tax point or service period, and that a
+  credit note relates to the year it was issued in, are aFina's reading. § 76 does not define the year.
 
 ## LB-CZ-VAT-35: retention of tax documents in the Czech Republic
 
@@ -43,7 +47,8 @@ are scripts that show no imprint without a browser.
 - **Source:** https://e-sbirka.gov.cz/sb/2004/235/2026-01-01
 - **unverified:** the accounting act's own retention periods.
 - **Used in:** `documents.retention` `CZ` in `config/aFina.php`; `KernelCapabilities`. aFina counts from the end of the
-  year of the legal issue date, which is later than the law's period unless the supply took place in a later year.
+  year of the supply or the tax point, whichever is later, as for [Slovakia](#lb-sk-vat-76-retention-of-invoices-in-slovakia).
+  The end of the year is never before the end of the tax period in it.
 
 ## LB-SK-VAT-72: who makes out an invoice in Slovakia
 

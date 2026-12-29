@@ -449,7 +449,7 @@ final class DocumentRegistry
 
         if ($dimension === DocumentStatus::LIFECYCLE && $report->status === DocumentStatus::ISSUED) {
             $document = $this->hydrate($row);
-            $retention = $this->retention->for($document->jurisdiction, $document->kind, $document->dates);
+            $retention = $this->retention->for($document->jurisdiction, $document->kind, $document->dates, $document->servicePeriods);
             $update += ['issued_at' => self::column($report->at), 'retention_basis' => $retention['basis'], 'retain_until' => $retention['until']];
         }
 

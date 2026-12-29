@@ -20,13 +20,15 @@ final class KernelCapabilities
         $test = static fn (string $test, string $source = self::DOCUMENTS): CapabilityEvidence => new CapabilityEvidence($source, $test, self::TESTED_VERSIONS, self::TESTED_ON);
         $unverified = static fn (CapabilityArea $area, TransactionType $type, string $limit, string $route): Capability => new Capability(
             $area, $type, CapabilityLevel::UNVERIFIED, limits: [$limit], manualRoute: $route);
-        $retention = static fn (string $jurisdiction, string $name, array $limits): Capability => new Capability(
+        $retention = static fn (string $jurisdiction, CapabilityEvidence $evidence, array $limits): Capability => new Capability(
             CapabilityArea::RETENTION, TransactionType::ANY, CapabilityLevel::ASSISTED, $jurisdiction,
-            evidence: $test("tests/Unit/DocumentRegistryTest.php::{$name}"), effectiveFrom: self::TESTED_ON, limits: $limits,
+            evidence: $evidence, effectiveFrom: self::TESTED_ON, limits: $limits,
             manualRoute: 'Check the period with your accountant and set documents.retention. Keep the documents of other systems there.');
-        $end = 'aFina records the last day and deletes no document. It counts from the year of the legal issue date, so check it for a document issued in another year than its supply.';
+        $related = new CapabilityEvidence(self::DOCUMENTS, 'tests/Unit/DocumentRegistryTest.php::counts retention from the year a document relates to, not from the year of issue',
+            self::TESTED_VERSIONS, '2026-12-29');
+        $end = 'aFina records the last day and deletes no document. It counts from the year of the supply, tax point or service period the package reported, else from the year of issue. Check it when the package reported none of them.';
 
-        return new CapabilityDeclaration(self::PROVIDER, 'elcreator/afina', 2, [
+        return new CapabilityDeclaration(self::PROVIDER, 'elcreator/afina', 3, [
             new Capability(CapabilityArea::INVOICE, TransactionType::SALE, CapabilityLevel::EXTERNAL_ONLY,
                 evidence: $test('tests/Unit/DocumentRegistryTest.php::refuses other content for an issued document and changes nothing'), effectiveFrom: self::TESTED_ON,
                 limits: ['aFina keeps what the issuing service reported. It builds, numbers and validates no invoice.'],
@@ -60,10 +62,10 @@ final class KernelCapabilities
                     'An empty export means that no package recorded anything.'],
                 manualRoute: 'Export the service periods and let your accountant enter them in the books. Enter those that no package recorded on the invoice or in the books.'),
             $unverified(CapabilityArea::VOUCHER, TransactionType::ANY, 'aFina does not classify vouchers.', 'Let your accountant decide how each kind of voucher is treated.'),
-            $retention('', 'computes the end of retention from the legal issue date in the issuer zone, never from UTC',
+            $retention('', $test('tests/Unit/DocumentRegistryTest.php::computes the end of retention from the legal dates in the issuer zone, never from UTC'),
                 ['Without a setting for the country a document has no end date. aFina deletes no document.']),
-            $retention('SK', 'computes the end of retention from the legal issue date in the issuer zone, never from UTC', [$end]),
-            $retention('CZ', 'keeps a Czech document to the end of the tenth year after its legal issue date', [$end]),
+            $retention('SK', $related, [$end]),
+            $retention('CZ', $related, [$end]),
             new Capability(CapabilityArea::DEADLINE, TransactionType::ANY, CapabilityLevel::ASSISTED,
                 evidence: $test('tests/Unit/DocumentDeadlinesTest.php::warns once within the warning time and marks the deadline missed once its last day ended in its own zone', 'docs/legal-documents.md#deadlines'),
                 effectiveFrom: self::TESTED_ON,
