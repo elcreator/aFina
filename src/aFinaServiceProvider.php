@@ -397,6 +397,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(BuyerMail\BuyerMailSetting::class);
         $this->app->singleton(BuyerMail\BuyerMails::class);
         $this->app->singleton(BuyerMail\MailTemplateSetting::class);
+        $this->app->singleton(BuyerMail\PackageMails::class, static fn ($app) => new BuyerMail\PackageMails(new BuyerMail\SiteHtmlMail(), self::logger($app)));
         $this->app->bindIf(BuyerMail\BuyerMailTransport::class, static fn ($app) => new BuyerMail\SiteMailTransport($app->make(BuyerMail\MailTemplateSetting::class)));
         $this->app->bind(BuyerMail\BuyerMailRun::class, static fn ($app) => new BuyerMail\BuyerMailRun(
             $app->make(BuyerMail\BuyerMails::class),

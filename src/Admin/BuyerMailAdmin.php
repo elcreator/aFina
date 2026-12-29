@@ -48,7 +48,7 @@ final class BuyerMailAdmin
     }
 
     /**
-     * @param array<string, string> $filters `purpose`, `language`, and of the log `log_*` and `page`
+     * @param array<string, string> $filters `purpose`, `language`, of the log `log_*` and `page`, and of the e-mails of other packages `mails_*`
      * @param array<string, string>|null $draft `subject` and `body` as typed, to preview them instead of the stored text
      * @return array<string, mixed>
      */
@@ -79,6 +79,8 @@ final class BuyerMailAdmin
             'unable' => self::unable($purposes, $services),
             'sender_missing' => $this->siteConfig('emailsender') === '' && self::usesAfina($purposes),
             'template' => $this->template($filters, $draft),
+            'package_mails' => (new PackageMailLog($this->app, $this->access))->list(['package' => $filters['mails_package'] ?? '',
+                'order' => $filters['mails_order'] ?? '', 'page' => $filters['mails_page'] ?? '']),
         ] + $this->log($filters);
     }
 

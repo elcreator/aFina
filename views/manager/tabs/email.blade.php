@@ -82,6 +82,7 @@
 <p class="af-note">{{ $ui->t('ui_mail_account_note') }}</p>
 
 @include('aFina::manager.partials.buyer-mail-log', ['log' => $data['log'] ?? null])
+@include('aFina::manager.partials.package-mail-log', ['mails' => $data['package_mails'] ?? null])
 
 <h2 id="af-mail-texts">{{ $ui->t('ui_mail_texts') }}</h2>
 <p class="af-note">{{ $ui->t('ui_mail_texts_note') }}</p>

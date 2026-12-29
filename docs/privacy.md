@@ -9,7 +9,7 @@ order link of each allocation (see **Consuming payment facts for analytics**). R
 number (Luhn) or a card key such as `cvv` are refused before they are hashed or stored.
 
 `afina:subject:find|export|erase --local=customer:42 --external=cus_123` locate a subject through
-external refs, webhook receipts, deliveries, facts, events, source copies, its own reconciliation records and the ledger of e-mails to buyers. `erase` needs `--force`,
+external refs, webhook receipts, deliveries, facts, events, source copies, its own reconciliation records, the ledger of e-mails to buyers and the records of e-mails other packages sent. `erase` needs `--force`,
 `--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
 redelivery or re-import cannot restore it.
 
@@ -31,6 +31,12 @@ The ledger of [e-mails to buyers](integration/buyer-mail.md) (`afina_buyer_mails
 the e-mail is not sent again. Nothing is decided or sent later either about an erased order, or about one placed before the erasure of its
 address or customer account; one placed after it is e-mailed about. An order is told from a customer with the same number. What a person or an agent wrote when they closed the
 review of a lost e-mail, had one sent again or proposed it is removed too, and it cannot be sent again. No text and no link is kept.
+
+The records of [e-mails other packages sent](integration/package-mail.md) (`afina_package_mails`) keep the address in the same two forms. An
+erasure removes both, by the address and by the order; an address or order erased before gets into no new record, while the e-mail itself is
+sent, as that is the package's decision. An export leaves out who else is named: the buyer does not see to whom a gift card about the order
+went, and the recipient does not see the order. Such an erasure does not mark the order as erased. A person known only by a customer or user
+number is found here by the e-mail address, so name it too (`--email`).
 
 The note a manager left on a [decision about a correction](legal-documents.md#decisions-by-hand) is blanked with the document; the
 evidence they named stays, as proof of the settlement, so it should hold a reference and no name.

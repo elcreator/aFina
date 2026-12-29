@@ -17,6 +17,8 @@ A package that does none of this sends as before. aFina does not control its e-m
 them, and the buyer may get the same one from another sender. Switch off e-mails the service sends by itself, such as
 receipts set in its own account; aFina does not see them.
 
+An e-mail your package writes itself and that is not about an invoice or a payment, such as a gift card, goes [another way](package-mail.md).
+
 ## The settings
 
 The setting `buyer_mail` ([versions of settings](../settings-history.md)), one for `live` and one for `test`, has for each purpose

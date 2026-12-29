@@ -4,6 +4,8 @@ namespace Elcreator\aFina\Privacy;
 
 use Carbon\Carbon;
 use Elcreator\aFina\BuyerMail\BuyerMails;
+use Elcreator\aFina\BuyerMail\PackageMail;
+use Elcreator\aFina\BuyerMail\PackageMails;
 use Elcreator\aFina\Documents\BuyerLink;
 use Elcreator\aFina\Documents\DeadlineStore;
 use Elcreator\aFina\Documents\DocumentContract;
@@ -47,6 +49,7 @@ use Illuminate\Support\Str;
  * history; the one of a document or order stays, since it holds personal texts as keyed fingerprints only.
  *
  * An e-mail to the buyer stays in the ledger, so it is not sent again; its masked address and the hash of it are removed.
+ * So they are from the records of e-mails other packages sent.
  *
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
@@ -88,7 +91,7 @@ final class SubjectData
         'documents' => ['id', ['recipient']],
     ];
 
-    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents', 'reconciliations', 'buyer_mails'];
+    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents', 'reconciliations', 'buyer_mails', 'package_mails'];
 
     /** @param list<string> $keep payload keys an erased event keeps */
     public function __construct(
@@ -344,6 +347,7 @@ final class SubjectData
         ];
 
         $rows['buyer_mails'] = $this->buyerMails($db, $locals, $externals, $rows['documents'], $rows['source_state']);
+        $rows['package_mails'] = $this->packageMails($db, $locals, $externals, $rows['source_state']);
 
         $rows = array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows);
 
@@ -522,6 +526,7 @@ final class SubjectData
             $lateMails = function () use ($db, $locals, $externals, $rows, &$erasedAt): void {
                 BuyerMails::forget($db, $this->buyerMails($db, $locals, $externals, collect($rows['documents']), collect($rows['source_state']))
                     ->reject(static fn (object $row) => (int) ($row->ordered_ts ?? 0) > $erasedAt)->pluck('id')->all());
+                PackageMails::clear($db, $this->packageMails($db, $locals, $externals, collect($rows['source_state']))->pluck('id')->all());
             };
             $match = self::probes($locals, $externals);
             $left = [];
@@ -560,6 +565,8 @@ final class SubjectData
 
             BuyerMails::forget($db, array_column($rows['buyer_mails'], 'id'));
             $summary['buyer_mails'] = count($rows['buyer_mails']);
+            PackageMails::clear($db, array_column($rows['package_mails'], 'id'));
+            $summary['package_mails'] = count($rows['package_mails']);
 
             $rows['unlinked'] = $this->unlinked($db, $subject, $rows);
 
@@ -580,7 +587,7 @@ final class SubjectData
             foreach (array_chunk($entries, 200) as $chunk) {
                 $db->table('afina_erasure_review')->insert($chunk);
             }
-            // Its orders, so that no e-mail about one is decided later.
+            // Its orders, so that no e-mail about one is decided later. Not those of package_mails: a gift may be about somebody else's order.
             $typed = [...$locals, ...array_map(static fn (array $r) => [(string) $r['local_type'], (string) $r['local_id'], (string) $r['source']], [...$rows['source_state'], ...$rows['buyer_mails']])];
             $this->erasures->remember($erasureId, [...$identifiers, ...array_map(static fn (array $l) => Erasures::local(...$l), $typed), ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
             $erasedAt = Carbon::now()->getTimestamp();
@@ -752,19 +759,8 @@ final class SubjectData
             return collect();
         }
 
-        foreach ($states as $state) {
-            $state = (array) $state;
-            $locals[] = [(string) $state['local_type'], (string) $state['local_id'], (string) $state['source']];
-        }
-
-        $emails = array_filter(array_map(static fn (array $e) => Erasures::normalize($e[1]), $externals), Erasures::isEmail(...));
-
-        try {
-            $hashes = array_map($this->erasures->hash(...), array_values(array_unique($emails)));
-        } catch (ErasurePepperException) {
-            $hashes = []; // no address was kept without a pepper
-        }
-
+        $locals = self::withOrders($locals, $states);
+        $hashes = $this->addressHashes($externals);
         $rows = $db->table(BuyerMails::TABLE)->where(fn (Builder $q) => $this->orLocal($q->whereIn('occasion', $documents->pluck('uuid')->all())->orWhereIn('address_hash', $hashes), $locals))
             ->orderBy('id')->get()->keyBy('id');
 
@@ -778,6 +774,73 @@ final class SubjectData
 
                 return $row;
             });
+    }
+
+    /**
+     * The e-mails of other packages to the subject or about one of its orders. What names somebody else is left out: the
+     * address of another person an e-mail about its order went to, and the order of the buyer who named it as a recipient.
+     *
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     * @param list<array{0: ?string, 1: string}> $externals
+     * @param \Illuminate\Support\Collection<int, object|array<string, mixed>> $states copies of its orders
+     */
+    private function packageMails(DbConnection $db, array $locals, array $externals, \Illuminate\Support\Collection $states): \Illuminate\Support\Collection
+    {
+        if (!$db->getSchemaBuilder()->hasTable(PackageMails::TABLE)) {
+            return collect();
+        }
+
+        $locals = self::withOrders($locals, $states);
+        $hashes = $this->addressHashes($externals);
+
+        return $db->table(PackageMails::TABLE)->where(fn (Builder $q) => $this->orLocal($q->whereIn('address_hash', $hashes), $locals))->orderBy('id')->get()
+            ->map(static function (object $row) use ($locals, $hashes) {
+                $own = $row->address_hash !== null && in_array($row->address_hash, $hashes, true);
+                $about = array_filter($locals, static fn (array $l) => $l[0] === $row->local_type && $l[1] === $row->local_id && in_array($l[2], ['', $row->source], true)) !== [];
+
+                // The audience does not tell whose address it is: a member may be somebody else than who placed the order.
+                if (!$own) {
+                    $row->address_masked = null;
+                }
+
+                if (!$about && ($row->audience === PackageMail::RECIPIENT || ($row->local_id !== null && $row->audience !== PackageMail::BUYER))) {
+                    $row->source = $row->local_type = $row->local_id = $row->reference = null;
+                }
+
+                unset($row->address_hash, $row->order_hash, $row->any_order_hash);
+
+                return $row;
+            });
+    }
+
+    /**
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     * @param \Illuminate\Support\Collection<int, object|array<string, mixed>> $states
+     * @return list<array{0: string, 1: string, 2: string}>
+     */
+    private static function withOrders(array $locals, \Illuminate\Support\Collection $states): array
+    {
+        foreach ($states as $state) {
+            $state = (array) $state;
+            $locals[] = [(string) $state['local_type'], (string) $state['local_id'], (string) $state['source']];
+        }
+
+        return $locals;
+    }
+
+    /**
+     * @param list<array{0: ?string, 1: string}> $externals
+     * @return list<string> what the ledgers of e-mails keep of the e-mail addresses among them
+     */
+    private function addressHashes(array $externals): array
+    {
+        $emails = array_filter(array_map(static fn (array $e) => Erasures::normalize($e[1]), $externals), Erasures::isEmail(...));
+
+        try {
+            return array_map($this->erasures->hash(...), array_values(array_unique($emails)));
+        } catch (ErasurePepperException) {
+            return []; // no address was kept without a pepper
+        }
     }
 
     /**
