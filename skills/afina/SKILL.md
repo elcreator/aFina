@@ -213,6 +213,7 @@ books; id `time_zone`), which they save in the Setting history tab: propose only
 | `afina.refund_request.list` | read | `status`, `payment`, `page`, `limit` |
 | `afina.document.list` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `changed` (seen changed after issue), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
 | `afina.buyer_mail.list` | read | `order`, `document` (number or id), `purpose` (`invoice`, `proforma`, `correction`, `payment_thanks`), `status`, `environment`, `page`, `limit` (which e-mails buyers got and why others were not sent; masked addresses) |
+| `afina.package_mail.list` | read | `package`, `order` (an order or a reference), `status` (`sent`, `failed`, `unconfirmed`), `environment`, `page`, `limit` (e-mails other packages sent, such as gift cards; masked addresses, no text or code) |
 | `afina.operation.list` | read | none |
 | `afina.scommerce.payment_method.list` | read | none (sCommerce only) |
 | `afina.scommerce.backfill.get` | read | none (sCommerce only) |

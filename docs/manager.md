@@ -80,7 +80,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   (afina_manage; a viewer reads). The log lists every e-mail with its order, document, sender, masked address and how it ended or
   why it was not sent; the Documents tab shows the ones of a document. *Send again* sends one more, after a confirmation, and
   *It was sent* closes the question about an unclear one. See [E-mailing the buyer](integration/buyer-mail.md#sending-again).
-  Below it *E-mails of other packages* lists, read only, what they [sent through aFina](integration/package-mail.md), by package and by order or reference.
+  Below it *E-mails of other packages* lists, read only, what they [sent through aFina](integration/package-mail.md), by package and by order or reference;
+  an agent reads the same with `afina.package_mail.list`.
 - **Setting history**: the changes of connection settings and mappings that wait for their business day or for a
   decision, and the latest ones with who made them and why; a change opens to its difference and versions and can be
   taken back. The connection and mapping forms show a preview of what changes and who is affected before they save,

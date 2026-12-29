@@ -763,6 +763,12 @@ final class Operations
         return new BuyerMailLog($this->app, $this->access, $this->logger(), $this->gate);
     }
 
+    /** The e-mails other packages sent through aFina, read only. */
+    public function packageMailLog(): PackageMailLog
+    {
+        return new PackageMailLog($this->app, $this->access);
+    }
+
     /** Previewing, dating, applying and taking back changes of settings, and their history, with this manager, channel and gate. */
     public function settingAdmin(): SettingAdmin
     {

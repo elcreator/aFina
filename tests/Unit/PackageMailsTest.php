@@ -4,6 +4,7 @@ require_once __DIR__ . '/../documents.php';
 require_once __DIR__ . '/../issuers.php';
 require_once __DIR__ . '/../settings.php';
 require_once __DIR__ . '/../buyermail.php';
+require_once __DIR__ . '/../mcp.php';
 
 use Carbon\Carbon;
 use Elcreator\aFina\aFinaServiceProvider;
@@ -15,6 +16,7 @@ use Elcreator\aFina\BuyerMail\PackageMails;
 use Elcreator\aFina\BuyerMail\SiteHtmlMail;
 use Elcreator\aFina\Console\BuyerMailsCommand;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Mcp\Tools\PackageMailsTool;
 use Elcreator\aFina\Privacy\ErasurePepper;
 use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\Erasures;
@@ -369,4 +371,33 @@ it('runs its migration twice without harm', function () {
     $migration->down();
 
     expect(($this->rows)())->toHaveCount(1);
+});
+
+it('lists the e-mails of other packages for an agent as the tab shows them', function () {
+    $this->mails->send(($this->mail)(order: ($this->order)(), reference: 'card-17'));
+    $this->mails->send(($this->mail)(package: 'aOther', recipient: 'nobody'));
+    $this->mails->send(($this->mail)(reference: '7Q2M88XZ'));
+    $list = static fn (array $a = []) => afinaMcpCall(PackageMailsTool::class, $a);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+    $all = $list();
+
+    expect($all['data'])->toMatchArray(['total' => 3, 'page' => 1, 'limit' => 20, 'has_more' => false, 'packages' => ['aOther', 'aVoucher']])
+        ->and($all['data']['emails'][2])->toMatchArray(['package' => 'aVoucher', 'order' => '42', 'reference' => 'card-17', 'to' => 'J***@Example.test', 'status' => 'sent'])
+        ->and($all['data']['emails'][0]['reference'])->toBeNull()
+        ->and($all['json'])->not->toContain('Jana@')->not->toContain('7Q2M')->not->toContain('tok-55aa66bb')->not->toContain('hash')
+        ->and($list(['order' => 'card-17'])['data']['total'])->toBe(1)->and($list(['order' => '42'])['data']['total'])->toBe(1)
+        ->and($list(['package' => 'aOther'])['data']['total'])->toBe(1)->and($list(['status' => 'failed'])['data']['total'])->toBe(1)
+        ->and($list(['environment' => 'live'])['data']['total'])->toBe(0)
+        ->and($list(['limit' => 2, 'page' => 2])['data'])->toMatchArray(['limit' => 2, 'page' => 2, 'has_more' => false])
+        ->and($list(['limit' => 500])['data']['limit'])->toBe(50);
+
+    foreach ([['status' => 'lost'], ['environment' => 'demo'], ['order' => str_repeat('x', 192)], ['page' => 'x']] as $bad) {
+        expect($list($bad)['ok'])->toBeFalse();
+    }
+
+    afinaMcpAs(AFINA_MCP_MANAGER, []);
+    expect($list()['ok'])->toBeFalse();
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+    Schema::drop(PackageMails::TABLE);
+    expect($list()['ok'])->toBeFalse();
 });
