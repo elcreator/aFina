@@ -132,15 +132,15 @@ final class BuyerMailReviews implements ResolvesWithAction
 
         return [
             ...($row->status === BuyerMail::UNCONFIRMED ? [$action(self::WAS_SENT), $action(self::NOT_SENT)] : []),
-            ...(BuyerMails::repeatable($row) ? [$action(self::SEND_AGAIN, 'aFina::global.' . self::warning((string) $row->status))] : []),
+            ...(BuyerMails::repeatable($row) ? [$action(self::SEND_AGAIN, 'aFina::global.' . self::warning((string) $row->status, $row->reason))] : []),
             ...($row->status === BuyerMail::UNCONFIRMED ? [] : [$action(self::DECLINE)]),
         ];
     }
 
-    /** The key of what a person reads before an e-mail of this status is sent again. */
-    public static function warning(string $status): string
+    /** The key of what a person reads before an e-mail that ended like this is sent again. */
+    public static function warning(string $status, ?string $reason = null): string
     {
-        return 'ui_mail_again_' . (in_array($status, [BuyerMail::SENT, BuyerMail::UNCONFIRMED], true) ? $status : 'first');
+        return 'ui_mail_again_' . ($reason === BuyerMail::SENT_ELSEWHERE ? BuyerMail::SENT : (in_array($status, [BuyerMail::SENT, BuyerMail::UNCONFIRMED], true) ? $status : 'first'));
     }
 
     private function item(object $row): ReviewItem

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: fewer e-mails to buyers that nobody needs. `BuyerMails::documentIssued(sentElsewhere: true)` closes a waiting e-mail about a document somebody e-mailed
+  without aFina, and `paid: true` one about a proforma that is paid, which cannot be sent again either. A sender can answer `MailOutcome::notWanted()`, and a
+  package that reports itself calls `BuyerMails::notWanted()`; the log shows such an e-mail as not sent, not as failed.
+- Changed: an e-mail about an invoice or a proforma is not sent while its order is cancelled or deleted. It waits, says so, goes out if the order comes back and is given
+  up after 3 days as before. Corrections and thanks for a payment are not affected.
+- Added: when aFina is to e-mail a document and has neither its PDF nor a link, it asks the package for the PDF, if its sender implements `ProvidesDocumentFile`.
+- Added: the agent tool `afina.package_mail.list` lists the e-mails of other packages as the E-mail tab does, with masked addresses only.
 - Added: a package can send its own e-mails through aFina with `BuyerMail\PackageMails::send()`. It gets back whether the e-mail was sent, failed or
   may have been sent; nothing of it is in the EVO Event Log. aFina holds none back and repeats none. Each attempt is listed on the E-mail tab under *E-mails of
   other packages*, with a masked address and without the text. `afina:subject:find|export|erase` cover them as `package_mails`, and
