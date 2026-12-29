@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Obligations;
 
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
+use Elcreator\aFina\Support\BusinessZone;
 
 /**
  * What a list asks for: the filters, who may see amounts and personal values, and the clock. A source narrows its
@@ -56,10 +57,12 @@ final readonly class ObligationScope
         };
     }
 
-    /** Today in the shop's own time zone (the clock's), for dates that carry no zone. */
+    /** Today in the time zone of the business, else in the shop's own (the clock's), for dates that carry no zone. Reads the setting: ask once per list. */
     public function today(): string
     {
-        return $this->now->format('Y-m-d');
+        $books = BusinessZone::current();
+
+        return $books->isSet ? $books->dayOf($this->now) : $this->now->format('Y-m-d');
     }
 
     public function withState(?string $state): self

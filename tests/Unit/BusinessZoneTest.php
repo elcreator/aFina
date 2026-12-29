@@ -227,7 +227,7 @@ it('leaves out a connection that is off or whose package fails to describe it', 
     expect(($this->row)($id))->toBeNull();
 });
 
-it('is read by no code of aFina that takes a day', function () {
+it('is read only by the code of aFina that the owner approved', function () {
     $users = [];
 
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath('src'), FilesystemIterator::SKIP_DOTS)) as $file) {
@@ -237,6 +237,7 @@ it('is read by no code of aFina that takes a day', function () {
     }
 
     sort($users, SORT_STRING);
-    // The class and the setting, their form, the readiness check and its fingerprint. Another user changes days: ask the owner.
-    expect($users)->toBe(['BusinessZone.php', 'BusinessZoneCheck.php', 'BusinessZoneSetting.php', 'ModuleController.php', 'SettingAdmin.php', 'SetupState.php', 'aFinaServiceProvider.php']);
+    // The class and the setting, their form, the readiness check and its fingerprint, the day of money received by hand and overdue reviews.
+    // Another user changes days: ask the owner.
+    expect($users)->toBe(['BusinessZone.php', 'BusinessZoneCheck.php', 'BusinessZoneSetting.php', 'ManualMoney.php', 'ManualReceipts.php', 'ModuleController.php', 'ObligationScope.php', 'SettingAdmin.php', 'SetupState.php', 'aFinaServiceProvider.php']);
 });

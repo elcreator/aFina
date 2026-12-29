@@ -222,6 +222,20 @@ it('reads a date without a zone in the time zone of the site', function () {
     expect($utc['state'])->toBe('due')->and($auckland['state'])->toBe('overdue');
 });
 
+it('reads a date without a zone in the time zone of the business when it is set', function (string $now, string $state) {
+    $this->review->items = [new ReviewItem('r1', 'REFUND_NO_CREDIT_NOTE', 'order:42', Carbon::now(), 'Refund without credit note', deadline: '2027-01-15')];
+    afinaBusinessZone('America/Los_Angeles');
+    date_default_timezone_set('Pacific/Auckland');
+    Carbon::setTestNow(Carbon::parse($now, 'UTC'));
+    $counts = array_column(($this->ops)([Permissions::VIEW])->obligations(['source' => 'review_refunds', 'state' => 'all'])['sources'], 'counts', 'key');
+
+    expect(($this->duty)(($this->items)(['source' => 'review_refunds']), 'review_refunds', 'r1')['state'])->toBe($state)
+        ->and(json_encode($counts))->toContain('"' . $state . '":1');
+})->with([
+    'the last second of the day in Los Angeles' => ['2027-01-16 07:59:59', 'due'],
+    'midnight there' => ['2027-01-16 08:00:00', 'overdue'],
+]);
+
 it('scopes the list by legal entity, connection, order, period, kind and state in the query', function () {
     $kinds = fn (array $args) => array_column(($this->items)($args + ['source' => 'deadlines', 'state' => 'all']), 'kind');
 

@@ -15,8 +15,8 @@ business* names the time zone the books are kept in, for packages that take a da
   does not move the days of packages that use the setting.
 - No configuration file sets it.
 
-**aFina itself takes no day with it yet**, whether it is set or not. It is for packages that ask for it; which places use which zone
-is listed [below](#which-zone-each-day-is-taken-in).
+aFina itself takes two days with it: the day of money received by hand, proposed, latest and kept with new entries, and whether a review
+with a bare deadline day is overdue. Everything else is for packages that ask for it; which places use which zone is listed [below](#which-zone-each-day-is-taken-in).
 
 ## Taking a day with it
 
@@ -82,8 +82,8 @@ Read from the code on 2026-12-28; the packages at the commits named. "Website" i
 
 | Day | Where | Zone |
 | --- | --- | --- |
-| Day of money received by hand, proposed and default | `SCommerce/Payments/ManualReceipts::form()`, `record()` | Website, kept with the money |
-| Day of money an operator accepts for an order marked as paid, and the latest day allowed | `SCommerce/Payments/ManualMoney` | Website, kept with the money |
+| Day of money received by hand, proposed and default | `SCommerce/Payments/ManualReceipts::form()`, `record()` | Business, kept with the money |
+| Day of money an operator accepts for an order marked as paid, and the latest day allowed | `SCommerce/Payments/ManualMoney` | Business when the person tells it, kept with the money; website where the shop only marked it as paid |
 | Time of a payment the shop records | `SCommerce/Payments/SCommerceLedger` | Website |
 | Day of a payment or refund evidenced by hand | `Finance/External/ManualEvidence`, `ExternalMoneyLedger` | Told by the person; its zone is the website's |
 | Day of a payment from an accounting service or bank | `Finance/External/ExternalMoneyLedger` | The zone the package reports, else the website's; kept |
@@ -93,20 +93,20 @@ Read from the code on 2026-12-28; the packages at the commits named. "Website" i
 | Dates of legal documents, their deadlines and how long they are kept | `Documents/DocumentDates`, `DocumentDeadline`, `DocumentRetention` | The zone the package gives |
 | Days of a service period | `ServicePeriods/ServicePeriod` | The zone of the source, or the one the caller names |
 | Zone kept with a settlement period whose reading named none | `Settlement/SettlementRequest::dayZone()` | UTC for a period from midnight UTC, else the website's |
-| Whether a duty without a time zone is overdue | `Obligations/ObligationScope::today()` | The website's local day |
+| Whether a duty without a time zone is overdue | `Obligations/ObligationScope::today()` | Business |
 | First day of a change of settings | `Settings/EffectiveDate` | Named by the person each time, never filled in |
 
 Days that are not for the books: the last day of a request to an accountant, the days of advice, the latest approval day of a
 settings profile and the overdue mark of a review are UTC days (`Advice/Questionnaires`, `Advice/AdviceNotes`,
 `Profiles/SettingProfiles`, `Admin/Operations`), and guidance and capabilities are judged by the server's day.
 
-### aDolibarr (`51c9e73`)
+### aDolibarr (after 0.1.14)
 
 | Day | Where | Zone |
 | --- | --- | --- |
-| Order date sent | `Orders/OrderDays::keep()`, `Orders/OrderLineBuilder` | Website, kept with the order (`day_zone`) and sent again as it was |
+| Order date sent | `Orders/OrderDays::keep()`, `Orders/OrderLineBuilder` | Business, kept with the order (`day_zone`) and sent again as it was |
 | How that day is written for Dolibarr | `Support/DolibarrDay::timeFor()` | The connection's `time_zone`, so that Dolibarr shows the same day |
-| Dates of invoices, payments and credit notes read back | `Support/DolibarrDay::told()`, `Invoices/MoneyReporter` | The connection's `time_zone`; the payment in aFina is kept in the website's |
+| Dates of invoices, payments and credit notes read back | `Support/DolibarrDay::told()`, `Invoices/MoneyReporter` | The connection's `time_zone`, kept with new payments in aFina; the website's while the field is empty |
 
 ### aZoho (`16cad64`)
 
@@ -117,7 +117,7 @@ settings profile and the overdue mark of a review are UTC days (`Advice/Question
 | Date of a payment read | `Payments/PaymentImporter` | Told by Zoho; whether it has begun is asked at the website |
 | Dates of credit notes in the document register | `Refunds/CreditNoteDocuments`, `CorrectionBackfill` | The organization's |
 
-### aFinaFakturoid (`7d78c1c`)
+### aFinaFakturoid (after 0.1.27)
 
 | Day | Where | Zone |
 | --- | --- | --- |
@@ -125,7 +125,7 @@ settings profile and the overdue mark of a review are UTC days (`Advice/Question
 | Date of a payment sent | `Payments/PaymentPoster::post()` | `fakturoid.timezone` |
 | Issue date of a correction, day of a refund, day of a cancellation | `Refunds/Corrections::issue()`, `Refunds/Refund::day()`, `Refunds/Cancellations::ask()` | `fakturoid.timezone` |
 | Deadlines of advances and corrections | `Advances/AdvanceDeadlines`, `Refunds/RefundDeadlines` | `fakturoid.timezone` |
-| Payments read from the service | `Advances/CaptureRecorder` | The day told; a day counts as begun by the later of `fakturoid.timezone` and the website; the payment in aFina is kept in the website's |
+| Payments read from the service | `Advances/CaptureRecorder` | The day told, in `fakturoid.timezone`, kept with new payments in aFina; a day counts as begun by the later of that zone and the website |
 
 ### aFinaEfaktura (`2e8c560`)
 

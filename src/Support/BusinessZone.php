@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Schema;
  * owner has not set it, it is the website's zone and $isSet is false.
  *
  * Ask once per record, take the day with the same object, and keep the zone and the day with the record: the setting may
- * change, and a retry has to send the day it had. aFina itself takes no day with it, see docs/business-time-zone.md.
+ * change, and a retry has to send the day it had. Where aFina itself does so: docs/business-time-zone.md.
  */
 final readonly class BusinessZone
 {

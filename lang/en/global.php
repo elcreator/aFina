@@ -953,7 +953,7 @@ return [
     'ui_agent_notice_address' => 'E-mail address',
     'ui_agent_notice_file' => 'Set in the configuration file (:option) and changed there.',
     'ui_business_zone_title' => 'Time zone of the business',
-    'ui_business_zone_hint' => 'The time zone you keep your books in, such as America/Los_Angeles. It may differ from the time zone of this website and of your bank. Packages that support it take days for the books in it. A change counts for days taken afterwards: what is booked or sent already keeps its day. Ask your accountant when you are not sure.',
+    'ui_business_zone_hint' => 'The time zone you keep your books in, such as America/Los_Angeles. It may differ from the time zone of this website and of your bank. aFina takes the day of money received by hand in it, and packages that support it take days for the books in it. A change counts for days taken afterwards: what is booked or sent already keeps its day. Ask your accountant when you are not sure.',
     'ui_business_zone_unset' => 'Not set. The time zone of the website counts: :zone.',
     'ui_business_zone_field' => 'Time zone',
     'ui_setup_basis' => 'Rests on: :basis',

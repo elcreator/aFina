@@ -59,6 +59,7 @@ final class ReviewObligations implements ObligationSource
         $seen = 0;
 
         $code = $this->code($scope);
+        $today = $scope->today();
 
         // Past the scanned pages a longer queue is counted as `unknown` without a state: from the open count when nothing
         // narrows it, by reading on when a code does, as only the source knows how many reviews match a code.
@@ -66,7 +67,7 @@ final class ReviewObligations implements ObligationSource
             $items = $this->source->open($page, $code);
 
             foreach ($items as $item) {
-                $state = $page <= self::SCAN_PAGES ? $this->state($item, $scope) : ObligationState::UNKNOWN;
+                $state = $page <= self::SCAN_PAGES ? $this->state($item, $today) : ObligationState::UNKNOWN;
                 $counts[$state] = ($counts[$state] ?? 0) + 1;
             }
 
@@ -88,9 +89,10 @@ final class ReviewObligations implements ObligationSource
     {
         $items = array_slice($this->source->open(max(1, $page), $this->code($scope)), 0, ReviewSource::PAGE_SIZE);
         $want = $scope->states();
+        $today = $scope->today();
 
         return new ObligationPage(
-            array_values(array_filter(array_map(fn (ReviewItem $item) => $this->obligation($item, $scope), $items), static fn (Obligation $o) => in_array($o->state, $want, true))),
+            array_values(array_filter(array_map(fn (ReviewItem $item) => $this->obligation($item, $scope, $today), $items), static fn (Obligation $o) => in_array($o->state, $want, true))),
             count($items) >= ReviewSource::PAGE_SIZE,
         );
     }
@@ -100,7 +102,7 @@ final class ReviewObligations implements ObligationSource
         if ($this->source instanceof ResolvesWithAction) {
             $item = $this->source->find($ref);
 
-            return $item === null ? null : $this->obligation($item, $scope);
+            return $item === null ? null : $this->obligation($item, $scope, $scope->today());
         }
 
         for ($page = 1; $page <= self::SCAN_PAGES; $page++) {
@@ -108,7 +110,7 @@ final class ReviewObligations implements ObligationSource
 
             foreach ($items as $item) {
                 if ($item->id === $ref) {
-                    return $this->obligation($item, $scope);
+                    return $this->obligation($item, $scope, $scope->today());
                 }
             }
 
@@ -126,16 +128,16 @@ final class ReviewObligations implements ObligationSource
         return ($code = $scope->filter('code')) === null ? [] : ['code' => $code];
     }
 
-    private function state(ReviewItem $item, ObligationScope $scope): string
+    private function state(ReviewItem $item, string $today): string
     {
         return match (true) {
             $item->pending !== '' => ObligationState::BLOCKED,
-            $item->deadline !== null && $item->deadline < $scope->today() => ObligationState::OVERDUE,
+            $item->deadline !== null && $item->deadline < $today => ObligationState::OVERDUE,
             default => ObligationState::DUE,
         };
     }
 
-    private function obligation(ReviewItem $item, ObligationScope $scope): Obligation
+    private function obligation(ReviewItem $item, ObligationScope $scope, string $today): Obligation
     {
         $shown = $item->toArray();
         $key = $this->source->key();
@@ -147,7 +149,7 @@ final class ReviewObligations implements ObligationSource
             ref: $item->id,
             kind: $item->code,
             title: $shown['title'],
-            state: $this->state($item, $scope),
+            state: $this->state($item, $today),
             origin: 'aFina::global.obligation_origin_review',
             dueDate: $item->deadline,
             period: $item->deadline === null ? null : substr($item->deadline, 0, 7),

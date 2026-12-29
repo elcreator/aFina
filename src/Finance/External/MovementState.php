@@ -16,6 +16,7 @@ final readonly class MovementState
      * @param string|null $paymentId the Finance payment it was adopted as or linked to
      * @param string|null $ledgerKind that payment's ledger kind
      * @param Money $money the amount the service last showed
+     * @param string|null $dayZone the time zone (IANA) kept with it, in which its days are taken; null: the website's
      */
     public function __construct(
         public string $movementId,
@@ -25,6 +26,7 @@ final readonly class MovementState
         public ?string $paymentId,
         public ?string $ledgerKind,
         public Money $money,
+        public ?string $dayZone = null,
     ) {
     }
 

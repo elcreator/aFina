@@ -39,8 +39,8 @@ payment, such as a receipt of the shop, keeps its own kind.
 
 `ExternalMoneyLedger::find($environment, $connectionId, $organization, $kind, $remoteId, $allocationId)` returns a
 `MovementState` with the movement's state, the code of its open review (`null` when nothing waits), the order it counts
-for (`null` while it never counted), the payment, its ledger kind and the amount, or `null` for a movement the ledger
-never saw. It reads only and takes no lock, so a package can check whether a person is deciding on the money before it
+for (`null` while it never counted), the payment, its ledger kind, the amount and `dayZone`, the time zone kept with it
+(`null`: the website's), or `null` for a movement the ledger never saw. A day reported for a movement aFina has must have begun in that zone. It reads only and takes no lock, so a package can check whether a person is deciding on the money before it
 holds the money back itself; the answer may be stale by the time it acts.
 
 ## Payments the package captured before
