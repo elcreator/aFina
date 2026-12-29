@@ -42,6 +42,12 @@ final readonly class BuyerMail
     public const ERASED = 'erased';
     /** The document is cancelled or restricted by now. */
     public const DOCUMENT_GONE = 'document_gone';
+    /** Somebody e-mailed the document without aFina, such as a person in the service. */
+    public const SENT_ELSEWHERE = 'sent_elsewhere';
+    /** A proforma that was paid before its e-mail went out. */
+    public const PAID_ALREADY = 'paid_already';
+    /** The sender found that the e-mail is not wanted any more; its code is in $errorCode. */
+    public const NOT_WANTED = 'not_wanted';
     /** Why a waiting e-mail is not sent here, in $errorCode: the shop has no such order, maybe another one with the same database has. */
     public const ORDER_UNKNOWN = 'order_unknown';
     public const SERVICE_CANNOT = 'service_cannot';
@@ -56,6 +62,8 @@ final readonly class BuyerMail
     /** Why a waiting e-mail is not due yet. */
     public const AWAITS_PAYMENT = 'awaits_payment';
     public const RETRY = 'retry';
+    /** It waits while its order is cancelled or deleted. In $errorCode when the reason is AWAITS_PAYMENT. */
+    public const ORDER_CANCELLED = 'order_cancelled';
 
     /**
      * @param string $id '' when nothing was recorded
@@ -68,7 +76,7 @@ final readonly class BuyerMail
      * @param string $zone the time zone $happenedAt is told in
      * @param ?\DateTimeImmutable $dueAt when to ask again while it waits, UTC
      * @param ?\DateTimeImmutable $settledAt when it was sent, refused, skipped or became unconfirmed, UTC
-     * @param bool $paid whether the package told that the invoice is paid
+     * @param bool $paid whether the package told that the invoice or the proforma is paid
      * @param ?string $resendOf the e-mail that a person has sent again with this one; null for the first
      */
     public function __construct(

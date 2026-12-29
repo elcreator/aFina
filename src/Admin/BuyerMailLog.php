@@ -151,6 +151,10 @@ final class BuyerMailLog
         $numbers = $ids === [] ? [] : DB::table('afina_documents')->whereIn('uuid', $ids)->pluck('number', 'uuid')->all();
         $utc = static fn (mixed $seconds) => $seconds === null ? null : gmdate('Y-m-d\TH:i:s\Z', (int) $seconds);
 
+        // One that waits for a payment keeps that reason, and the code tells what else holds it.
+        $held = static fn (object $r) => $r->status === BuyerMail::WAITING && $r->error_code === BuyerMail::ORDER_CANCELLED;
+        $reason = static fn (object $r) => $held($r) ? BuyerMail::ORDER_CANCELLED : $r->reason;
+
         return array_map(fn (object $r) => [
             'id' => (string) $r->uuid,
             'environment' => (string) $r->environment,
@@ -164,9 +168,9 @@ final class BuyerMailLog
             'sender' => $r->sender === BuyerMail::SERVICE ? (string) $r->provider : $r->sender,
             'to' => $r->address_masked,
             'status' => (string) $r->status,
-            'reason' => $r->reason,
-            'reason_text' => $r->reason === null ? null : $this->reasonText((string) $r->reason),
-            'error_code' => $r->error_code,
+            'reason' => $reason($r),
+            'reason_text' => $reason($r) === null ? null : $this->reasonText((string) $reason($r)),
+            'error_code' => $held($r) ? null : $r->error_code,
             'attempts' => (int) $r->attempts,
             'at' => $utc($r->settled_ts ?? $r->claimed_ts ?? $r->decided_ts),
             'happened_at' => $utc($r->happened_ts),

@@ -158,10 +158,10 @@ final class AfinaMailOrders implements OrderProviderInterface
     }
 }
 
-function afinaMailOrder(string $id = '42', ?string $email = 'Jana@Example.test', ?string $customer = null): OrderSnapshot
+function afinaMailOrder(string $id = '42', ?string $email = 'Jana@Example.test', ?string $customer = null, array $more = []): OrderSnapshot
 {
     $from = afinaIssuerOrder($id);
-    $with = ['customer' => new OrderCustomer(OrderCustomer::PERSON, email: $email), 'customerId' => $customer];
+    $with = ['customer' => new OrderCustomer(OrderCustomer::PERSON, email: $email), 'customerId' => $customer] + $more;
 
     return new OrderSnapshot(...array_map(static fn ($p) => $with[$p->getName()] ?? $from->{$p->getName()}, (new ReflectionClass(OrderSnapshot::class))->getConstructor()->getParameters()));
 }

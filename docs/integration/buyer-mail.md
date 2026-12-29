@@ -62,7 +62,7 @@ new SettingKey(MailTemplateSetting::KIND, 'invoice.en'); // ['subject' => 'Invoi
 
 Without PHP's `intl`, or for a language it does not know, they are `123.00 EUR` and `2027-01-15`.
 
-A document with neither a PDF nor a link waits for one, up to 3 days after its issue.
+A document with neither a PDF nor a link waits for one, up to 3 days after its issue. aFina can [ask your package for the PDF](#the-pdf).
 
 ## The sender
 
@@ -114,6 +114,24 @@ public function send(MailClaim $claim, OrderSnapshot $order): MailOutcome
 
 The e-mail is claimed already and aFina reports the end. An exception counts as a lost answer.
 
+Answer `MailOutcome::notWanted($reason)` when your service shows that the e-mail is not wanted any more: `BuyerMail::PAID_ALREADY` for a
+proforma that was paid, `BuyerMail::SENT_ELSEWHERE` when somebody e-mailed the document already, or a code of your own. The log shows it as not sent, not as failed.
+
+### The PDF
+
+When aFina is to send and your document has neither a PDF nor a link, aFina can ask for it, for the first e-mail and for one sent again. Let the
+registered sender also implement `ProvidesDocumentFile`:
+
+```php
+public function provideFile(BuyerMail $mail): void
+{
+    $this->jobs->enqueue(FetchPdf::of($mail->connectionId, $mail->occasion)); // only queue it
+}
+```
+
+It is called outside transactions and again about every 15 minutes until there is a file or a link, or the e-mail is given up, so queue the same work once. aFina does not ask for a
+restricted document or one with a file an erasure removed.
+
 aFina uses the site's mail settings but not a mailer class the site put in place of EVO's. To send aFina's own e-mails in another
 way, such as a mail service that keeps the texts itself, bind your class to `BuyerMailTransport`. It gets
 the purpose, the languages, the values above, the recipient and the PDF, and answers with the same `MailOutcome`. Its dates and
@@ -146,6 +164,10 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
   hour after the issue; call again with `false` once it is paid.
 - **`paid: true`** when the service shows the invoice as paid. The e-mail thanks for the payment only then. Give it also in a later
   call; `paid: false` with `awaitsPayment: false` means that you stopped waiting.
+  For a proforma, `paid: true` closes an e-mail that still waits: the buyer is not asked for the money again. It cannot be sent again either.
+- **`sentElsewhere: true`** when the service shows that somebody e-mailed the document without aFina. An e-mail that still waits is closed. One that
+  is being sent, was sent or is unclear stays as it is, and so does one a person has [sent again](#sending-again). Do not say it of a document your package itself
+  marked as sent.
 - **`payment_id`** is the one of the `PaymentCaptured` event. Two packages that name another id thank twice.
 - **`invoiceFollows`** says whether an invoice for this payment is still to come. Leave it out when you do not know: with invoice
   e-mails on, aFina then expects one if a service issues for the order.
@@ -162,6 +184,10 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
 | `too_late` | Not sent within 3 days: of the issue of a document, or of the first call about a payment. |
 | `issuer_bars` | The order's issuer wants no e-mails to buyers. |
 | `invoice_covers` | The invoice of the order is or will be e-mailed, so there is no separate thanks. |
+| `sent_elsewhere` | You said that somebody e-mailed the document without aFina. |
+| `paid_already` | The proforma is paid. |
+| `not_wanted` | The sender answered so, with its code in `errorCode`. |
+| `order_cancelled` | An invoice or a proforma of an order that is cancelled or deleted now, see below. |
 | `service_cannot` | Your `problem()`, in `errorCode`. Call again when it is solved. |
 | `no_address`, `erased`, `document_gone` | The order has no valid address, the buyer was erased, the document was cancelled or restricted. |
 | `retry` | It could not be sent yet and is tried again; `errorCode` tells why. |
@@ -169,6 +195,10 @@ $mail = $mails->paymentCaptured($payload['payment_id'], $order, 'example', $conn
 
 A waiting e-mail without a reason but with `errorCode` `order_unknown` or `OTHER_ORDER` is about an order this shop does not have. It stays due for
 another shop with the same database, and is given up in time when none has it.
+
+An e-mail about an invoice or a proforma is not sent while its order is deleted (`OrderSnapshot::$deleted`) or, in sCommerce, has the status deleted (0), cancelled (9) or
+failed (13), whoever the sender is: `claim()` answers null. It is looked at again every 15 minutes, goes out if the order comes back, and is given up as any other. While it also waits for a payment, `reason` stays
+`awaits_payment` and `errorCode` is `order_cancelled`. The statuses of another shop system are not known to aFina, only `deleted` counts there. Corrections and thanks for a payment are sent.
 
 With `afina` as the sender, do not mail. If sending is also what finalizes the document in your service, mark it as sent there.
 
@@ -190,6 +220,7 @@ log it. Load the order anew, so that a corrected address counts.
 | --- | --- |
 | `sent($id, $token)` | The service took it. |
 | `refused($id, $token, 'CODE', $retryAt)` | It refused for certain, nothing was sent. With `$retryAt` you may claim it again from then on; without, it is `failed`. |
+| `notWanted($id, $token, $reason)` | Nothing was sent and nothing is to be, with a reason as [above](#the-sender). It is `skipped`. |
 | `unknown($id, $token, 'CODE')` | The answer was lost. It becomes `unconfirmed` and is never handed out again. |
 
 A claim not reported within 15 minutes becomes `unconfirmed` too. A person then says in Reviews whether it was sent, or has it [sent again](#sending-again); aFina does not send it again by itself. If you find proof later, `sent()` with the same token still counts.
@@ -197,14 +228,14 @@ Codes hold no personal data; free text is stored as `UNREADABLE_CODE`.
 
 ## Sending again
 
-A person can have an e-mail sent again in the E-mail tab or in Reviews, also one that failed, was too late, was history or had no
-address. An agent only proposes it. It is a new e-mail with an id of its own, and `$mail->resendOf` names the first; `documentIssued()` and
+A person can have an e-mail sent again in the E-mail tab or in Reviews, also one that failed, was too late, was history, had no
+address, was sent elsewhere or was not wanted. An agent only proposes it. It is a new e-mail with an id of its own, and `$mail->resendOf` names the first; `documentIssued()` and
 `paymentCaptured()` keep answering with the first. Who sends is what the settings say now.
 
 If your service is to send, aFina [calls it](#the-sender) (`SendsBuyerMail`); a package that only comes back by itself is not asked. Do
 not refuse it because the document was e-mailed before: tell the two apart by the id of the claim.
 
-Not sent again: an e-mail about a cancelled document, an order whose issuer wants no e-mails, a document a person made in the
+Not sent again: a proforma known as paid, an e-mail about a cancelled document, an order whose issuer wants no e-mails, a document a person made in the
 service, an e-mail decided while its purpose was off, a thanks for a payment whose invoice is e-mailed, and any after an erasure.
 
 aFina keeps the address masked and as a keyed hash, only for e-mails that are to be sent or were claimed, and
@@ -220,6 +251,8 @@ cannot read its erasure pepper, these calls throw `ErasurePepperException` and d
 - A process that ends after the claim: no second e-mail.
 - An import of old orders: no e-mail.
 - Sender `afina`: no request that mails.
+- An order cancelled before the claim: no e-mail, and one after it is restored.
+- A document e-mailed by hand in the service, or a proforma paid before its e-mail: no second e-mail, no request to pay.
 
 ## Video
 

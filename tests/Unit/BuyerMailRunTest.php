@@ -60,6 +60,30 @@ final class AfinaCallableSender implements SendsBuyerMail
     }
 }
 
+/** A connector that is asked for the PDF of its documents. */
+final class AfinaPdfSender implements Elcreator\aFina\BuyerMail\ProvidesDocumentFile
+{
+    /** @var list<array{string, int}> the document and the depth of transactions */
+    public array $asked = [];
+    public ?Throwable $throw = null;
+
+    public function provider(): string
+    {
+        return 'fakturoid';
+    }
+
+    public function problem(string $environment, string $connectionId, string $purpose): ?string
+    {
+        return null;
+    }
+
+    public function provideFile(BuyerMail $mail): void
+    {
+        $this->asked[] = [$mail->occasion, DB::transactionLevel()];
+        $this->throw !== null && throw $this->throw;
+    }
+}
+
 const AFINA_MAILS_BY_AFINA = ['invoice' => ['on' => true, 'sender' => 'afina'], 'proforma' => ['on' => true, 'sender' => 'afina'],
     'correction' => ['on' => true, 'sender' => 'afina'], 'payment_thanks' => ['on' => true, 'sender' => 'afina']];
 
@@ -411,3 +435,145 @@ it('is wired: the command every minute, the review, and a transport a package ca
     (new aFinaServiceProvider($this->app))->register();
     expect($this->app->make(BuyerMailTransport::class))->toBeInstanceOf(AfinaFakeMailTransport::class);
 });
+
+it('holds an e-mail to pay for a cancelled order until the order comes back', function (array $cancelled, string $kind, string $sender) {
+    $this->senders->register($service = new AfinaCallableSender());
+    afinaMailSettings(array_fill_keys(BuyerMail::PURPOSES, ['on' => true, 'sender' => $sender]));
+    $mail = ($this->issued)(($this->document)(provider: 'zoho', kind: $kind));
+    $this->orders->orders['42'] = afinaMailOrder(more: $cancelled);
+    ($this->run)();
+
+    expect($this->transport->messages)->toBe([])->and($service->claims)->toBe([])
+        ->and($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => BuyerMail::ORDER_CANCELLED, 'errorCode' => null, 'attempts' => 0]);
+
+    $this->orders->orders['42'] = afinaMailOrder();
+    Carbon::setTestNow(Carbon::now()->addMinutes(15));
+    ($this->run)();
+    expect($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::SENT, 'reason' => null])
+        ->and(count($this->transport->messages) + count($service->claims))->toBe(1);
+})->with([
+    'cancelled' => [['status' => 9], LegalDocument::INVOICE, 'afina'],
+    'failed' => [['status' => 13], LegalDocument::ADVANCE_INVOICE, 'afina'],
+    'deleted' => [['deleted' => true], LegalDocument::ADVANCE_INVOICE, 'service'],
+    'deleted by status' => [['status' => 0], LegalDocument::INVOICE, 'service'],
+]);
+
+it('gives up an e-mail about an order that stays cancelled', function () {
+    $mail = ($this->issued)(($this->document)());
+    $this->orders->orders['42'] = afinaMailOrder(more: ['status' => 9]);
+    ($this->run)();
+    Carbon::setTestNow(Carbon::now()->addDays(4));
+    ($this->run)();
+
+    expect($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::TOO_LATE])->and($this->transport->messages)->toBe([]);
+});
+
+it('sends corrections and thanks for a cancelled order, and does not guess the statuses of another shop', function () {
+    $this->orders->orders['42'] = afinaMailOrder(more: ['status' => 9]);
+    ($this->issued)(($this->document)(kind: LegalDocument::CREDIT_NOTE));
+    $this->mails->paymentCaptured('pay-1', afinaMailOrder(), 'fakturoid', 'c1', Carbon::now(), invoiceFollows: false);
+    ($this->run)();
+    expect(array_column($this->transport->messages, 'purpose'))->toEqualCanonicalizing([BuyerMail::CORRECTION, BuyerMail::PAYMENT_THANKS]);
+
+    $mail = ($this->issued)(($this->document)());
+    $claims = fn (array $more) => (new ReflectionMethod(BuyerMails::class, 'cancelled'))->invoke(null, afinaMailOrder(more: $more));
+    expect($claims(['source' => 'other', 'status' => 9]))->toBeFalse()->and($claims(['source' => 'other', 'deleted' => true]))->toBeTrue()
+        ->and($this->mails->claim($mail->id, BuyerMail::AFINA, afinaMailOrder(more: ['status' => 9])))->toBeNull();
+});
+
+it('does not send when the order is cancelled while its e-mail is prepared', function () {
+    $mail = ($this->issued)(($this->document)());
+    $orders = new class implements Elcreator\aFina\Commerce\OrderProviderInterface {
+        public int $reads = 0;
+
+        public function get(string $localId): OrderSnapshot
+        {
+            return afinaMailOrder(more: $this->reads++ === 0 ? [] : ['status' => 9]);
+        }
+    };
+    (new BuyerMailRun($this->mails, $this->senders, $this->transport, afinaDocQueries(), afinaDocFiles(), fn () => $orders))->run();
+
+    expect($orders->reads)->toBe(2)->and($this->transport->messages)->toBe([])
+        ->and($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'reason' => BuyerMail::ORDER_CANCELLED, 'attempts' => 0]);
+});
+
+it('still knows that the payment came after the order was cancelled for a while', function () {
+    $id = ($this->document)();
+    $mail = ($this->issued)($id, awaitsPayment: true);
+    Carbon::setTestNow(Carbon::now()->addMinutes(61));
+    $this->orders->orders['42'] = afinaMailOrder(more: ['status' => 9]);
+    ($this->run)();
+    expect($this->mails->find($mail->id))->toMatchObject(['reason' => BuyerMail::AWAITS_PAYMENT, 'errorCode' => BuyerMail::ORDER_CANCELLED]);
+
+    $this->orders->orders['42'] = afinaMailOrder();
+    ($this->issued)($id);
+    ($this->run)();
+    expect($this->transport->messages[0]->params['PAID'])->toBeTrue();
+});
+
+it('asks the package for a missing PDF, also when it is sent again, outside transactions', function () {
+    $this->senders->register($sender = new AfinaPdfSender());
+    $id = ($this->document)(files: []);
+    $mail = ($this->issued)($id);
+    $sender->throw = new RuntimeException('jana@example.test');
+    $level = DB::transactionLevel();
+    ($this->run)();
+    expect($sender->asked)->toBe([[$id, $level]])->and($level)->toBe(0)
+        ->and($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::WAITING, 'errorCode' => 'NO_FILE_OR_LINK']);
+
+    ($this->run)();
+    expect($sender->asked)->toHaveCount(1);
+    Carbon::setTestNow(Carbon::now()->addMinutes(15));
+    ($this->run)();
+    expect($sender->asked)->toHaveCount(2);
+
+    Carbon::setTestNow(Carbon::now()->addDays(4));
+    $again = $this->mails->resend($mail->id, 'manager:7');
+    ($this->run)();
+    expect($sender->asked)->toHaveCount(3)->and($this->mails->find($again->id)->status)->toBe(BuyerMail::WAITING);
+});
+
+it('does not ask for a PDF it has, may not have or does not need', function (Closure $case) {
+    $this->senders->register($sender = new AfinaPdfSender());
+    $case->call($this);
+    ($this->run)();
+
+    expect($sender->asked)->toBe([]);
+})->with([
+    'has it' => [fn () => ($this->issued)(($this->document)())],
+    'erased' => [function () {
+        $id = ($this->document)(files: [($this->pdf)('%PDF-1.7 seen', DocumentFile::VISUAL)]);
+        ($this->issued)($id);
+        DB::table('afina_document_files')->update(['erased_at' => Carbon::now()]);
+    }],
+    'restricted' => [function () {
+        $id = ($this->document)(files: []);
+        ($this->issued)($id);
+        DB::table('afina_documents')->where('uuid', $id)->update(['restricted_at' => Carbon::now()]);
+    }],
+    'the order is cancelled' => [function () {
+        ($this->issued)(($this->document)(files: []));
+        $this->orders->orders['42'] = afinaMailOrder(more: ['status' => 9]);
+    }],
+    'the service sends' => [function () {
+        afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+        ($this->issued)(($this->document)(files: []));
+    }],
+]);
+
+it('records what a sender does not want sent as not sent', function (string $kind, string $answer, string $reason, ?string $code, bool $again) {
+    $mail = ($this->issued)(($this->document)(kind: $kind));
+    $this->transport->outcomes = [MailOutcome::notWanted($answer)];
+    $report = ($this->run)();
+    $row = DB::table(BuyerMails::TABLE)->where('uuid', $mail->id)->first();
+
+    expect($report)->toBe(['sent' => 0, 'not_sent' => 1, 'unclear' => 0])
+        ->and($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => $reason, 'errorCode' => $code, 'addressMasked' => null])
+        ->and($this->reviews->openCount())->toBe(0)->and(BuyerMails::repeatable($row))->toBe($again);
+})->with([
+    'a paid proforma' => [LegalDocument::ADVANCE_INVOICE, BuyerMail::PAID_ALREADY, BuyerMail::PAID_ALREADY, null, false],
+    'a paid invoice is e-mailed all the same' => [LegalDocument::INVOICE, BuyerMail::PAID_ALREADY, BuyerMail::NOT_WANTED, 'paid_already', true],
+    'sent by somebody' => [LegalDocument::INVOICE, BuyerMail::SENT_ELSEWHERE, BuyerMail::SENT_ELSEWHERE, null, true],
+    'a code' => [LegalDocument::INVOICE, 'MERGED', BuyerMail::NOT_WANTED, 'MERGED', true],
+    'free text' => [LegalDocument::INVOICE, 'call jana@example.test', BuyerMail::NOT_WANTED, 'UNREADABLE_CODE', true],
+]);

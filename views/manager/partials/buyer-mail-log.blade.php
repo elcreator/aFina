@@ -69,7 +69,7 @@
                                 <form class="af-form" method="post" action="{{ $ui->action('email/resend') }}">
                                     @include('aFina::manager.partials.form')
                                     <input type="hidden" name="mail" value="{{ $m['id'] }}">
-                                    <p class="af-small">{{ $ui->t(\Elcreator\aFina\BuyerMail\BuyerMailReviews::warning($m['status'])) }}</p>
+                                    <p class="af-small">{{ $ui->t(\Elcreator\aFina\BuyerMail\BuyerMailReviews::warning($m['status'], $m['reason'])) }}</p>
                                     <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
                                     <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_confirm_irreversible') }}</label>
                                     <button type="submit" class="af-btn">{{ $ui->t('ui_mail_again') }}</button>
