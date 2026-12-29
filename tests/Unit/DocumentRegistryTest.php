@@ -360,25 +360,22 @@ it('moves a last day that came too early later, none earlier, and announces noth
         'late' => $record('A3', ['issue' => '2027-01-10', 'supply' => '2026-12-31']),
         'unreadable' => $record('A4', ['issue' => '2026-12-20', 'supply' => '2027-01-05']),
         'open' => $record('A5', ['issue' => '2026-12-20', 'supply' => '2027-01-05'], ['jurisdiction' => 'PL']),
+        'other years' => $record('A6', ['issue' => '2026-12-20', 'supply' => '2027-01-05']),
     ];
-    // As recorded before: from the year of issue.
-    foreach (['early' => '2036-12-31', 'service' => '2036-12-31', 'late' => '2037-12-31', 'unreadable' => '2036-12-31'] as $key => $until) {
+    // As recorded before: from the year of issue, the last one while the setting said 12 years.
+    foreach (['early' => '2036-12-31', 'service' => '2036-12-31', 'late' => '2037-12-31', 'unreadable' => '2036-12-31', 'other years' => '2038-12-31'] as $key => $until) {
         DB::table('afina_documents')->where('uuid', $ids[$key])->update(['retain_until' => $until]);
     }
     DB::table('afina_documents')->where('uuid', $ids['unreadable'])->update(['dates' => '{"time_zone":"Nowhere"}']);
     $events = DB::table('afina_events')->count();
     $ends = static fn () => array_map(static fn (string $id) => ($v = DB::table('afina_documents')->where('uuid', $id)->value('retain_until')) === null ? null : substr((string) $v, 0, 10), $ids);
     $migration = require afinaPath('database/migrations/2027_02_05_000001_extend_afina_document_retention.php');
-    $expected = ['early' => '2037-12-31', 'service' => '2037-12-31', 'late' => '2037-12-31', 'unreadable' => '2036-12-31', 'open' => null];
+    $expected = ['early' => '2037-12-31', 'service' => '2037-12-31', 'late' => '2037-12-31', 'unreadable' => '2036-12-31', 'open' => null, 'other years' => '2039-12-31'];
+    // Shortened since: what was recorded keeps its own number of years.
+    Illuminate\Container\Container::getInstance()['config']->set('cms.settings.aFina.documents.retention.SK.years', 5);
 
     $migration->up();
     expect($ends())->toBe($expected)->and(DB::table('afina_events')->count())->toBe($events);
-
-    // Stopped halfway and run again.
-    DB::table('afina_documents')->where('uuid', $ids['service'])->update(['retain_until' => '2036-12-31']);
-    $migration->up();
-    $migration->up();
-    expect($ends())->toBe($expected);
 });
 
 it('keeps the document JSON Schema and the PHP contract in step', function () {

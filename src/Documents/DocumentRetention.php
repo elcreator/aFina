@@ -45,9 +45,10 @@ final class DocumentRetention
      * records, else its issue date. A service period that ends later moves it later. A credit note also counts in the
      * year it was issued. Null without an issue date.
      *
+     * @internal also for the migration that extends old documents
      * @param list<ServicePeriod>|null $servicePeriods
      */
-    private static function relatesTo(string $kind, DocumentDates $dates, ?array $servicePeriods): ?string
+    public static function relatesTo(string $kind, DocumentDates $dates, ?array $servicePeriods): ?string
     {
         if ($dates->issue === null) {
             return null;
