@@ -6,12 +6,14 @@ require_once __DIR__ . '/../settings.php';
 require_once __DIR__ . '/../buyermail.php';
 
 use Carbon\Carbon;
+use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\BuyerMail\BuyerMail;
 use Elcreator\aFina\BuyerMail\BuyerMails;
 use Elcreator\aFina\BuyerMail\BuyerMailSenders;
 use Elcreator\aFina\BuyerMail\PackageMail;
 use Elcreator\aFina\BuyerMail\PackageMails;
 use Elcreator\aFina\BuyerMail\SiteHtmlMail;
+use Elcreator\aFina\Console\BuyerMailsCommand;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Privacy\ErasurePepper;
 use Elcreator\aFina\Privacy\ErasurePepperException;
@@ -197,16 +199,27 @@ it('keeps no address when the person is erased at the same moment', function (bo
     expect($armed)->toBeFalse()->and(($this->addresses)())->toBe([null])->and(($this->rows)()[0]->address_hash)->toBeNull();
 })->with(['alone' => [false], 'in a transaction' => [true]])->with(['by the address' => [false], 'by the order' => [true]]);
 
-it('clears a record the erasure could not see when its process ended, also by the scheduled command', function (bool $order) {
+it('says nothing about a connection that cannot call back after the commit, which the scheduled command makes up for', function () {
+    DB::connection()->unsetTransactionManager();
+    DB::transaction(fn () => $this->mails->send(($this->mail)()));
+
+    expect($this->log->lines)->toBe([])->and(($this->addresses)())->toBe(['J***@Example.test']);
+});
+
+it('clears a record the erasure could not see when its process ended, with the scheduled command', function (bool $order) {
     $this->mails->send(($this->mail)(order: ($this->order)()));
     $this->mails->send(($this->mail)(order: ($this->order)('77'), recipient: 'petr@example.test'));
     $kept = DB::table(PackageMails::TABLE)->orderBy('id')->first();
     (new SubjectData())->erase($order ? new SubjectSelector([['type' => 'order', 'id' => '42']]) : new SubjectSelector([], ['jana@example.test']), 'dpo', 'request');
     DB::table(PackageMails::TABLE)->where('id', $kept->id)->update(['address_masked' => $kept->address_masked, 'address_hash' => $kept->address_hash]);
     Carbon::setTestNow(Carbon::now()->addDays(2));
-    $this->mails->finishErasures();
+    (new aFinaServiceProvider($this->app))->register();
+    $command = $this->app->make(BuyerMailsCommand::class);
+    $command->setOutput(new Illuminate\Console\OutputStyle(new Symfony\Component\Console\Input\ArrayInput([]), new Symfony\Component\Console\Output\NullOutput()));
 
-    expect(($this->addresses)())->toBe([null, 'p***@example.test']);
+    expect($this->app->make(PackageMails::class))->toBe($this->app->make(PackageMails::class))
+        ->and($this->app->call([$command, 'handle']))->toBe(0)
+        ->and(($this->addresses)())->toBe([null, 'p***@example.test']);
 })->with(['by the address' => [false], 'by the order' => [true]]);
 
 it('sends and keeps no address when the erasure pepper cannot be read', function () {
@@ -293,6 +306,9 @@ it('lists the e-mails of other packages on the E-mail tab, newest first, by pack
     foreach (['42', 'delivery-17'] as $id) {
         expect($html(['mails_order' => $id]))->toContain('Found: 1')->toContain('Gift card delivered');
     }
+    $this->mails->send(($this->mail)(package: 'elcreator/other', kind: 'welcome'));
+    expect($html(['mails_package' => 'elcreator/other']))->toContain('<td>welcome</td>')->not->toContain('mail_kind_');
+    DB::table(PackageMails::TABLE)->where('package', 'elcreator/other')->delete();
 
     for ($i = 0; $i < 50; $i++) {
         DB::table(PackageMails::TABLE)->insert(array_diff_key((array) ($this->rows)()[1], ['id' => 1]));

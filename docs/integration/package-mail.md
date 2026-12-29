@@ -52,7 +52,8 @@ final class ExampleMailer
 - **The HTML is sent as it is.** Escape your values. The plain-text part is made from it. Neither gets into the EVO Event Log.
 - **`audience`** says who gets it: `PackageMail::BUYER`, `RECIPIENT` (a third person the buyer named), `MEMBER` (such as a subscriber)
   or `OPERATOR` (who runs the site).
-- **`order`** and **`reference`** are optional. Both find the e-mail on the tab.
+- **`order`** and **`reference`** are optional. Both find the e-mail on the tab. `OrderIdentity` throws for an empty
+  or malformed order, before anything is sent: leave `order` out when you have none.
 - An `InvalidArgumentException` comes from the constructor only, before anything is sent, for a package, kind, audience or environment that
   your code should not name. A bad address is an outcome.
 - A mailer class the site put in place of EVO's is not used, and neither is a class bound to `BuyerMailTransport`: that one gets aFina's
@@ -75,7 +76,7 @@ twice. aFina asks nobody and repeats nothing here.
 
 ## The label
 
-The tab shows the kind by the translation `<package>::global.mail_kind_<kind>`, so name the package as your translations do. Without one it shows the code.
+The tab shows the kind by the translation `<package>::global.mail_kind_<kind>`, so name the package as your translations do. Without one, or with a composer name, it shows the code.
 
 ```php
 return ['mail_kind_card_delivered' => 'Gift card delivered']; // lang/en/global.php of aExample

@@ -54,7 +54,8 @@ final class PackageMailLog
             'at' => gmdate('Y-m-d\TH:i:s\Z', (int) $r->recorded_ts),
             'zone' => $r->day_zone,
             'package' => (string) $r->package,
-            'kind' => Label::resolve($this->app, "{$r->package}::global.mail_kind_{$r->kind}", (string) $r->kind),
+            // A composer name is no namespace of translations.
+            'kind' => str_contains((string) $r->package, '/') ? (string) $r->kind : Label::resolve($this->app, "{$r->package}::global.mail_kind_{$r->kind}", (string) $r->kind),
             'audience' => (string) $r->audience,
             'environment' => (string) $r->environment,
             'order' => $r->local_id,

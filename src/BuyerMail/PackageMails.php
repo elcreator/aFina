@@ -172,8 +172,8 @@ final class PackageMails
 
         try {
             $inside ? $db->afterCommit($again) : $again();
-        } catch (\Throwable $e) {
-            $this->warn('aFina could not check the record of an e-mail against the erasures.', $mail, $e);
+        } catch (\RuntimeException) {
+            // A connection without a transactions manager: finishErasures() looks.
         }
     }
 
