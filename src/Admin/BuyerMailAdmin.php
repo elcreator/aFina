@@ -133,7 +133,7 @@ final class BuyerMailAdmin
         }
 
         if ($outcome->status !== BuyerMail::SENT) {
-            throw AdminFailure::refused($outcome->status === BuyerMail::FAILED
+            throw AdminFailure::refused(in_array($outcome->status, [BuyerMail::FAILED, BuyerMail::SKIPPED], true)
                 ? "The test e-mail was not sent: {$outcome->code}."
                 : "It is not known whether the test e-mail was sent: {$outcome->code}. Check your inbox before you try again.");
         }

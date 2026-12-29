@@ -31,6 +31,7 @@ final class BuyerMailRun
     private const PREPARE_SECONDS = 900;
     private const RETRY_SECONDS = 300;
     private const MAX_RETRY_SECONDS = 21600;
+    private const NO_FILE_OR_LINK = 'NO_FILE_OR_LINK';
 
     /** @param \Closure(): ?OrderProviderInterface $orders the site's order source, null when it has none */
     public function __construct(
@@ -120,10 +121,14 @@ final class BuyerMailRun
 
         if (is_string($prepared)) {
             $this->mails->postpone($mail->id, $prepared, self::PREPARE_SECONDS);
+            $prepared === self::NO_FILE_OR_LINK && $this->askForFile($mail);
 
             return true;
         }
 
+        // The order may have been cancelled or corrected while the file was read. A failure waits as one of the preparation does.
+        $order = $orders->get($mail->order->localId);
+        $prepared['params'] = self::about($order) + $prepared['params'];
         $claim = $this->mails->claim($mail->id, BuyerMail::AFINA, $order);
 
         if ($claim !== null && isset($prepared['params']['PAID'])) {
@@ -152,6 +157,7 @@ final class BuyerMailRun
         match ($outcome->status) {
             BuyerMail::SENT => $this->mails->sent($claim->id, $claim->token),
             BuyerMail::FAILED => $this->mails->refused($claim->id, $claim->token, $outcome->code, $outcome->retry ? new \DateTimeImmutable('@' . (\Carbon\Carbon::now()->getTimestamp() + $wait)) : null),
+            BuyerMail::SKIPPED => $this->mails->notWanted($claim->id, $claim->token, $outcome->code),
             default => $this->mails->unknown($claim->id, $claim->token, $outcome->code),
         };
     }
@@ -159,11 +165,7 @@ final class BuyerMailRun
     /** @return array{params: array<string, string|bool>, attachmentName?: string, attachment?: string}|string why it cannot be sent yet */
     private function prepare(BuyerMail $mail, OrderSnapshot $order): array|string
     {
-        $params = [
-            'ORDER_NUMBER' => (string) ($order->reference ?? $order->localId),
-            'CUSTOMER_NAME' => (string) ($order->customer->name ?? $order->customer->company ?? ''),
-            'SHOP_NAME' => self::site('site_name'),
-        ];
+        $params = self::about($order);
 
         if ($mail->purpose === BuyerMail::PAYMENT_THANKS) {
             return ['params' => $params];
@@ -188,7 +190,7 @@ final class BuyerMailRun
             default => $due + ['INVOICE_NUMBER' => $document->number, 'PAID' => $mail->paid],
         };
 
-        $problem = 'NO_FILE_OR_LINK';
+        $problem = self::NO_FILE_OR_LINK;
 
         foreach (self::pdfs($document) as $pdf) {
             try {
@@ -215,6 +217,33 @@ final class BuyerMailRun
         $url = BuyerLink::opened($document->id, DB::table('afina_documents')->where('uuid', $document->id)->value(BuyerLink::COLUMN));
 
         return $url === null ? $problem : ['params' => ['DOCUMENT_URL' => $url] + $params];
+    }
+
+    /** @return array<string, string> the values every e-mail has */
+    private static function about(OrderSnapshot $order): array
+    {
+        return [
+            'ORDER_NUMBER' => (string) ($order->reference ?? $order->localId),
+            'CUSTOMER_NAME' => (string) ($order->customer->name ?? $order->customer->company ?? ''),
+            'SHOP_NAME' => self::site('site_name'),
+        ];
+    }
+
+    /** Asks the package of the document for its PDF. Not for one an erasure removed: it would bring the data back. */
+    private function askForFile(BuyerMail $mail): void
+    {
+        $sender = $this->senders->get($mail->provider);
+        $document = $sender instanceof ProvidesDocumentFile ? $this->documents->find($mail->occasion) : null;
+
+        if ($document === null || $document->restrictedAt !== null || array_filter($document->files, static fn (DocumentFile $file) => !$file->available()) !== []) {
+            return;
+        }
+
+        try {
+            $sender->provideFile($mail);
+        } catch (\Throwable $e) {
+            $this->warn('The package of a document could not be asked for its file.', $mail, $e);
+        }
     }
 
     /** @return list<DocumentFile> the PDF that is the document, then its renderings, the newest first */

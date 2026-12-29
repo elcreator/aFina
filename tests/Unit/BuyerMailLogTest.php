@@ -455,3 +455,19 @@ it('continues an update that stopped halfway, and lets each e-mail in once', fun
         ->and(DB::table(BuyerMails::TABLE)->insertOrIgnore(['uuid' => (string) Illuminate\Support\Str::uuid()] + $row))->toBe(0)
         ->and(Illuminate\Support\Facades\Schema::hasIndex(BuyerMails::TABLE, 'afina_buyer_mails_once'))->toBeFalse();
 });
+
+it('says why an e-mail about a cancelled order waits, also when it waits for the payment', function (bool $awaits) {
+    $this->mails->documentIssued(($this->document)(), afinaMailOrder(), awaitsPayment: $awaits);
+    Carbon::setTestNow(Carbon::now()->addMinutes(61));
+    $this->orders->orders['42'] = afinaMailOrder(more: ['status' => 9]);
+    ($this->run)();
+    $shown = afinaMcpCall(Tools\BuyerMailsTool::class, ['status' => 'waiting'])['data']['emails'][0];
+
+    expect($shown)->toMatchArray(['status' => 'waiting', 'reason' => 'order_cancelled', 'error_code' => null, 'can_send_again' => false])
+        ->and($shown['reason_text'])->toContain('cancelled or deleted');
+})->with([false, true]);
+
+it('warns a person that a buyer has an e-mail that was sent elsewhere', function () {
+    expect(BuyerMailReviews::warning(BuyerMail::SKIPPED, BuyerMail::SENT_ELSEWHERE))->toBe('ui_mail_again_sent')
+        ->and(BuyerMailReviews::warning(BuyerMail::SKIPPED, BuyerMail::HISTORY))->toBe('ui_mail_again_first');
+});

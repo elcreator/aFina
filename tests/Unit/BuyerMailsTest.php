@@ -778,3 +778,157 @@ it('is wired by the service provider, and refuses a second class for a provider 
             }
         }))->toThrow(InvalidArgumentException::class);
 });
+
+it('closes a waiting e-mail about a document somebody e-mailed without aFina', function (string $sender) {
+    afinaMailSettings(array_fill_keys(BuyerMail::PURPOSES, ['on' => true, 'sender' => $sender]));
+    $id = ($this->document)();
+    $mail = $this->mails->documentIssued($id, afinaMailOrder());
+    $told = $this->mails->documentIssued($id, afinaMailOrder(), sentElsewhere: true);
+
+    expect($mail->status)->toBe(BuyerMail::WAITING)
+        ->and($told)->toMatchObject(['id' => $mail->id, 'status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::SENT_ELSEWHERE, 'addressMasked' => null])
+        // Without the word again it stays closed.
+        ->and($this->mails->documentIssued($id, afinaMailOrder())->reason)->toBe(BuyerMail::SENT_ELSEWHERE)
+        // Told with the decision.
+        ->and($this->mails->documentIssued(($this->document)(), afinaMailOrder(), sentElsewhere: true))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::SENT_ELSEWHERE])
+        ->and($this->mails->documentIssued(($this->document)(), afinaMailOrder(), madeByPerson: true, sentElsewhere: true)->reason)->toBe(BuyerMail::MADE_BY_PERSON);
+})->with(['afina', 'service']);
+
+it('does not bring back an e-mail of a service that could not send, once it was sent elsewhere', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $id = ($this->document)();
+    $this->fakturoid->problem = 'PLAN_TOO_LOW';
+    expect($this->mails->documentIssued($id, afinaMailOrder())->status)->toBe(BuyerMail::FAILED);
+    $this->fakturoid->problem = null;
+
+    expect($this->mails->documentIssued($id, afinaMailOrder(), sentElsewhere: true)->reason)->toBe(BuyerMail::SENT_ELSEWHERE)
+        ->and($this->mails->documentIssued($id, afinaMailOrder())->status)->toBe(BuyerMail::SKIPPED);
+});
+
+it('sends again what was sent elsewhere when a person asks, whatever the package repeats', function () {
+    afinaMailSettings(array_fill_keys(BuyerMail::PURPOSES, ['on' => true, 'sender' => 'afina']));
+    $id = ($this->document)();
+    $mail = $this->mails->documentIssued($id, afinaMailOrder(), sentElsewhere: true);
+    $again = $this->mails->resend($mail->id, 'manager:7');
+    $this->mails->documentIssued($id, afinaMailOrder(), sentElsewhere: true);
+
+    expect($this->mails->find($again->id)->status)->toBe(BuyerMail::WAITING)
+        ->and($this->mails->claim($again->id, BuyerMail::AFINA, afinaMailOrder()))->not->toBeNull();
+});
+
+it('leaves a claimed, sent or unclear e-mail as it is, but does not try a claimed one again', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $claim = function (string $kind = LegalDocument::INVOICE): array {
+        $id = ($this->document)(['kind' => $kind]);
+
+        return [$id, $this->mails->claim($this->mails->documentIssued($id, afinaMailOrder())->id, 'fakturoid', afinaMailOrder())];
+    };
+    $tell = fn (string $id) => $this->mails->documentIssued($id, afinaMailOrder(), paid: true, sentElsewhere: true)->status;
+
+    [$id, $sent] = $claim();
+    expect($tell($id))->toBe(BuyerMail::SENDING);
+    $this->mails->sent($sent->id, $sent->token);
+    expect($tell($id))->toBe(BuyerMail::SENT)->and($this->mails->find($sent->id)->reason)->toBeNull();
+
+    [$id, $lost] = $claim();
+    $this->mails->unknown($lost->id, $lost->token);
+    expect($tell($id))->toBe(BuyerMail::UNCONFIRMED);
+
+    [$id, $busy] = $claim();
+    $tell($id);
+    expect($this->mails->refused($busy->id, $busy->token, 'BUSY', Carbon::now()->addMinutes(5)))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::SENT_ELSEWHERE]);
+
+    [$id, $proforma] = $claim(LegalDocument::ADVANCE_INVOICE);
+    expect($this->mails->documentIssued($id, afinaMailOrder(), paid: true)->status)->toBe(BuyerMail::SENDING);
+    $this->mails->refused($proforma->id, $proforma->token, 'BUSY', Carbon::now());
+    expect($this->mails->claim($proforma->id, 'fakturoid', afinaMailOrder()))->toBeNull()
+        ->and($this->mails->find($proforma->id)->reason)->toBe(BuyerMail::PAID_ALREADY);
+});
+
+it('sends nothing when the word comes right before the claim', function (array $word, string $reason) {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $id = ($this->document)(['kind' => LegalDocument::ADVANCE_INVOICE]);
+    $mail = $this->mails->documentIssued($id, afinaMailOrder());
+    $armed = true;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$armed, $id, $word) {
+        if ($armed && str_contains($sql, 'attempts + 1')) {
+            $armed = false;
+            afinaMailsOn()->documentIssued($id, afinaMailOrder(), ...$word);
+        }
+    });
+
+    expect($this->mails->claim($mail->id, 'fakturoid', afinaMailOrder()))->toBeNull()->and($armed)->toBeFalse()
+        ->and($this->mails->find($mail->id))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => $reason, 'attempts' => 0]);
+})->with([[['sentElsewhere' => true], BuyerMail::SENT_ELSEWHERE], [['paid' => true], BuyerMail::PAID_ALREADY]]);
+
+it('keeps the word when the e-mail is claimed while it is told', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $id = ($this->document)();
+    $mail = $this->mails->documentIssued($id, afinaMailOrder());
+    $claim = null;
+    $armed = true;
+    DB::connection()->beforeExecuting(function (string $sql, array $bindings) use (&$armed, &$claim, $mail) {
+        if ($armed && str_starts_with(strtolower($sql), 'update') && in_array(BuyerMail::SENT_ELSEWHERE, $bindings, true)) {
+            $armed = false;
+            $claim = afinaMailsOn()->claim($mail->id, 'fakturoid', afinaMailOrder());
+        }
+    });
+    $told = $this->mails->documentIssued($id, afinaMailOrder(), sentElsewhere: true);
+
+    expect($claim)->not->toBeNull()->and($told->status)->toBe(BuyerMail::SENDING)
+        ->and($this->mails->refused($claim->id, $claim->token, 'BUSY', Carbon::now()->addMinute())->reason)->toBe(BuyerMail::SENT_ELSEWHERE);
+});
+
+it('takes the word of the worker that lost the decision', function (array $word, string $reason) {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $id = ($this->document)(['kind' => LegalDocument::ADVANCE_INVOICE]);
+    $armed = true;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$armed, $id) {
+        if ($armed && str_starts_with(strtolower($sql), 'insert') && str_contains($sql, 'afina_buyer_mails')) {
+            $armed = false;
+            afinaMailsOn()->documentIssued($id, afinaMailOrder());
+        }
+    });
+
+    expect($this->mails->documentIssued($id, afinaMailOrder(), ...$word))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => $reason])
+        ->and($armed)->toBeFalse()->and(DB::table(BuyerMails::TABLE)->count())->toBe(1);
+})->with([[['sentElsewhere' => true], BuyerMail::SENT_ELSEWHERE], [['paid' => true], BuyerMail::PAID_ALREADY]]);
+
+it('does not ask for the money of a paid proforma, first or again', function () {
+    afinaMailSettings(array_fill_keys(BuyerMail::PURPOSES, ['on' => true, 'sender' => 'afina']));
+    $proforma = fn () => ($this->document)(['kind' => LegalDocument::ADVANCE_INVOICE]);
+    expect($this->mails->documentIssued($proforma(), afinaMailOrder(), paid: true))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::PAID_ALREADY]);
+
+    $id = $proforma();
+    $mail = $this->mails->documentIssued($id, afinaMailOrder());
+    $claim = $this->mails->claim($mail->id, BuyerMail::AFINA, afinaMailOrder());
+    $this->mails->sent($claim->id, $claim->token);
+    $again = $this->mails->resend($mail->id, 'manager:7');
+
+    expect($this->mails->documentIssued($id, afinaMailOrder(), paid: true)->status)->toBe(BuyerMail::SENT)
+        ->and($this->mails->find($again->id))->toMatchObject(['status' => BuyerMail::SKIPPED, 'reason' => BuyerMail::PAID_ALREADY])
+        ->and(fn () => $this->mails->resend($again->id, 'manager:7'))->toThrow(BuyerMailException::class, 'paid already')
+        ->and(BuyerMails::repeatable(($this->row)($again->id)))->toBeFalse();
+});
+
+it('does not send a proforma again that was told as paid while a person asked for it', function () {
+    afinaMailSettings(array_fill_keys(BuyerMail::PURPOSES, ['on' => true, 'sender' => 'afina']));
+    $id = ($this->document)(['kind' => LegalDocument::ADVANCE_INVOICE]);
+    $mail = $this->mails->documentIssued($id, afinaMailOrder(), backfill: true);
+    $again = $this->mails->resend($mail->id, 'manager:7');
+    // As when the word was written before the new row was committed.
+    DB::table(BuyerMails::TABLE)->where('uuid', $mail->id)->update(['paid_ts' => Carbon::now()->getTimestamp()]);
+
+    expect($this->mails->claim($again->id, BuyerMail::AFINA, afinaMailOrder()))->toBeNull()
+        ->and($this->mails->find($again->id)->reason)->toBe(BuyerMail::PAID_ALREADY);
+});
+
+it('keeps an erased e-mail erased whatever the package tells', function () {
+    afinaMailSettings(AFINA_MAILS_BY_SERVICE);
+    $id = ($this->document)(['kind' => LegalDocument::ADVANCE_INVOICE]);
+    $mail = $this->mails->documentIssued($id, afinaMailOrder());
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'dpo', 'request');
+
+    $this->mails->documentIssued($id, afinaMailOrder(), paid: true, sentElsewhere: true);
+    expect($this->mails->find($mail->id)->reason)->toBe(BuyerMail::ERASED);
+});
