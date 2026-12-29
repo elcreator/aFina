@@ -48,8 +48,11 @@ documents of an order when several are installed: [One invoicing service per ord
   The payload is thin: ids, links, statuses, the total, legal issue date and file metadata, never the recipient,
   the legal number or reasons.
 - **Retention and privacy.** On issue a document gets its retention basis and last day from
-  `documents.retention`: 10 years after the end of the year of the legal issue date for SK and CZ (the setting
-  names the provision of each), an open end elsewhere until configured. Ask your accountant which other periods apply.
+  `documents.retention`: 10 years after the end of the year the document relates to for SK and CZ (the setting
+  names the provision of each), an open end elsewhere until configured. That year is the one of the supply or the tax
+  point, whichever is later, else of the payment the document records, else of the issue date. A service period that ends
+  in a later year moves it later, and a credit note counts at least from its year of issue. Without an issue date the end
+  stays open. An invoice issued in January 2027 for December 2026 is kept until 31 December 2036. Ask your accountant which other periods apply.
   aFina deletes no document (`DocumentRetention::mayDelete()` is for whatever may
   later). A data subject erasure keeps the legal original, receipts and evidence (GDPR Art. 6(1)(c), 17(3)(b)),
   restricts the document (its files then need `afina_manage` too), blanks the recipient, the buyer's link, the checks and

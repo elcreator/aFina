@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Changed: how long a legal document is kept counts from the year it relates to, no longer from the year of issue: the later of supply and
+  tax point, else the payment it records, else the issue date. A service period that ends in a later year moves the end later, and a credit note counts at
+  least from its year of issue. An invoice issued in January 2027 for December 2026 is now kept until the end of 2036. aFina still deletes no document. **Upgrade:** run
+  migration `2027_02_05_000001_extend_afina_document_retention`; it moves the last day of recorded documents later where it came too early, and none earlier.
+  Each keeps the number of years it was recorded with, also when the setting was changed since. The new column
+  `retention_year` tells the year that counts, so the migration can be repeated.
 - Added: fewer e-mails to buyers that nobody needs. `BuyerMails::documentIssued(sentElsewhere: true)` closes a waiting e-mail about a document somebody e-mailed
   without aFina, and `paid: true` one about a proforma that is paid, which cannot be sent again either. A sender can answer `MailOutcome::notWanted()`, and a
   package that reports itself calls `BuyerMails::notWanted()`; the log shows such an e-mail as not sent, not as failed.

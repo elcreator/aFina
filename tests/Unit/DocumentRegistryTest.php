@@ -20,7 +20,9 @@ use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     afinaDocumentsBoot();
@@ -301,7 +303,7 @@ it('reads the documents of an order by shop and type, newest first, a page at a 
         ->and($queries->findByExternal('efaktura', '', 'live', 'live')->environment)->toBe('live');
 });
 
-it('computes the end of retention from the legal issue date in the issuer zone, never from UTC', function () {
+it('computes the end of retention from the legal dates in the issuer zone, never from UTC', function () {
     Carbon::setTestNow('2026-12-31 23:30:00'); // already 2027-01-01 in Bratislava
     $result = afinaDocRegistry()->record(afinaDocInvoice(dates: new DocumentDates('Europe/Bratislava', issue: '2027-01-01'), issuedAt: Carbon::now()));
 
@@ -319,6 +321,81 @@ it('keeps a Czech document to the end of the tenth year after its legal issue da
 
     expect($document->retainUntil)->toBe('2036-12-31')
         ->and($document->retentionBasis)->toContain('235/2004');
+});
+
+it('counts retention from the year a document relates to, not from the year of issue', function (string $jurisdiction, string $kind, array $dates, ?array $periods, string $until) {
+    $document = afinaDocRegistry()->record(afinaDocInvoice(kind: $kind, jurisdiction: $jurisdiction, dates: new DocumentDates('Europe/Bratislava', ...$dates),
+        servicePeriods: $periods))->document;
+
+    expect($document->retainUntil)->toBe($until);
+})->with([
+    'supplied the year before' => ['SK', 'invoice', ['issue' => '2027-01-10', 'supply' => '2026-12-31'], null, '2036-12-31'],
+    'supplied the year before, Czech' => ['CZ', 'invoice', ['issue' => '2027-01-10', 'supply' => '2026-12-31'], null, '2036-12-31'],
+    'supplied the year after' => ['SK', 'invoice', ['issue' => '2026-12-20', 'supply' => '2027-01-05'], null, '2037-12-31'],
+    'the later of supply and tax point' => ['CZ', 'invoice', ['issue' => '2027-01-10', 'supply' => '2026-12-31', 'taxPoint' => '2027-01-02'], null, '2037-12-31'],
+    'the payment of an advance' => ['SK', 'tax_invoice', ['issue' => '2027-01-10', 'payment' => '2026-12-30'], null, '2036-12-31'],
+    'a payment beside a supply counts for nothing' => ['SK', 'invoice', ['issue' => '2026-12-20', 'supply' => '2026-12-20', 'payment' => '2027-01-05'], null, '2036-12-31'],
+    'only an issue date' => ['SK', 'invoice', ['issue' => '2027-01-10'], null, '2037-12-31'],
+    'a credit note of an earlier supply' => ['SK', 'credit_note', ['issue' => '2027-01-10', 'supply' => '2026-06-01'], null, '2037-12-31'],
+    'a service into the next year' => ['SK', 'invoice', ['issue' => '2026-12-20', 'supply' => '2026-12-20'],
+        [new ServicePeriod('subscriptions', '1', start: '2026-12-20', end: '2027-12-19', endIncluded: true)], '2037-12-31'],
+    // 2026-12-31T23:00Z is midnight of 1 January in Bratislava.
+    'a service to local midnight of the new year' => ['SK', 'invoice', ['issue' => '2026-12-01', 'supply' => '2026-12-01'],
+        [new ServicePeriod('subscriptions', '1', end: '2026-12-31T23:00:00.000Z', endIncluded: false)], '2036-12-31'],
+    'the same end, not known to be excluded' => ['SK', 'invoice', ['issue' => '2026-12-01', 'supply' => '2026-12-01'],
+        [new ServicePeriod('subscriptions', '1', end: '2026-12-31T23:00:00.000Z')], '2037-12-31'],
+    'an open service' => ['SK', 'invoice', ['issue' => '2026-12-20', 'supply' => '2026-12-20'],
+        [new ServicePeriod('subscriptions', '1', start: '2027-01-01', end: ServicePeriod::OPEN)], '2037-12-31'],
+    'a service that ended before the supply shortens nothing' => ['SK', 'invoice', ['issue' => '2027-01-10', 'supply' => '2027-01-10'],
+        [new ServicePeriod('subscriptions', '1', start: '2026-01-01', end: '2026-12-31', endIncluded: true)], '2037-12-31'],
+]);
+
+it('moves a last day that came too early later, none earlier, and announces nothing', function () {
+    Illuminate\Container\Container::getInstance()['config']->set('cms.settings.aFina.documents', (require afinaPath('config/aFina.php'))['documents']);
+    $registry = afinaDocRegistry();
+    $record = static fn (string $id, array $dates, array $more = []) => $registry->record(afinaDocInvoice(...$more + ['externalId' => $id, 'number' => $id,
+        'dates' => new DocumentDates('Europe/Bratislava', ...$dates)]))->document->id;
+    $ids = [
+        'early' => $record('A1', ['issue' => '2026-12-20', 'supply' => '2027-01-05']),
+        'service' => $record('A2', ['issue' => '2026-12-20'], ['servicePeriods' => [new ServicePeriod('subscriptions', '1', start: '2026-12-20', end: '2027-12-19', endIncluded: true)]]),
+        'late' => $record('A3', ['issue' => '2027-01-10', 'supply' => '2026-12-31']),
+        'unreadable' => $record('A4', ['issue' => '2026-12-20', 'supply' => '2027-01-05']),
+        'open' => $record('A5', ['issue' => '2026-12-20', 'supply' => '2027-01-05'], ['jurisdiction' => 'PL']),
+        'other years' => $record('A6', ['issue' => '2026-12-20', 'supply' => '2027-01-05']),
+    ];
+    // As recorded before: from the year of issue, the last one while the setting said 12 years.
+    foreach (['early' => '2036-12-31', 'service' => '2036-12-31', 'late' => '2037-12-31', 'unreadable' => '2036-12-31', 'other years' => '2038-12-31'] as $key => $until) {
+        DB::table('afina_documents')->where('uuid', $ids[$key])->update(['retain_until' => $until, 'retention_year' => null]);
+    }
+    DB::table('afina_documents')->where('uuid', $ids['unreadable'])->update(['dates' => '{"time_zone":"Nowhere"}']);
+    $events = DB::table('afina_events')->count();
+    $ends = static fn () => array_map(static fn (string $id) => ($v = DB::table('afina_documents')->where('uuid', $id)->value('retain_until')) === null ? null : substr((string) $v, 0, 10), $ids);
+    $migration = require afinaPath('database/migrations/2027_02_05_000001_extend_afina_document_retention.php');
+    $expected = ['early' => '2037-12-31', 'service' => '2037-12-31', 'late' => '2037-12-31', 'unreadable' => '2036-12-31', 'open' => null, 'other years' => '2039-12-31'];
+    // Shortened since: what was recorded keeps its own number of years.
+    Illuminate\Container\Container::getInstance()['config']->set('cms.settings.aFina.documents.retention.SK.years', 5);
+
+    $migration->up();
+    expect($ends())->toBe($expected)->and(DB::table('afina_events')->count())->toBe($events);
+
+    // Run again, also after a run that stopped halfway, and beside a document recorded by the new code.
+    DB::table('afina_documents')->where('uuid', $ids['service'])->update(['retain_until' => '2036-12-31', 'retention_year' => null]);
+    $new = $record('A7', ['issue' => '2026-12-20', 'supply' => '2027-01-05']);
+    $migration->up();
+    $migration->up();
+    expect($ends())->toBe($expected)->and(substr((string) DB::table('afina_documents')->where('uuid', $new)->value('retain_until'), 0, 10))->toBe('2037-12-31');
+});
+
+it('counts from the issue date until the migration ran, which then moves the last day once', function () {
+    Schema::table('afina_documents', fn ($table) => $table->dropColumn('retention_year'));
+    $id = afinaDocRegistry()->record(afinaDocInvoice(dates: new DocumentDates('Europe/Bratislava', issue: '2026-12-20', supply: '2027-01-05')))->document->id;
+    $end = static fn () => substr((string) DB::table('afina_documents')->where('uuid', $id)->value('retain_until'), 0, 10);
+    expect($end())->toBe('2036-12-31');
+
+    $migration = require afinaPath('database/migrations/2027_02_05_000001_extend_afina_document_retention.php');
+    $migration->up();
+    $migration->up();
+    expect($end())->toBe('2037-12-31');
 });
 
 it('keeps the document JSON Schema and the PHP contract in step', function () {

@@ -283,7 +283,8 @@ return [
         'path' => 'afina/documents',
         // Largest file accepted, in bytes.
         'max_bytes' => 10485760,
-        // How long a document is kept: `years` after the end of the calendar year of its legal issue date,
+        // How long a document is kept: `years` after the end of the calendar year it relates to (its supply or
+        // tax point, else the payment it records, else its issue date; a service period can move it later),
         // per jurisdiction (ISO country) or per jurisdiction and kind (`SK.fiscal_receipt`), else `default`.
         // `years` null keeps it with no end date. The basis is recorded on each document.
         // LB-SK-VAT-76 and LB-CZ-VAT-35 in docs/legal-basis.md.

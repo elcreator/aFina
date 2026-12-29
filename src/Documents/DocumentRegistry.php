@@ -449,7 +449,11 @@ final class DocumentRegistry
 
         if ($dimension === DocumentStatus::LIFECYCLE && $report->status === DocumentStatus::ISSUED) {
             $document = $this->hydrate($row);
-            $retention = $this->retention->for($document->jurisdiction, $document->kind, $document->dates);
+            // Without the column the migration is still to come: it moves what counts from the issue date only.
+            $counted = property_exists($row, 'retention_year');
+            $dates = $counted || $document->dates === null ? $document->dates : new DocumentDates($document->dates->timeZone, $document->dates->issue);
+            $retention = $this->retention->for($document->jurisdiction, $document->kind, $dates, $counted ? $document->servicePeriods : null);
+            $counted && $update['retention_year'] = $dates === null ? null : DocumentRetention::yearOf($document->kind, $dates, $document->servicePeriods);
             $update += ['issued_at' => self::column($report->at), 'retention_basis' => $retention['basis'], 'retain_until' => $retention['until']];
         }
 
