@@ -731,7 +731,6 @@ return [
     'review_address_switch_on' => 'Require the address',
     'review_address_switch_on_confirm' => 'From now on the checkout refuses orders without a complete address. This cannot be switched off.',
     'address_field_country' => 'Country',
-    'address_field_country_help' => 'Two-letter code, such as SK',
     'address_field_street' => 'Street and number',
     'address_field_city' => 'City',
     'address_field_postcode' => 'Postal code',

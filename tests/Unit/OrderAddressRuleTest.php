@@ -366,6 +366,7 @@ it('asks for the postal code only where the country has one', function () {
     $complete = fn (array $inputs) => $this->reviews->resolveWithInputs($review->id, 'complete', 'manager:5', '', $inputs + ['street' => 'Main 1', 'city' => 'Dubai']);
 
     expect(array_column($review->actions[0]->inputs, 'required', 'key'))->toBe(['country' => true, 'street' => true, 'city' => true, 'postcode' => false])
+        ->and(array_column($review->actions[0]->inputs, 'type', 'key')['country'])->toBe('country')
         ->and($review->actions)->toHaveCount(1)
         ->and(fn () => $complete(['country' => 'somewhere']))->toThrow(ReviewException::class, 'two-letter code')
         ->and(fn () => $complete(['country' => 'Slovakia']))->toThrow(ReviewException::class, 'postcode');

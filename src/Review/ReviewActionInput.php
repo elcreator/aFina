@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Review;
 
+use Elcreator\aFina\Addresses\Countries;
 use Elcreator\aFina\Delivery\Remedy;
 
 /**
@@ -10,7 +11,7 @@ use Elcreator\aFina\Delivery\Remedy;
  */
 final readonly class ReviewActionInput
 {
-    public const TYPES = ['text', 'enum', 'date', 'bool', 'number'];
+    public const TYPES = ['text', 'enum', 'date', 'bool', 'number', 'country'];
     public const DEFAULT_MAX_LENGTH = 200;
     public const MAX_OPTIONS = 50;
     /** Digits before and after the point of a number. */
@@ -19,7 +20,7 @@ final readonly class ReviewActionInput
 
     /**
      * @param string $key same form as a review action key, starting with a letter
-     * @param string $type text|enum|date|bool|number
+     * @param string $type text|enum|date|bool|number|country; a country is chosen by name and comes back as its two-letter code
      * @param string $label a translation key of the package or plain text
      * @param list<string> $options the allowed values of an enum
      * @param string $help a hint (a translation key or plain text), empty for none
@@ -123,7 +124,7 @@ final readonly class ReviewActionInput
     }
 
     /**
-     * Checks and normalises a submitted value: text, enum, date and number come back as strings, bool as bool.
+     * Checks and normalises a submitted value: text, enum, date, number and country come back as strings, bool as bool.
      * The message never repeats the value.
      *
      * @throws \InvalidArgumentException
@@ -162,6 +163,7 @@ final readonly class ReviewActionInput
             'enum' => in_array($value, $this->options, true) ? $value : throw new \InvalidArgumentException("{$this->key} is one of: " . implode(', ', $this->options) . '.'),
             'date' => self::realDate($value) ? $value : throw new \InvalidArgumentException("{$this->key} is a real date as YYYY-MM-DD."),
             'number' => $this->number($value),
+            'country' => Countries::code($value) ?? throw new \InvalidArgumentException("{$this->key} is a two-letter country code such as SK, or the name of one country."),
             default => mb_strlen($value) <= $this->maxLength ? $value : throw new \InvalidArgumentException("{$this->key} is at most {$this->maxLength} characters."),
         };
     }

@@ -313,3 +313,14 @@ it('keeps a long translation key readable and still masks a token in plain text'
     expect([$row['label'], $row['confirm'], $row['inputs'][0]['label'], $row['inputs'][0]['help']])->toBe([$key, $key, $key, $key])
         ->and([$plain['label'], $plain['confirm'], $plain['inputs'][0]['label'], $plain['inputs'][0]['help']])->each->toBe('Use ********');
 });
+
+it('offers the countries by name and hands over the code', function () {
+    $input = new ReviewActionInput('country', 'country', 'Country', true);
+    $this->source->actions = [new ReviewAction('move', 'Move', inputs: [$input])];
+    $html = (string) afinaManagerGet(['tab' => 'reviews', 'source' => 'inputs'])->getContent();
+
+    expect($html)->toMatch('~<select name="inputs\[country\]"\s+required[^>]*>\s*<option value=""></option>~')->toContain('<option value="SK">Slovakia</option>', '<option value="AE">')
+        ->and($input->validate('sk'))->toBe('SK')->and($input->validate('Slovakia'))->toBe('SK')
+        ->and(fn () => $input->validate('XX'))->toThrow(InvalidArgumentException::class, 'two-letter country code')
+        ->and(fn () => $input->validate(''))->toThrow(InvalidArgumentException::class, 'required');
+});

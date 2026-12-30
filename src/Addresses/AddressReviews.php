@@ -277,9 +277,8 @@ final class AddressReviews implements ResolvesWithActionInputs
             // Not known yet whether the country has postal codes.
             $optional = in_array(AddressCheck::COUNTRY, $missing, true) && !in_array(AddressCheck::POSTCODE, $missing, true) ? [AddressCheck::POSTCODE] : [];
             $actions[] = new ReviewAction(self::COMPLETE, 'aFina::global.review_address_complete', inputs: array_map(
-                static fn (string $field) => new ReviewActionInput($field, 'text', 'aFina::global.address_field_' . $field, !in_array($field, $optional, true),
+                static fn (string $field) => new ReviewActionInput($field, $field === AddressCheck::COUNTRY ? 'country' : 'text', 'aFina::global.address_field_' . $field, !in_array($field, $optional, true),
                     help: match ($field) {
-                        AddressCheck::COUNTRY => 'aFina::global.address_field_country_help',
                         AddressCheck::POSTCODE => 'aFina::global.address_field_postcode_help',
                         default => '',
                     }),
