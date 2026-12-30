@@ -142,7 +142,8 @@ When a review is a choice between named decisions, or must not close without one
 
 - An action may ask the operator for values first: `new ReviewAction(..., inputs: [...])` takes up to 8 `ReviewActionInput`
   (or arrays with `key`, which starts with a letter, `type`, `label`, `required`, `options`, `help`, `max_length`). Types are `text` (no control
-  characters, 200 characters unless `max_length`), `enum` (one of `options`), `date` (a real `YYYY-MM-DD`), `bool` and `number`
+  characters, 200 characters unless `max_length`), `enum` (one of `options`), `date` (a real `YYYY-MM-DD`), `country` (a list of
+  countries by name; the value is the two-letter code), `bool` and `number`
   ([below](#previews-tables-and-notices)).
   Implement `Review\ResolvesWithActionInputs` too: aFina then calls `resolveWithInputs($id, $action, $actor, $reason, $inputs)`
   for actions that declare inputs (`resolveWith()` still serves the others). `$inputs` holds only the declared keys that

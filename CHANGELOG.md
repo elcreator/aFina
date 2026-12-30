@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: the country in the review *Address of an order* is chosen from a list instead of typed as a code. Packages can use the same field in their review
+  actions: `ReviewActionInput` has the type `country`.
 - Changed: how long a legal document is kept counts from the year it relates to, no longer from the year of issue: the later of supply and
   tax point, else the payment it records, else the issue date. A service period that ends in a later year moves the end later, and a credit note counts at
   least from its year of issue. An invoice issued in January 2027 for December 2026 is now kept until the end of 2036. aFina still deletes no document. **Upgrade:** run

@@ -16,6 +16,11 @@
                     <option value=""></option>
                     @foreach($in['options'] as $option)<option value="{{ $option }}"{{ $value === $option ? ' selected' : '' }}>{{ $option }}</option>@endforeach
                 </select>
+            @elseif($in['type'] === 'country')
+                <select name="inputs[{{ $in['key'] }}]" @required($in['required'])>
+                    <option value=""></option>
+                    @foreach(\Elcreator\aFina\Addresses\Countries::names($ui->locale()) as $code => $country)<option value="{{ $code }}"{{ $value === $code ? ' selected' : '' }}>{{ $country }}</option>@endforeach
+                </select>
             @elseif($in['type'] === 'number')
                 <input type="text" inputmode="decimal" name="inputs[{{ $in['key'] }}]" value="{{ $value }}" maxlength="40" @required($in['required'])>
             @else
