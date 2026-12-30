@@ -15,7 +15,7 @@ final readonly class AdoptionTarget
 {
     /**
      * @param string $organization the organization the invoice lives in, '' when the service has none
-     * @param int|null $dueMinor what the order owes in total in $currency; null when unknown
+     * @param int|null $dueMinor what the order owes in total in $currency, before promotional vouchers used on it (aFina takes them off); null when unknown
      * @param ExternalIdentity|null $binding the service's invoice the movement was applied to
      * @param string $label how a person recognises it, such as the invoice number; no personal data
      */

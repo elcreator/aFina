@@ -23,7 +23,7 @@ A package reads the service's own record of a payment, a credit or a write-off a
   cannot read, with where the proof is (a bank statement line). A paid status or a lower balance is no movement: without
   the service's id of the payment there is nothing to adopt.
 - **Candidates**: the orders it may belong to, each an `AdoptionTarget` with its organization, currency, what the order
-  owes in total (`dueMinor`, `null` when unknown) and the service's invoice the movement was applied to (`binding`).
+  owes in total (`dueMinor`, before promotional vouchers used on it, `null` when unknown) and the service's invoice the movement was applied to (`binding`).
 
 - **Reference** (optional): the payer's or bank's reference the service shows, such as a statement line or a variable
   symbol. It recognises a payment a person recorded in the shop before (see [Recorded in the shop first](#recorded-in-the-shop-first)).
@@ -80,7 +80,7 @@ aFina adopts a movement by itself only when all of this holds:
    orders, in the same amount and currency, still has an unknown outcome.
 2. Exactly one candidate is in the same environment, organization and currency.
 3. aFina's references bind the invoice it was applied to to that order.
-4. It is exactly what the order still owes: the total less the payments of the order in Finance (captured less
+4. It is exactly what the order still owes: the total less the promotional vouchers used on it, the payments of the order in Finance (captured less
    refunded), the credits and write-offs adopted, and payments the customer submitted that are on their way. A
    package that lets customers pay in parts says `partialAllowed`, and then a smaller amount is adopted too.
 
@@ -395,14 +395,17 @@ What this means for a package:
 
 `ExternalMoneyLedger::position()` gives a `MoneyPosition` of an order in one currency, with each part apart:
 
-- `cashMinor`: captured less refunded by every Finance payment of the order, adopted ones included;
+- `cashMinor`: captured less refunded by every Finance payment of the order, adopted ones included, those of `discountMinor` left out;
 - `pendingMinor`: payments submitted and not captured yet, `null` when unknown;
 - `cashWithdrawnMinor`: adopted payments the service reversed or took off the invoice since, less what Finance has
   refunded of them (a refund already left `cashMinor`);
 - `creditMinor` and `writeOffMinor`: what the service applied;
+- `discountMinor`: captured less refunded by the payments with the role `discount` (a promotional voucher, see
+  [Treatment](payment-events.md#treatment)), also when a person decided that later. It is not money of the order: it
+  lowers what the order owes. A payment whose treatment nobody decided yet counts as `cashMinor`;
 - `openMinor`: what the order still owes, `null` when its total is unknown.
 
-Money received, credit applied and written off are never added into one paid figure.
+Money received, discounts, credit applied and written off are never added into one paid figure.
 
 ## Origins
 

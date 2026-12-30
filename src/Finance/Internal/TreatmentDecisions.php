@@ -254,6 +254,31 @@ final class TreatmentDecisions
         return $found;
     }
 
+    /**
+     * @internal Whether the money of a payment lowers the price of its order (role `discount`) by the treatment in force now,
+     * for External\ExternalMoneyLedger. Call it with the payment read under the lock of its order's money.
+     *
+     * @param object $payment an afina_payments row: id, connection_id, provider, account_key, environment, remote_payment_id
+     */
+    public static function isDiscount(object $payment): bool
+    {
+        if ($payment->connection_id !== '' || $payment->remote_payment_id === null) {
+            return false;
+        }
+
+        // A capture never changes, so a plain read is right once it finds the row; an older snapshot (MySQL) may miss it.
+        $find = static fn (bool $lock) => TransactionJournal::findFor($payment, (string) $payment->remote_payment_id, FactKind::CAPTURE, $lock);
+        $captured = self::captured(($find(false) ?? $find(true))?->metadata);
+
+        if ($captured?->role !== CaptureTreatment::REVIEW || !self::installed()) {
+            return $captured?->role === CaptureTreatment::DISCOUNT;
+        }
+
+        $decided = DB::table(self::TABLE)->where('payment_id', $payment->id)->sharedLock()->value('voucher_treatment');
+
+        return $decided !== null && self::role((string) $decided) === CaptureTreatment::DISCOUNT;
+    }
+
     /** What the source said when it took the money. */
     public static function captured(mixed $metadata): ?CaptureTreatment
     {

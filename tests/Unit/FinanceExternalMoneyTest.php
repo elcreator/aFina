@@ -354,6 +354,69 @@ it('holds a partial payment unless the package allows parts, then adds the parts
         ->and(afinaExtCounts()['payments'])->toBe(2);
 });
 
+/** A voucher used on order 813. */
+function afinaExtVoucher(int $amount, string $role, string $voucherTreatment, string $reference = 'use-1'): string
+{
+    return DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(new Elcreator\aFina\Finance\Internal\InternalCapture(
+        'giftcard', $reference, new Money($amount, 'EUR'), 'test', 'final', 'scommerce', '813',
+        treatment: new Elcreator\aFina\Finance\Internal\CaptureTreatment($role, $voucherTreatment, $reference))))->paymentId;
+}
+
+function afinaExtParts(?int $due = 10000): array
+{
+    $position = afinaExtPosition('813', $due);
+
+    return [$position->cashMinor, $position->discountMinor, $position->openMinor, $position->settledMinor()];
+}
+
+it('counts a promotional voucher as a lower price and not as money: the rest is adopted, more is an excess', function (int $paid, bool $parts, string $status, ?string $code) {
+    afinaExtVoucher(4000, 'discount', 'promotional');
+    $before = afinaExtParts();
+    $result = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money($paid, 'EUR'), 'partialAllowed' => $parts]));
+
+    expect($before)->toBe([0, 4000, 6000, 4000])
+        ->and(afinaExtParts(null))->toBe([$status === AdoptionResult::ADOPTED ? $paid : 0, 4000, null, $status === AdoptionResult::ADOPTED ? $paid + 4000 : 4000])
+        ->and([$result->status, $result->code])->toBe([$status, $code]);
+})->with([
+    'the rest' => [6000, false, AdoptionResult::ADOPTED, null],
+    'the whole total' => [10000, true, AdoptionResult::REVIEW, ExternalMoneyLedger::EXCESS],
+    'a part' => [2000, false, AdoptionResult::REVIEW, ExternalMoneyLedger::PARTIAL],
+]);
+
+it('counts a voucher of unknown treatment as money until somebody decides, then by the decision, with the same amount open', function (string $decided, array $after) {
+    $payment = afinaExtVoucher(4000, 'review', 'unknown');
+    $before = afinaExtParts();
+    $decide = static fn () => app(Elcreator\aFina\Finance\Internal\TreatmentDecisions::class)->decide($payment, $decided, 'person', 'manager:5');
+
+    try {
+        DB::transaction(static function () use ($decide) {
+            $decide();
+            throw new RuntimeException('stopped');
+        });
+    } catch (RuntimeException) {
+    }
+
+    $interrupted = afinaExtParts();
+    $decide();
+    $decide();
+
+    expect($before)->toBe([4000, 0, 6000, 4000])
+        ->and($interrupted)->toBe($before)
+        ->and(afinaExtParts())->toBe($after);
+})->with([
+    'promotional' => ['promotional', [0, 4000, 6000, 4000]],
+    'multi-purpose' => ['multi_purpose', [4000, 0, 6000, 4000]],
+]);
+
+it('counts what a refund left of a promotional voucher, beside a voucher that was paid for', function () {
+    afinaExtVoucher(4000, 'discount', 'promotional');
+    afinaExtVoucher(1000, 'payment', 'multi_purpose', 'use-2');
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+        'giftcard', 'back-1', 'use-1', new Money(1500, 'EUR'))));
+
+    expect(afinaExtParts())->toBe([1000, 2500, 6500, 3500]);
+});
+
 it('keeps a partial credit apart from cash and never makes it a payment', function () {
     $credit = afinaExtLedger()->observe(afinaExtMovement(['kind' => ExternalMovement::CREDIT, 'remoteId' => 'cn-1', 'money' => new Money(2500, 'EUR'),
         'partialAllowed' => true, 'source' => 'unregistered_pkg']));

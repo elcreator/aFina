@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: a promotional voucher used on an order is no longer counted as money of the order (`MoneyPosition::$cashMinor`). It is told apart as `$discountMinor` and lowers what
+  the order owes, so which payments of the accounting service are adopted stays the same.
 - Fixed: a payment recorded in the shop whose export the accounting service refused no longer counts as sent there (`ExternalOrigins::crossed()`). The
   service's copy of it is linked to it by its reference, or waits for a person as *recorded already*; before, it was held as an excess, or counted as new money while the
   order owed more. A payment already waiting is checked again when its package reports it next.
