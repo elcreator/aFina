@@ -121,6 +121,11 @@ final class ExternalMoneyLedger
      * credit or write-off only stops counting for the order.
      */
     public const TAKE_OUT = 'take_out';
+    /**
+     * An adopted payment the service lowered is refunded in Finance down to what the service shows now, and still counts for
+     * its order. Input `amount`: what the person confirmed, as amountText() writes difference(). For people only.
+     */
+    public const TAKE_DIFFERENCE = 'take_difference';
 
     public function __construct(
         private InternalPayments $payments,
@@ -145,6 +150,9 @@ final class ExternalMoneyLedger
 
     /** Whether the rows and events tell where their times come from (migration 2027_01_17_000003); only a yes is remembered. */
     private bool $sourced = false;
+
+    /** Whether the events name the refund of a take-out (migration 2027_02_07_000001); only a yes is remembered. */
+    private bool $traced = false;
 
     /** Whether the columns of the bindings exist (migration 2027_01_14_000001); only a yes is remembered. */
     private bool $bindings = false;
@@ -502,7 +510,7 @@ final class ExternalMoneyLedger
      * refused, and so is an adoption when the order's money changed since (the review is updated instead).
      * Once a decision is committed, SoftEvents::EXTERNAL_MONEY_DECIDED tells the package of the movement's source.
      *
-     * @param array<string, string|bool> $inputs `target`: the key of the chosen order for self::ADOPT
+     * @param array<string, string|bool> $inputs `target`: the key of the chosen order for self::ADOPT; `amount`: see self::TAKE_DIFFERENCE
      *
      * @throws ReviewException
      */
@@ -547,6 +555,17 @@ final class ExternalMoneyLedger
 
             if ($action === self::TAKE_OUT) {
                 return $this->takeOut($row, $actor, $reason);
+            }
+
+            if ($action === self::TAKE_DIFFERENCE) {
+                $difference = $this->difference($row, true);
+
+                // A refund in Finance does not raise the revision, so the confirmed amount is compared under the locks.
+                if ($difference === null || ($inputs['amount'] ?? null) !== self::amountText($difference)) {
+                    throw new ReviewException('Confirm the amount the review shows now; it is not the one given.');
+                }
+
+                return $this->takeDifference($row, $difference, $actor, $reason);
             }
 
             if ($action === self::SETTLED) {
@@ -744,8 +763,8 @@ final class ExternalMoneyLedger
     }
 
     /**
-     * @param bool $takesOut the adopted payment is a capture of the movement's source that Finance still holds, or the
-     *        credit or write-off still counts
+     * @param bool $takesOut the adopted payment is a capture of the movement's source that Finance still holds (of a
+     *        lowered one: more than the service shows), or the credit or write-off still counts
      *
      * @return list<string>
      */
@@ -753,6 +772,7 @@ final class ExternalMoneyLedger
     {
         return match (true) {
             $takesOut && in_array($code, self::TAKES_OUT, true) => [self::TAKE_OUT, self::SETTLED],
+            $takesOut && $code === self::CASH_CHANGED => [self::TAKE_DIFFERENCE, self::SETTLED],
             $code === self::UNBOUND || in_array($code, self::CASH, true) => [self::SETTLED],
             $code === self::RECORDED => [self::SAME, self::ADOPT, self::DECLINE],
             default => [...($hasCandidates ? [self::ADOPT] : []), self::DECLINE],
@@ -771,9 +791,23 @@ final class ExternalMoneyLedger
         return self::actionsOf((string) $row->code, $this->candidates($row) !== [], $this->takeOutMinor($row, $lock) > 0);
     }
 
+    /** What self::TAKE_DIFFERENCE would refund of a lowered payment now; null when there is nothing to take. */
+    public function difference(object $row, bool $lock = false): ?Money
+    {
+        $minor = $row->code === self::CASH_CHANGED ? $this->takeOutMinor($row, $lock) : 0;
+
+        return $minor > 0 ? new Money($minor, (string) $row->currency) : null;
+    }
+
+    public static function amountText(Money $money): string
+    {
+        return $money->toDecimalString() . ' ' . $money->currency;
+    }
+
     /**
      * What taking a withdrawn or unbound payment out of Finance refunds: the part of its capture Finance still holds; for
-     * an unbound credit or write-off, what counts for the order. 0 for any other movement, and for a payment that is no
+     * an unbound credit or write-off, what counts for the order; for a lowered payment, what Finance holds above the amount
+     * shown now, so a refund booked for the same change is not taken twice. 0 for any other movement, and for a payment that is no
      * capture of the movement's source, such as a linked receipt of the shop.
      */
     private function takeOutMinor(object $row, bool $lock): int
@@ -782,7 +816,9 @@ final class ExternalMoneyLedger
             return $row->code === self::UNBOUND ? (int) $row->applied_minor : 0;
         }
 
-        if (!in_array($row->code, self::TAKES_OUT, true) || $row->payment_uuid === null
+        $lowered = $row->code === self::CASH_CHANGED;
+
+        if ((!$lowered && !in_array($row->code, self::TAKES_OUT, true)) || $row->payment_uuid === null || ($lowered && !$this->traced())
             || !DB::connection()->getSchemaBuilder()->hasTable('afina_payments')) {
             return 0;
         }
@@ -794,7 +830,9 @@ final class ExternalMoneyLedger
             return 0;
         }
 
-        return max(0, min((int) $row->applied_minor, (int) $payment->captured_minor - (int) $payment->refunded_minor));
+        $held = min((int) $row->applied_minor, (int) $payment->captured_minor - (int) $payment->refunded_minor);
+
+        return max(0, $lowered ? $held - (int) $row->amount_minor : $held);
     }
 
     /**
@@ -806,26 +844,51 @@ final class ExternalMoneyLedger
     {
         $unbound = $row->code === self::UNBOUND;
 
-        if ($row->kind === ExternalMovement::PAYMENT) {
-            $payment = DB::table('afina_payments')->where('uuid', $row->payment_uuid)->lockForUpdate()->first();
-            $amount = $this->takeOutMinor($row, true);
+        $refund = $row->kind !== ExternalMovement::PAYMENT ? null : $this->refundOut($row, new Money($this->takeOutMinor($row, true), (string) $row->currency),
+            'external:' . $row->identity_key . ':out:' . $row->payment_uuid, $unbound ? 'unbound' : (string) $row->state, $actor);
 
-            try {
-                // A fixed reason: the person's own words stay in the ledger's event, not in a payload sent to consumers.
-                $this->payments->refund(new InternalRefund((string) $row->source, 'external:' . $row->identity_key . ':out:' . $row->payment_uuid,
-                    (string) $payment->remote_payment_id, new Money($amount, (string) $row->currency), 'external_money_' . ($unbound ? 'unbound' : $row->state), null, null,
-                    substr($actor, 0, 64), 'external:' . $row->uuid));
-            } catch (FinanceException $e) {
-                throw new ReviewException('Finance could not take the payment out: ' . $e->getMessage());
-            }
-        }
-
-        $this->event($row, 'taken_out', (int) $row->amount_minor, -(int) $row->applied_minor, null, $actor, $reason);
+        $this->event($row, 'taken_out', (int) $row->amount_minor, -(int) $row->applied_minor, null, $actor, $reason, refund: $refund);
         $this->update($row, ['applied_minor' => 0, 'commerce_source' => null, 'order_local_type' => null, 'order_local_id' => null, 'payment_uuid' => null]
             // Still on the invoice that is no order's: it stays off until that one, or another, is bound to an order.
             + ($unbound ? ['state' => self::DEALLOCATED, 'bound_through' => null] : $this->through(null)) + $this->closed());
 
         return $this->result(AdoptionResult::CHANGED, $this->reload($row));
+    }
+
+    /**
+     * Refunds the part of a lowered payment the service does not show any more. The payment stays adopted for its order at the
+     * amount shown, so a later change is compared with that.
+     */
+    private function takeDifference(object $row, Money $difference, string $actor, ?string $reason): AdoptionResult
+    {
+        // The revision grows with every review, so each lowering has a refund of its own.
+        $refund = $this->refundOut($row, $difference, "external:{$row->identity_key}:less:{$row->payment_uuid}:{$row->revision}", 'changed', $actor);
+        $amount = (int) $row->amount_minor;
+        // Not `taken_out`: adopt() counts those, and this capture still stands.
+        $this->event($row, 'lowered', $amount, $amount - (int) $row->applied_minor, null, $actor, $reason, refund: $refund);
+        // Only the amount is decided: another day the review named is asked about on its own.
+        $day = $this->dated() ? $this->shownDay($row) : null;
+        $asks = $day !== null && $day !== $this->dayOf($row, 'occurred') && $day !== $this->dayOf($row, 'settled');
+        $this->update($row, ['applied_minor' => $amount] + ($asks ? $this->opened($row, self::CASH_REDATED) : $this->closed()));
+
+        return $this->result(AdoptionResult::CHANGED, $this->reload($row));
+    }
+
+    /** Refunds a part of the movement's capture in Finance, for good; returns the refund's id. */
+    private function refundOut(object $row, Money $money, string $reference, string $why, string $actor): string
+    {
+        $payment = DB::table('afina_payments')->where('uuid', $row->payment_uuid)->lockForUpdate()->first();
+
+        try {
+            // A fixed reason: the person's own words stay in the ledger's event, not in a payload sent to consumers.
+            $refund = $this->payments->refund(new InternalRefund((string) $row->source, $reference, (string) $payment->remote_payment_id, $money,
+                'external_money_' . $why, null, null, substr($actor, 0, 64), 'external:' . $row->uuid));
+        } catch (FinanceException $e) {
+            throw new ReviewException('Finance could not take the payment out: ' . $e->getMessage());
+        }
+
+        // Every take-out has a reference of its own, so this refund is somebody else's and took nothing out now.
+        return $refund->duplicate() ? throw new ReviewException('Finance has another refund under the reference of this take-out.') : $refund->refundId;
     }
 
     /** @return list<AdoptionTarget> */
@@ -1691,9 +1754,12 @@ final class ExternalMoneyLedger
         }
     }
 
-    /** @param ExternalMovement|null $of the report the event records, for its time; without one the event has the time shown last */
+    /**
+     * @param ExternalMovement|null $of the report the event records, for its time; without one the event has the time shown last
+     * @param string|null $refund the Finance refund the ledger made with it, see MirroredRefunds
+     */
     private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null,
-        ?ExternalMovement $of = null): void
+        ?ExternalMovement $of = null, ?string $refund = null): void
     {
         $at = $of === null ? null : $this->timeOf($of, self::zoneOf($row));
 
@@ -1727,7 +1793,7 @@ final class ExternalMoneyLedger
             'actor' => $actor === null ? null : substr($actor, 0, 64),
             'reason' => $reason,
             'created_at' => Carbon::now(),
-        ] + ($this->dated() ? ['occurred_at' => $at === null ? $this->shownAt($row) : self::stored($at)]
+        ] + ($refund !== null && $this->traced() ? ['refund_uuid' => $refund] : []) + ($this->dated() ? ['occurred_at' => $at === null ? $this->shownAt($row) : self::stored($at)]
             + $this->origin('occurred_from', $at === null ? $this->shownFrom($row) : self::fromOf($of)) : []));
 
         if ($counted) {
@@ -1747,6 +1813,11 @@ final class ExternalMoneyLedger
     private function dated(): bool
     {
         return $this->dated = $this->dated || DB::getSchemaBuilder()->hasColumns(self::TABLE, ['reported_occurred_at', 'settled_occurred_at']);
+    }
+
+    private function traced(): bool
+    {
+        return $this->traced = $this->traced || MirroredRefunds::installed(DB::connection());
     }
 
     private function zoned(): bool
