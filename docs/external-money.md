@@ -23,7 +23,7 @@ A package reads the service's own record of a payment, a credit or a write-off a
   cannot read, with where the proof is (a bank statement line). A paid status or a lower balance is no movement: without
   the service's id of the payment there is nothing to adopt.
 - **Candidates**: the orders it may belong to, each an `AdoptionTarget` with its organization, currency, what the order
-  owes in total (`dueMinor`, `null` when unknown) and the service's invoice the movement was applied to (`binding`).
+  owes in total (`dueMinor`, before promotional vouchers used on it, `null` when unknown) and the service's invoice the movement was applied to (`binding`).
 
 - **Reference** (optional): the payer's or bank's reference the service shows, such as a statement line or a variable
   symbol. It recognises a payment a person recorded in the shop before (see [Recorded in the shop first](#recorded-in-the-shop-first)).
@@ -80,7 +80,7 @@ aFina adopts a movement by itself only when all of this holds:
    orders, in the same amount and currency, still has an unknown outcome.
 2. Exactly one candidate is in the same environment, organization and currency.
 3. aFina's references bind the invoice it was applied to to that order.
-4. It is exactly what the order still owes: the total less the payments of the order in Finance (captured less
+4. It is exactly what the order still owes: the total less the promotional vouchers used on it, the payments of the order in Finance (captured less
    refunded), the credits and write-offs adopted, and payments the customer submitted that are on their way. A
    package that lets customers pay in parts says `partialAllowed`, and then a smaller amount is adopted too.
 
@@ -100,7 +100,8 @@ its row is filled then.
 A cashier can record a transfer or cash in the shop, and the accountant can book the same money in the service later.
 Before anything else is decided for a payment, also a part of what the order owes, aFina looks for the payments of the
 order that captured that very amount (a refund since is a movement of its own) that a package recognises as recorded by a person (a receipt of the shop), which no
-movement of the connection stands for yet and which never crossed to or from it:
+movement of the connection stands for yet and which did not cross to or from it (an export that failed did not cross, one with an open outcome
+may have):
 
 - when exactly one of them has the same reference (spaces and case ignored) it is that payment: it is linked to it with the event `matched`, no
   money is added (`AdoptionResult::MATCHED`), and the payment is recorded as coming from the connection, so an exporter
@@ -394,14 +395,17 @@ What this means for a package:
 
 `ExternalMoneyLedger::position()` gives a `MoneyPosition` of an order in one currency, with each part apart:
 
-- `cashMinor`: captured less refunded by every Finance payment of the order, adopted ones included;
+- `cashMinor`: captured less refunded by every Finance payment of the order, adopted ones included, those of `discountMinor` left out;
 - `pendingMinor`: payments submitted and not captured yet, `null` when unknown;
 - `cashWithdrawnMinor`: adopted payments the service reversed or took off the invoice since, less what Finance has
   refunded of them (a refund already left `cashMinor`);
 - `creditMinor` and `writeOffMinor`: what the service applied;
+- `discountMinor`: captured less refunded by the payments with the role `discount` (a promotional voucher, see
+  [Treatment](payment-events.md#treatment)), also when a person decided that later. It is not money of the order: it
+  lowers what the order owes. A payment whose treatment nobody decided yet counts as `cashMinor`;
 - `openMinor`: what the order still owes, `null` when its total is unknown.
 
-Money received, credit applied and written off are never added into one paid figure.
+Money received, discounts, credit applied and written off are never added into one paid figure.
 
 ## Origins
 
@@ -417,9 +421,14 @@ Money received, credit applied and written off are never added into one paid fig
 - A payment adopted from a connection is recorded as coming from there. Before an exporter sends a captured payment, it
   asks `mayExport()` with its connection and the payment's id: a payment adopted from that connection is not sent back.
   `adoptedFrom()` names the connection.
-- Before the migration, the export calls do nothing and the questions answer as if nothing crossed. Two calls refuse
-  instead, because what they record cannot wait: an export to several orders (`exporting()` with more than one
-  allocation) before the allocations table exists, and an adoption by the ledger before the origins table exists.
+- `crossed()` tells whether a payment went either way or may have: adopted from the connection, exported there, or
+  exported with an open outcome. A failed export does not count. When the service refused a receipt because the invoice
+  was paid already, the bank payment that paid it is therefore linked to the receipt or waits as
+  `EXTERNAL_MONEY_RECORDED`, and is not held as an excess.
+- Before the migration made the origins table, `exporting()`, `exported()` and an adoption by the ledger throw a
+  `FinanceException`: without its origin, the service's copy of an export could be adopted as new money. A package calls
+  `exporting()` before it sends, so nothing is sent. An export to several orders also needs the allocations table.
+  `failed()` does nothing then, and the questions answer as if nothing crossed.
 
 ## What is not covered
 

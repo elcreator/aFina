@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Changed: a promotional voucher used on an order is no longer counted as money of the order (`MoneyPosition::$cashMinor`). It is told apart as `$discountMinor` and lowers what
+  the order owes, so which payments of the accounting service are adopted stays the same.
+- Fixed: a payment recorded in the shop whose export the accounting service refused no longer counts as sent there (`ExternalOrigins::crossed()`). The
+  service's copy of it is linked to it by its reference, or waits for a person as *recorded already*; before, it was held as an excess, or counted as new money while the
+  order owed more. A payment already waiting is checked again when its package reports it next.
+- Changed: `ExternalOrigins::exporting()` and `exported()` throw for one order too when their table does not exist, instead of doing nothing: an export without its origin could be
+  taken back as new money. **Upgrade:** run the aFina migrations before the workers start again; until then a package that does not check the table itself sends no
+  payments to the accounting service.
 - Changed: the country in the review *Address of an order* is chosen from a list instead of typed as a code. Packages can use the same field in their review
   actions: `ReviewActionInput` has the type `country`.
 - Changed: how long a legal document is kept counts from the year it relates to, no longer from the year of issue: the later of supply and

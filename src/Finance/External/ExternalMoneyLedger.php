@@ -9,6 +9,7 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Internal\TreatmentDecisions;
 use Elcreator\aFina\Finance\Internal\InternalRefund;
 use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
@@ -683,7 +684,7 @@ final class ExternalMoneyLedger
     private function read(OrderIdentity $order, string $currency, ?int $dueMinor): MoneyPosition
     {
         $pending = $this->queries->onItsWay($order)->submittedMinor($currency);
-        $cash = 0;
+        $cash = $discount = 0;
 
         if (DB::connection()->getSchemaBuilder()->hasTable('afina_payments')) {
             // Current rows, not the caller's snapshot (MySQL REPEATABLE READ): the ids noted under the lock, each read with a lock.
@@ -692,8 +693,16 @@ final class ExternalMoneyLedger
                 ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->pluck('id')->map(static fn ($id) => (int) $id)->all();
 
             foreach (array_unique([...$ids, ...OrderMoneyLock::ids($noted?->payment_ids)]) as $id) {
-                $payment = DB::table('afina_payments')->where('id', $id)->sharedLock()->first(['currency', 'captured_minor', 'refunded_minor']);
-                $cash += $payment !== null && $payment->currency === $currency ? (int) $payment->captured_minor - (int) $payment->refunded_minor : 0;
+                $payment = DB::table('afina_payments')->where('id', $id)->sharedLock()->first(['id', 'connection_id', 'provider', 'account_key', 'environment',
+                    'remote_payment_id', 'currency', 'captured_minor', 'refunded_minor']);
+                $held = $payment !== null && $payment->currency === $currency ? (int) $payment->captured_minor - (int) $payment->refunded_minor : 0;
+
+                // No money came in for a promotional voucher; its use lowers what the order owes.
+                if ($held !== 0 && TreatmentDecisions::isDiscount($payment)) {
+                    $discount += $held;
+                } else {
+                    $cash += $held;
+                }
             }
         }
 
@@ -716,10 +725,10 @@ final class ExternalMoneyLedger
             }
         }
 
-        $settled = $cash - $sums['withdrawn'] + $sums['credit'] + $sums['write_off'];
+        $settled = $cash - $sums['withdrawn'] + $sums['credit'] + $sums['write_off'] + $discount;
 
         return new MoneyPosition($currency, $cash, $pending, $sums['withdrawn'], $sums['credit'], $sums['write_off'],
-            $dueMinor === null ? null : $dueMinor - $settled);
+            $dueMinor === null ? null : $dueMinor - $settled, $discount);
     }
 
     /** The part of a withdrawn payment that cash still counts: a refund booked in Finance already took the rest out. */

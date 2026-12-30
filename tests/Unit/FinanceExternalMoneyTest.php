@@ -354,6 +354,69 @@ it('holds a partial payment unless the package allows parts, then adds the parts
         ->and(afinaExtCounts()['payments'])->toBe(2);
 });
 
+/** A voucher used on order 813. */
+function afinaExtVoucher(int $amount, string $role, string $voucherTreatment, string $reference = 'use-1'): string
+{
+    return DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(new Elcreator\aFina\Finance\Internal\InternalCapture(
+        'giftcard', $reference, new Money($amount, 'EUR'), 'test', 'final', 'scommerce', '813',
+        treatment: new Elcreator\aFina\Finance\Internal\CaptureTreatment($role, $voucherTreatment, $reference))))->paymentId;
+}
+
+function afinaExtParts(?int $due = 10000): array
+{
+    $position = afinaExtPosition('813', $due);
+
+    return [$position->cashMinor, $position->discountMinor, $position->openMinor, $position->settledMinor()];
+}
+
+it('counts a promotional voucher as a lower price and not as money: the rest is adopted, more is an excess', function (int $paid, bool $parts, string $status, ?string $code) {
+    afinaExtVoucher(4000, 'discount', 'promotional');
+    $before = afinaExtParts();
+    $result = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money($paid, 'EUR'), 'partialAllowed' => $parts]));
+
+    expect($before)->toBe([0, 4000, 6000, 4000])
+        ->and(afinaExtParts(null))->toBe([$status === AdoptionResult::ADOPTED ? $paid : 0, 4000, null, $status === AdoptionResult::ADOPTED ? $paid + 4000 : 4000])
+        ->and([$result->status, $result->code])->toBe([$status, $code]);
+})->with([
+    'the rest' => [6000, false, AdoptionResult::ADOPTED, null],
+    'the whole total' => [10000, true, AdoptionResult::REVIEW, ExternalMoneyLedger::EXCESS],
+    'a part' => [2000, false, AdoptionResult::REVIEW, ExternalMoneyLedger::PARTIAL],
+]);
+
+it('counts a voucher of unknown treatment as money until somebody decides, then by the decision, with the same amount open', function (string $decided, array $after) {
+    $payment = afinaExtVoucher(4000, 'review', 'unknown');
+    $before = afinaExtParts();
+    $decide = static fn () => app(Elcreator\aFina\Finance\Internal\TreatmentDecisions::class)->decide($payment, $decided, 'person', 'manager:5');
+
+    try {
+        DB::transaction(static function () use ($decide) {
+            $decide();
+            throw new RuntimeException('stopped');
+        });
+    } catch (RuntimeException) {
+    }
+
+    $interrupted = afinaExtParts();
+    $decide();
+    $decide();
+
+    expect($before)->toBe([4000, 0, 6000, 4000])
+        ->and($interrupted)->toBe($before)
+        ->and(afinaExtParts())->toBe($after);
+})->with([
+    'promotional' => ['promotional', [0, 4000, 6000, 4000]],
+    'multi-purpose' => ['multi_purpose', [4000, 0, 6000, 4000]],
+]);
+
+it('counts what a refund left of a promotional voucher, beside a voucher that was paid for', function () {
+    afinaExtVoucher(4000, 'discount', 'promotional');
+    afinaExtVoucher(1000, 'payment', 'multi_purpose', 'use-2');
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+        'giftcard', 'back-1', 'use-1', new Money(1500, 'EUR'))));
+
+    expect(afinaExtParts())->toBe([1000, 2500, 6500, 3500]);
+});
+
 it('keeps a partial credit apart from cash and never makes it a payment', function () {
     $credit = afinaExtLedger()->observe(afinaExtMovement(['kind' => ExternalMovement::CREDIT, 'remoteId' => 'cn-1', 'money' => new Money(2500, 'EUR'),
         'partialAllowed' => true, 'source' => 'unregistered_pkg']));
@@ -672,6 +735,89 @@ it('never links to a payment that crossed to the service already or when two of 
         'candidates' => [afinaExtTarget('814', 10000)]]))->code)->toBe(ExternalMoneyLedger::RECORDED);
 });
 
+/** The shop's receipt of 100.00 for order 813, which a package recognises by the reference VS-1. */
+function afinaExtReceipt(): string
+{
+    afinaRecordGiftcard('813', 10000);
+    $receipt = (string) DB::table('afina_payments')->value('uuid');
+    afinaExtLedger()->recognise(static fn (string $payment) => $payment === $receipt ? 'VS-1' : null);
+
+    return $receipt;
+}
+
+function afinaExtSend(string $payment): void
+{
+    app(ExternalOrigins::class)->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', $payment, 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+}
+
+it('links the service\'s copy of a receipt whose export the service refused, and lets no retry send it', function () {
+    $receipt = afinaExtReceipt();
+    $origins = app(ExternalOrigins::class);
+    afinaExtSend($receipt);
+    $open = $origins->crossed(AFINA_EXT_CONNECTION, $receipt);
+    $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', $receipt);
+    $failed = $origins->crossed(AFINA_EXT_CONNECTION, $receipt);
+    $before = afinaExtCounts();
+    $linked = afinaExtLedger()->observe(afinaExtMovement(['reference' => 'VS-1']));
+
+    expect([$open, $failed])->toBe([true, false])
+        ->and([$linked->status, $linked->paymentId])->toBe([AdoptionResult::MATCHED, $receipt])
+        ->and(afinaExtLedger()->observe(afinaExtMovement(['reference' => 'VS-1']))->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaExtCounts())->toBe($before)
+        ->and(afinaExtPosition()->cashMinor)->toBe(10000)
+        ->and($origins->crossed(AFINA_EXT_CONNECTION, $receipt))->toBeTrue()
+        ->and($origins->mayExport(AFINA_EXT_CONNECTION, $receipt))->toBeFalse();
+});
+
+it('asks a person about an equal amount of a refused export, also while the order owes more', function () {
+    afinaExtSend($receipt = afinaExtReceipt());
+    app(ExternalOrigins::class)->failed('test', AFINA_EXT_CONNECTION, 'payment', $receipt);
+    $before = afinaExtCounts();
+
+    expect(afinaExtLedger()->observe(afinaExtMovement(['candidates' => [afinaExtTarget('813', 20000)]]))->code)->toBe(ExternalMoneyLedger::RECORDED)
+        ->and(afinaExtCounts())->toBe($before);
+});
+
+it('holds the service\'s copy while the retry of a refused export is open, and as an excess once it was made', function () {
+    afinaExtSend($receipt = afinaExtReceipt());
+    $origins = app(ExternalOrigins::class);
+    $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', $receipt);
+    afinaExtSend($receipt);
+    $open = afinaExtLedger()->observe(afinaExtMovement(['reference' => 'VS-1']));
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', $receipt, 'payment', 'pay-2');
+
+    expect($open->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
+        ->and(afinaExtLedger()->observe(afinaExtMovement(['reference' => 'VS-1']))->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(afinaExtCounts()['payments'])->toBe(1);
+});
+
+it('keeps an export a package writes as failed again and again failed, also after an interrupted run', function () {
+    // aFinaFakturoid up to 0.1.29 asks crossed() before it writes a failed export for a first send without an origin.
+    $origins = app(ExternalOrigins::class);
+    $backfill = function (bool $interrupted = false) use ($origins): void {
+        $origins->crossed(AFINA_EXT_CONNECTION, 'local-pay-1') || DB::transaction(function () use ($origins, $interrupted) {
+            afinaExtSend('local-pay-1');
+            $interrupted ? throw new RuntimeException('stopped') : $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
+        });
+    };
+    $rows = fn () => DB::table(ExternalOrigins::TABLE)->orderBy('id')->get(['local_ref', 'state', 'amount_minor', 'remote_id'])->map(static fn ($r) => (array) $r)->all();
+    $backfill();
+    $first = $rows();
+    $backfill();
+    expect(fn () => $backfill(true))->toThrow(RuntimeException::class, 'stopped');
+
+    expect($rows())->toEqual($first)
+        ->and(array_column($first, 'state'))->toBe([ExternalOrigins::FAILED])
+        ->and($origins->openAttempt('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', [new OrderIdentity('test', 'scommerce', '813')], new Money(10000, 'EUR')))->toBeFalse();
+
+    // Once the first send turned out to be made, the failed export becomes that one.
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-7');
+
+    expect($origins->crossed(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeTrue()
+        ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(1)
+        ->and(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-7']))->status)->toBe(AdoptionResult::OWN_EXPORT);
+});
+
 it('holds a copy of one of two equal recorded payments while the order still owes more, and links it on a person\'s word', function () {
     $capture = static fn (string $id) => DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(
         new Elcreator\aFina\Finance\Internal\InternalCapture('giftcard', $id, new Money(5000, 'EUR'), 'test', 'final', 'scommerce', '815')));
@@ -900,13 +1046,18 @@ it('binds an invoice whose reference names the order type with the order\'s sour
         ->and(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-4']))->status)->toBe(AdoptionResult::ADOPTED);
 });
 
-it('exports nothing and refuses an adoption before the origins table exists', function () {
+it('refuses an export and an adoption before the origins table exists', function () {
     DB::connection()->getSchemaBuilder()->drop(ExternalOrigins::TABLE);
     $origins = app(ExternalOrigins::class);
     $order = new OrderIdentity('test', 'scommerce', '813');
 
-    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
-    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-9');
+    $exporting = fn () => $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+    $exported = fn () => $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-9');
+
+    expect($exporting)->toThrow(FinanceException::class, 'run the aFina migrations first')
+        ->and($exported)->toThrow(FinanceException::class, 'run the aFina migrations first');
+
+    // Nothing was recorded, so there is nothing to end.
     $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
 
     // An adoption is refused rather than made without its origin.
@@ -914,9 +1065,19 @@ it('exports nothing and refuses an adoption before the origins table exists', fu
         ->and($origins->mayExport(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeTrue()
         ->and($origins->adoptedFrom('local-pay-1'))->toBeNull()
         ->and($origins->exportedTo(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeFalse()
+        ->and($origins->crossed(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeFalse()
         ->and($origins->openAttempt('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', [$order], new Money(10000, 'EUR')))->toBeFalse()
         // Arguments are still checked: a wrong call is a bug before and after the migration.
-        ->and(fn () => $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'Payment', 'x', 'payment', $order, new Money(1, 'EUR')))->toThrow(FinanceException::class);
+        ->and(fn () => $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'Payment', 'x', 'payment', $order, new Money(1, 'EUR')))->toThrow(FinanceException::class, 'origin kind');
+
+    // The interrupted export goes on once the migrations ran.
+    (require dirname(__DIR__, 2) . '/database/migrations/2027_01_04_000001_create_afina_finance_external_money.php')->up();
+    $exporting();
+    $exported();
+    $exported();
+
+    expect(DB::table(ExternalOrigins::TABLE)->pluck('state')->all())->toBe([ExternalOrigins::CONFIRMED])
+        ->and(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-9']))->status)->toBe(AdoptionResult::OWN_EXPORT);
 });
 
 it('finds a movement\'s state without observing it, and nothing for one it never saw', function () {

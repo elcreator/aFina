@@ -43,6 +43,8 @@ final class ExternalOrigins
      * @param string $remoteKind the kind it becomes in the service, as ExternalMovement names it (`payment`)
      * @param OrderIdentity|list<OriginAllocation> $order the order it pays, or its parts
      * @param Money|null $money what it pays the order; null with a list
+     *
+     * @throws FinanceException also before the origins table exists: the service's copy of an export without an origin could be adopted as new money
      */
     public function exporting(string $environment, string $connectionId, string $organization, string $localKind, string $localRef, string $remoteKind,
         OrderIdentity|array $order, ?Money $money = null): void
@@ -56,9 +58,7 @@ final class ExternalOrigins
             throw new FinanceException('An export to several orders needs the allocations table; run the aFina migrations first.');
         }
 
-        if (!$this->installed()) {
-            return;
-        }
+        $this->assertInstalled();
 
         // One transaction: an attempt open with only some of its parts would hold too little money, and a repeat never heals it.
         DB::transaction(function () use ($environment, $connectionId, $organization, $localKind, $localRef, $remoteKind, $allocations, $listed) {
@@ -104,7 +104,11 @@ final class ExternalOrigins
 
         return $ok ? $order : throw new FinanceException('An export names 1 to ' . self::MAX_ALLOCATIONS . ' allocations, each an order and its amount, and no other amount.');
     }
-    /** The service made it with this id in this organization: its money is aFina's own from now on and never adopted back. */
+    /**
+     * The service made it with this id in this organization: its money is aFina's own from now on and never adopted back.
+     *
+     * @throws FinanceException also before the origins table exists; call it again once the migrations ran
+     */
     public function exported(string $environment, string $connectionId, string $organization, string $localKind, string $localRef, string $remoteKind, string $remoteId): void
     {
         $this->check($organization, $localKind, $localRef, $remoteKind);
@@ -113,9 +117,7 @@ final class ExternalOrigins
             throw new FinanceException('An exported movement names the remote id the service gave it, 1 to 191 bytes.');
         }
 
-        if (!$this->installed()) {
-            return;
-        }
+        $this->assertInstalled();
 
         $now = Carbon::now();
         $confirmed = ['state' => self::CONFIRMED, 'organization' => $organization, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId, 'updated_at' => $now];
@@ -127,7 +129,7 @@ final class ExternalOrigins
         }
     }
 
-    /** The service made nothing for this attempt (it refused, or a read showed it absent). */
+    /** The service made nothing for this attempt (it refused, or a read showed it absent). Without the origins table there is no attempt to end. */
     public function failed(string $environment, string $connectionId, string $localKind, string $localRef): void
     {
         if (!$this->installed()) {
@@ -198,11 +200,14 @@ final class ExternalOrigins
             ->where('connection_id', $connectionId)->where('state', '!=', self::FAILED)->exists();
     }
 
-    /** Whether the payment crossed to or from the connection already, either way. */
+    /**
+     * Whether the payment crossed to or from the connection, or an export of it may have: one whose outcome is open counts,
+     * one that failed does not. It knows the payment's own ref only, not refs a package makes for parts of it.
+     */
     public function crossed(string $connectionId, string $paymentId): bool
     {
         return $this->installed() && DB::table(self::TABLE)->where('local_kind', 'payment')->where('local_ref', $paymentId)
-            ->where('connection_id', $connectionId)->exists();
+            ->where('connection_id', $connectionId)->where('state', '!=', self::FAILED)->exists();
     }
 
     /** @internal ExternalMoneyLedger records an adopted payment inside its transaction. */
@@ -242,6 +247,13 @@ final class ExternalOrigins
 
         if ($localRef === '' || strlen($localRef) > 191) {
             throw new FinanceException('An origin names aFina\'s id of the movement, 1 to 191 bytes.');
+        }
+    }
+
+    private function assertInstalled(): void
+    {
+        if (!$this->installed()) {
+            throw new FinanceException('An export needs the external origins table; run the aFina migrations first.');
         }
     }
 
