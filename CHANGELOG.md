@@ -4,7 +4,7 @@
 
 - Changed: a refund aFina records because an accounting service reversed, moved, lowered or unlinked a payment asks for no credit note any more. The Documents tab
   shows it as *No correction needed* instead of *Money returned without a correction* (`CorrectionPosition::$mirrored`). A package asks
-  `Documents\Corrections\MirroredRefunds::has()` before it issues a credit note for a `PaymentRefunded`. aFina goes by its own record of who made the refund, not by the reason.
+  `Documents\Corrections\MirroredRefunds::follows($event)` before it issues a credit note for a `PaymentRefunded`. aFina goes by its own record of who made the refund, not by the reason.
 - Added: when an accounting service lowered a payment, a person can *Take out the difference* in the review: Finance refunds the exact amount confirmed, once, and the
   rest keeps counting for the order. Only the books of aFina change. It needs `afina_capture`; an agent sees the question and can neither decide nor propose it.
   A package that listens to `afina.ExternalMoneyDecided` gets the new decision `take_difference`.

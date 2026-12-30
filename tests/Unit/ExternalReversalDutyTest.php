@@ -14,6 +14,7 @@ use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\External\AdoptionTarget;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
@@ -21,6 +22,7 @@ use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Internal\InternalRefund;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
@@ -100,6 +102,27 @@ it('asks for no correction of a refund that only follows a payment the service r
         ->and((new MirroredRefunds())->has($refund))->toBeTrue()
         // Nothing is corrected by it: the invoice stands in full.
         ->and($position->remainingMinor)->toBe(12300);
+});
+
+it('tells the event of such a refund, also without its refund id, and no event of another source', function () {
+    $event = static function (string $refund): IntegrationEvent {
+        $fact = DB::table('afina_refunds')->where('uuid', $refund)->value('fact_id');
+        $id = DB::table('afina_transactions')->where('fact_id', $fact)->value('event_id');
+
+        return (new EventStore())->find((string) $id)->event;
+    };
+    $hidden = static fn (IntegrationEvent $e, array $o = []): IntegrationEvent => IntegrationEvent::fromArray($o + ['payload' => array_diff_key($e->payload, ['refund_id' => 1, 'fact_id' => 1])] + $e->toArray());
+    $mirrors = new MirroredRefunds();
+    $mirrored = $event(afinaRevTakeOut());
+    afinaRevObserve();
+    $other = $event(afinaRevPackageRefund(1000));
+
+    expect([$mirrors->follows($mirrored), $mirrors->follows($hidden($mirrored)), $mirrors->follows($other), $mirrors->follows($hidden($other))])->toBe([true, true, false, false])
+        ->and($mirrors->follows(IntegrationEvent::fromArray(['source' => 'shop'] + $mirrored->toArray())))->toBeFalse()
+        ->and($mirrors->follows($hidden($mirrored, ['event_id' => IntegrationEvent::newId()])))->toBeFalse();
+
+    afinaRevBefore();
+    expect($mirrors->follows($mirrored))->toBeFalse();
 });
 
 it('asks for no correction of the difference of a lowered payment', function () {

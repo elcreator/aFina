@@ -321,9 +321,10 @@ is not offered for take-out: record the return in the shop, see
 [Refunds of shop payments](scommerce-adapter.md#refunds-of-shop-payments).
 
 aFina asks for no correcting document of a refund the ledger made: it only follows money the service took away and does not
-tell that a supply was cancelled or its price lowered. If one was, record the correction of the document as usual. The event names its refund (`refund_uuid`), and `Documents\Corrections\MirroredRefunds::has($refundId)` tells a package
+tell that a supply was cancelled or its price lowered. If one was, record the correction of the document as usual. The event names its refund (`refund_uuid`), and `Documents\Corrections\MirroredRefunds::follows($event)` tells a package
 that a `PaymentRefunded` is such a one, so it issues no credit note for it (check `class_exists()`; false until migration
-`2027_02_07_000001` ran). The reason of a refund does not tell it: anyone
+`2027_02_07_000001` ran). It also works when a minimisation policy hides `refund_id` from the package; `has($refundId)`
+asks by the id of the refund. The reason of a refund does not tell it: anyone
 who records a refund can write the same. See the note in [Corrections](legal-documents.md#corrections).
 
 Two people deciding the same review at once wait for each other on the order's money; the second decision is refused

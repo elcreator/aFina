@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Documents\Corrections;
 
+use Elcreator\aFina\Events\IntegrationEvent;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
@@ -28,6 +29,23 @@ final class MirroredRefunds
     public function has(string $refundId): bool
     {
         return $this->of(DB::connection(), [$refundId]) !== [];
+    }
+
+    /**
+     * Whether a `PaymentRefunded`, as a consumer gets it, needs no correcting document. A minimisation policy may have taken `refund_id`
+     * away; the refund is then found by the event's own id. The event of another source is never such, whatever id it names.
+     */
+    public function follows(IntegrationEvent $event): bool
+    {
+        if ($event->source !== 'afina' || $event->source_entity_type !== 'payment' || !self::installed($db = DB::connection())) {
+            return false;
+        }
+
+        $refund = $event->payload['refund_id'] ?? $db->table('afina_payments as p')->join('afina_transactions as t', 't.payment_id', '=', 'p.id')
+            ->join('afina_refunds as r', 'r.fact_id', '=', 't.fact_id')
+            ->where('p.uuid', $event->source_entity_id)->where('t.event_id', $event->event_id)->value('r.uuid');
+
+        return is_string($refund) && $this->has($refund);
     }
 
     /**
