@@ -645,11 +645,11 @@ it('has an English title, remedy and labels for every review code and decision',
     }
 
     foreach ([ExternalMoneyLedger::ADOPT, ExternalMoneyLedger::DECLINE, ExternalMoneyLedger::SETTLED, ExternalMoneyLedger::TAKE_OUT,
-        'keep', 'take_out_unbound', 'take_off'] as $action) {
+        ExternalMoneyLedger::TAKE_DIFFERENCE, 'keep', 'take_out_unbound', 'take_off'] as $action) {
         expect($lang)->toHaveKeys(['review_external_money_' . $action, 'review_external_money_' . $action . '_confirm']);
     }
 
-    expect($lang)->toHaveKeys(['review_external_money', 'review_external_money_target', 'review_external_money_waits', 'review_external_money_cash_waits', 'review_external_money_unbound_waits']);
+    expect($lang)->toHaveKeys(['review_external_money', 'review_external_money_target', 'review_external_money_difference', 'review_external_money_waits', 'review_external_money_cash_waits', 'review_external_money_unbound_waits']);
 });
 
 it('links a payment the service shows with the reference of one a person recorded, and adds no money', function () {
@@ -1522,7 +1522,7 @@ it('takes out only what Finance still holds of a payment, and offers nothing to 
         ->toThrow(ReviewException::class, 'does not offer');
 });
 
-it('never takes out a linked payment the shop recorded, nor the change of an adopted payment', function () {
+it('never takes out a linked payment the shop recorded, and offers only the difference of a lowered one', function () {
     afinaRecordGiftcard('813', 10000);
     $recorded = DB::table('afina_payments')->value('uuid');
     afinaExtLedger()->recognise(static fn (string $payment) => $payment === $recorded ? 'VS 2026 0042' : null);
@@ -1536,7 +1536,7 @@ it('never takes out a linked payment the shop recorded, nor the change of an ado
     expect($linked->status)->toBe(AdoptionResult::MATCHED)
         ->and(array_map(static fn ($a) => $a->key, afinaExtReview($linked->movementId)->actions))->toBe(['settled'])
         ->and($changed->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
-        ->and(array_map(static fn ($a) => $a->key, afinaExtReview($adopted->movementId)->actions))->toBe(['settled'])
+        ->and(array_map(static fn ($a) => $a->key, afinaExtReview($adopted->movementId)->actions))->toBe(['take_difference', 'settled'])
         ->and(fn () => $source->resolveWith(afinaExtReview($linked->movementId)->id, 'take_out', 'manager:7', ''))->toThrow(ReviewException::class)
         ->and(fn () => $source->resolveWith(afinaExtReview($adopted->movementId)->id, 'take_out', 'manager:7', ''))->toThrow(ReviewException::class)
         ->and(DB::table('afina_refunds')->count())->toBe(0);
@@ -2013,4 +2013,225 @@ it('keeps a decision when a listener throws, and a listener reads the new state 
         ->and($found[0][1]->state)->toBe(ExternalMoneyLedger::DECLINED)
         ->and($found[0][1]->inReview())->toBeFalse()
         ->and(DB::table(ExternalMoneyLedger::TABLE)->value('state'))->toBe(ExternalMoneyLedger::DECLINED);
+});
+
+/** Adopts 100.00 and lets the service show $amount instead; returns the review of it. */
+function afinaExtLowered(int $amount = 6000, array $overrides = []): Elcreator\aFina\Review\ReviewItem
+{
+    afinaExtLedger()->observe(afinaExtMovement());
+
+    return afinaExtReview(afinaExtLedger()->observe(afinaExtMovement(['money' => new Money($amount, 'EUR')] + $overrides))->movementId);
+}
+
+function afinaExtTakeDifference(string $id, string $amount, string $actor = 'manager:7'): void
+{
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWithInputs($id, 'take_difference', $actor, 'lowered by the bank', ['amount' => $amount]);
+}
+
+/** @return list<array{0: int, 1: string}> */
+function afinaExtTaken(): array
+{
+    return array_map(static fn ($e) => [$e->payload['amount_minor'], $e->payload['reason']], afinaExtRefunds());
+}
+
+it('takes the difference of a lowered payment out of Finance once and keeps the rest on the order', function () {
+    $review = afinaExtLowered();
+    $action = $review->action('take_difference');
+
+    expect($review->details['difference'])->toBe('40.00 EUR')
+        ->and([$action->needsConfirm, $action->permission, $action->peopleOnly, $action->input('amount')->options])->toBe([true, 'afina_capture', true, ['40.00 EUR']])
+        ->and($action->confirm)->toContain('40.00 EUR');
+
+    afinaExtTakeDifference($review->id, '40.00 EUR');
+    $row = DB::table(ExternalMoneyLedger::TABLE)->first();
+    $payment = afinaFinancePayment($row->payment_uuid);
+    $event = DB::table(ExternalMoneyLedger::EVENTS)->orderByDesc('id')->first();
+    $position = afinaExtPosition();
+
+    expect(afinaExtTaken())->toBe([[4000, 'external_money_changed']])
+        ->and([(int) $payment->captured_minor, (int) $payment->refunded_minor])->toBe([10000, 4000])
+        ->and([$row->state, $row->code, (int) $row->applied_minor, $row->order_local_id])->toBe([ExternalMoneyLedger::ADOPTED, null, 6000, '813'])
+        ->and([$event->kind, (int) $event->amount_minor, (int) $event->applied_delta_minor, $event->actor, $event->reason])
+        ->toBe(['lowered', 6000, -4000, 'manager:7', 'lowered by the bank'])
+        ->and($event->refund_uuid)->toBe(DB::table('afina_refunds')->value('uuid'))
+        ->and([$position->cashMinor, $position->cashWithdrawnMinor, $position->openMinor])->toBe([6000, 0, 4000]);
+
+    // Decided again, and reported again: nothing more happens.
+    expect(fn () => afinaExtTakeDifference($review->id, '40.00 EUR', 'manager:8'))->toThrow(ReviewException::class)
+        ->and(afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(6000, 'EUR')]))->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaExtTaken())->toHaveCount(1);
+});
+
+it('takes each further lowering and the reversal after it out once, never more than was captured', function () {
+    afinaExtTakeDifference(afinaExtLowered()->id, '40.00 EUR');
+    $again = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(5000, 'EUR')]));
+    afinaExtTakeDifference(afinaExtReview($again->movementId)->id, '10.00 EUR');
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($again->movementId)->id, 'take_out', 'manager:7', '');
+
+    expect(afinaExtTaken())->toBe([[4000, 'external_money_changed'], [1000, 'external_money_changed'], [5000, 'external_money_reversed']])
+        ->and(afinaExtPosition()->cashMinor)->toBe(0)
+        // The next adoption is the second capture of the movement: only a full take-out ends one.
+        ->and(afinaFinancePayment(afinaExtLedger()->observe(afinaExtMovement())->paymentId)->remote_payment_id)->toEndWith(':2');
+});
+
+it('counts a refund Finance has already against the difference', function (int $refunded, ?string $left) {
+    $review = afinaExtLowered();
+    $payment = DB::table('afina_payments')->first();
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+        'zoho', 'refund-1', $payment->remote_payment_id, new Money($refunded, 'EUR'))));
+
+    // The page still shows 40.00: that amount is never taken.
+    expect(fn () => afinaExtTakeDifference($review->id, '40.00 EUR'))->toThrow(ReviewException::class)
+        ->and(afinaExtTaken())->toHaveCount(1);
+    $now = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->find($review->id);
+
+    expect($now->details['difference'] ?? null)->toBe($left)
+        ->and($now->action('take_difference') === null)->toBe($left === null);
+
+    if ($left !== null) {
+        afinaExtTakeDifference($review->id, $left);
+        expect((int) DB::table('afina_payments')->value('refunded_minor'))->toBe(4000);
+    }
+})->with([[1500, '25.00 EUR'], [4000, null], [7000, null]]);
+
+it('refuses the difference after the service changed again, without the amount, and of a raised payment', function () {
+    $review = afinaExtLowered();
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+
+    expect(fn () => $source->resolveWith($review->id, 'take_difference', 'manager:7', ''))->toThrow(ReviewException::class)
+        ->and(fn () => $source->resolveWith($review->id, 'take_out', 'manager:7', ''))->toThrow(ReviewException::class);
+
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(7000, 'EUR')]));
+    expect(fn () => afinaExtTakeDifference($review->id, '40.00 EUR'))->toThrow(ReviewException::class);
+
+    $raised = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(12000, 'EUR')]));
+
+    expect(array_map(static fn ($a) => $a->key, afinaExtReview($raised->movementId)->actions))->toBe(['settled'])
+        ->and(DB::table('afina_refunds')->count())->toBe(0);
+});
+
+it('asks about a changed day on its own after the difference was taken out', function () {
+    $review = afinaExtLowered(6000, ['occurredAt' => '2026-12-04T12:00:00.000Z']);
+    afinaExtTakeDifference($review->id, '40.00 EUR');
+    $next = afinaExtReview((string) DB::table(ExternalMoneyLedger::TABLE)->value('uuid'));
+
+    expect($next->code)->toBe(ExternalMoneyLedger::CASH_REDATED)->and($next->id)->not->toBe($review->id);
+});
+
+it('leaves nothing behind when taking the difference out is interrupted, and takes it once when repeated', function () {
+    $review = afinaExtLowered();
+    $before = afinaExtCounts();
+    $armed = true;
+    DB::listen(static function ($query) use (&$armed) {
+        if ($armed && str_starts_with($query->sql, 'insert') && str_contains($query->sql, ExternalMoneyLedger::EVENTS)) {
+            $armed = false;
+            throw new RuntimeException('stopped');
+        }
+    });
+
+    expect(fn () => afinaExtTakeDifference($review->id, '40.00 EUR'))->toThrow(RuntimeException::class)
+        ->and($armed)->toBeFalse()
+        ->and(afinaExtCounts())->toBe($before)
+        ->and(DB::table('afina_refunds')->count())->toBe(0)
+        ->and((int) DB::table('afina_payments')->value('refunded_minor'))->toBe(0);
+
+    afinaExtTakeDifference($review->id, '40.00 EUR');
+    expect(afinaExtTaken())->toHaveCount(1);
+});
+
+it('does not take a refund of somebody else under its reference for its own', function () {
+    $review = afinaExtLowered();
+    $row = DB::table(ExternalMoneyLedger::TABLE)->first();
+    $payment = afinaFinancePayment($row->payment_uuid);
+    // Without the money it returned, so the difference is still there.
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->refund(new Elcreator\aFina\Finance\Internal\InternalRefund(
+        'zoho', "external:{$row->identity_key}:less:{$row->payment_uuid}:{$row->revision}", $payment->remote_payment_id, new Money(4000, 'EUR'), 'external_money_changed')));
+    DB::table('afina_payments')->where('id', $payment->id)->update(['refunded_minor' => 0]);
+
+    expect(fn () => afinaExtTakeDifference($review->id, '40.00 EUR'))->toThrow(ReviewException::class, 'another refund')
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->whereNotNull('refund_uuid')->count())->toBe(0)
+        ->and((int) DB::table(ExternalMoneyLedger::TABLE)->value('applied_minor'))->toBe(10000);
+});
+
+it('does not offer the difference until the migration that keeps the refund with the event ran', function () {
+    $review = afinaExtLowered();
+    (require __DIR__ . '/../../database/migrations/2027_02_07_000001_add_afina_finance_external_money_refund.php')->down();
+    $this->app->forgetInstance(ExternalMoneyLedger::class);
+    $source = new ExternalMoneyReviews(app(ExternalMoneyLedger::class));
+
+    expect(array_map(static fn ($a) => $a->key, $source->find($review->id)->actions))->toBe(['settled']);
+});
+
+it('shows an agent the question of a lowered payment, and lets it neither take the difference out nor propose it', function () {
+    require_once __DIR__ . '/../mcp.php';
+    $this->app->instance(Psr\Log\LoggerInterface::class, new AfinaMcpLog());
+    $this->app->instance('translator', new Illuminate\Translation\Translator(new Illuminate\Translation\ArrayLoader(), 'en'));
+    $review = afinaExtLowered();
+    $args = ['source' => ExternalMoneyReviews::KEY, 'id' => $review->id, 'action' => 'take_difference', 'reason' => 'lowered by the bank'];
+    afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE, Elcreator\aFina\Security\Permissions::CAPTURE]);
+
+    $listed = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewsTool::class, ['source' => ExternalMoneyReviews::KEY]);
+    $done = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, $args + ['inputs' => ['amount' => '40.00 EUR'], 'confirm' => true]);
+    $proposed = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewProposeTool::class, $args);
+
+    expect(json_encode($listed))->toContain('take_difference')->toContain('people_only')
+        ->and($done['ok'])->toBeFalse()->and(json_encode($done))->toContain('Only a person')->not->toContain('afina.review.propose')
+        ->and($proposed['ok'])->toBeFalse()->and(json_encode($proposed))->toContain('takes no proposals')
+        ->and(DB::table('afina_refunds')->count())->toBe(0)
+        ->and(afinaExtReview((string) DB::table(ExternalMoneyLedger::TABLE)->value('uuid'))->id)->toBe($review->id);
+});
+
+it('lets only one of two people take the same difference out at once', function () {
+    afinaExtRace($this, function (Illuminate\Database\Connection $peer) {
+        afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000));
+        $lowered = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 6000));
+        $review = afinaExtReview($lowered->movementId);
+
+        DB::beginTransaction();
+        afinaExtTakeDifference($review->id, '40.00 EUR');
+        $waited = afinaExtWaits(fn () => afinaExtOnPeer(fn () => afinaExtTakeDifference($review->id, '40.00 EUR', 'manager:8')));
+        DB::commit();
+
+        expect($waited)->toBeTrue()
+            ->and(fn () => afinaExtOnPeer(fn () => afinaExtTakeDifference($review->id, '40.00 EUR', 'manager:8')))->toThrow(ReviewException::class)
+            ->and(DB::table('afina_refunds')->count())->toBe(1)
+            ->and((int) DB::table('afina_payments')->value('refunded_minor'))->toBe(4000)
+            ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'lowered')->pluck('actor')->all())->toBe(['manager:7']);
+    });
+});
+
+it('counts a lowering settled before into the next difference, as Finance still holds that money', function () {
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+    $source->resolveWith(afinaExtLowered(9000)->id, 'settled', 'manager:7', '');
+    $again = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(6000, 'EUR')]));
+
+    expect(afinaExtReview($again->movementId)->details['difference'])->toBe('40.00 EUR');
+});
+
+it('lets a person take the difference out on the Reviews tab, with the permission, a confirmation and the exact amount', function () {
+    require_once __DIR__ . '/../manager.php';
+    $this->app->instance(Psr\Log\LoggerInterface::class, new AfinaMcpLog());
+    afinaManagerViews($this->app);
+    $this->app->instance(ReviewSources::class, new ReviewSources());
+    $this->app->make(ReviewSources::class)->add(new ExternalMoneyReviews(afinaExtLedger(), $this->app->make('translator')));
+    $review = afinaExtLowered();
+    $view = [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE];
+    $fields = ['return' => 'tab=reviews', 'source' => ExternalMoneyReviews::KEY, 'id' => $review->id, 'action' => 'take_difference', 'inputs' => ['amount' => '40.00 EUR'],
+        'reason' => 'lowered by the bank', 'confirm' => '1'];
+    afinaMcpAs(AFINA_MCP_MANAGER, $view);
+    $denied = afinaManagerPost('reviewAct', $fields);
+    afinaMcpAs(AFINA_MCP_MANAGER, [...$view, Elcreator\aFina\Security\Permissions::CAPTURE]);
+    $page = (string) afinaManagerGet(['tab' => 'reviews'])->getContent();
+    $refused = [$denied, afinaManagerPost('reviewAct', ['confirm' => ''] + $fields), afinaManagerPost('reviewAct', ['inputs' => ['amount' => '30.00 EUR']] + $fields),
+        afinaManagerPost('reviewAct', array_diff_key($fields, ['inputs' => 1]))];
+
+    expect($page)->toContain('Take out the difference')->toContain('Finance records a refund of 40.00 EUR, once')->toContain('<option value="40.00 EUR">')->not->toContain(':amount')
+        ->and(array_filter($refused, static fn ($r) => $r->getStatusCode() < 400))->toBe([])
+        ->and(DB::table('afina_refunds')->count())->toBe(0);
+
+    expect(afinaManagerPost('reviewAct', $fields)->getStatusCode())->toBe(303)
+        ->and(afinaExtTaken())->toBe([[4000, 'external_money_changed']])
+        ->and(afinaManagerPost('reviewAct', $fields)->getStatusCode())->toBeGreaterThanOrEqual(400)
+        ->and(DB::table('afina_refunds')->count())->toBe(1);
 });

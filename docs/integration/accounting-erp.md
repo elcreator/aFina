@@ -834,7 +834,8 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   returns it, and no stored settlement changes. More than the refund holds is `refund_exhausted`, more than the
   correction is owed `exceeds_settleable`.
 - **An external refund recorded in aFina later.** When you settled a credit by `EXTERNAL_REFUND` and the shop then records
-  its own refund of the same money, aFina sees a refund without a correction (`correction_due`). Once you know that they
+  its own refund of the same money, aFina sees a refund without a correction (`correction_due`; not for one that only follows
+  the accounting service, see [Later changes](../external-money.md#later-changes)). Once you know that they
   are one, call `identifySettlement($settlementId, $refundId, $actor)`: the refund is held by that settlement up to its
   amount, and the duty closes or keeps the rest. The settlement keeps its kind, ref and evidence, so your retry of
   `settle()` still finds it; `identifiedAs` names the refund. The same pair again returns it as stored; another refund is

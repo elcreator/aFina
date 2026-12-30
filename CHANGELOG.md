@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Changed: a refund aFina records because an accounting service reversed, moved, lowered or unlinked a payment asks for no credit note any more. The Documents tab
+  shows it as *No correction needed* instead of *Money returned without a correction* (`CorrectionPosition::$mirrored`). A package asks
+  `Documents\Corrections\MirroredRefunds::follows($event)` before it issues a credit note for a `PaymentRefunded`. aFina goes by its own record of who made the refund, not by the reason.
+- Added: when an accounting service lowered a payment, a person can *Take out the difference* in the review: Finance refunds the exact amount confirmed, once, and the
+  rest keeps counting for the order. Only the books of aFina change. It needs `afina_capture`; an agent sees the question and can neither decide nor propose it.
+  A package that listens to `afina.ExternalMoneyDecided` gets the new decision `take_difference`.
+- **Upgrade:** stop the workers and run migration `2027_02_07_000001_add_afina_finance_external_money_refund`. It finds the refunds of earlier take-outs and closes the duties
+  they had open, with a note of when. One it cannot tell for sure keeps its duty.
 - Changed: a promotional voucher used on an order is no longer counted as money of the order (`MoneyPosition::$cashMinor`). It is told apart as `$discountMinor` and lowers what
   the order owes, so which payments of the accounting service are adopted stays the same.
 - Fixed: a payment recorded in the shop whose export the accounting service refused no longer counts as sent there (`ExternalOrigins::crossed()`). The

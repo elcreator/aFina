@@ -183,7 +183,7 @@ app('events')->listen('afina.ExternalMoneyDecided.zoho', function (array $decide
 |---|---|
 | `source`, `connection_id`, `environment`, `organization`, `kind`, `remote_id`, `allocation_id` | the identity the package reported; `organization` and `allocation_id` are `''` when it has none |
 | `movement_id` | the uuid of aFina's row of the movement |
-| `decision` | `adopt`, `same`, `decline`, `settled` (also *Keep it on the order*) or `take_out` |
+| `decision` | `adopt`, `same`, `decline`, `settled` (also *Keep it on the order*), `take_out` or `take_difference` (the movement stays adopted for its order) |
 | `state` | the state after the decision: `adopted`, `declined`, `reversed` or `deallocated` |
 | `commerce_source`, `order_local_type`, `order_local_id` | the order it counts for; `null` when it counts for none, also after `take_out` |
 | `payment_id`, `ledger_kind` | the Finance payment and its ledger kind; `null` without one, also after `take_out` |
@@ -306,6 +306,7 @@ A person closes such a review with one of these decisions:
 | Decision | When it is offered | What it does |
 |---|---|---|
 | *Take it out of Finance* (`take_out`) | `EXTERNAL_MONEY_CASH_REVERSED` and `_DEALLOCATED`, when the payment is a capture of the movement's source and Finance still holds some of it | refunds what Finance still holds of the capture (at most what was adopted) through [`InternalPayments::refund()`](finance.md#refunds-of-internal-payments), once |
+| *Take out the difference* (`take_difference`) | `EXTERNAL_MONEY_CASH_CHANGED` of a lowered payment, when it is a capture of the movement's source and Finance holds more of it than the service shows; for a person only | refunds what Finance holds above the amount shown now, once; the payment stays on the order at that amount, see [The difference of a lowered payment](#the-difference-of-a-lowered-payment) |
 | *Settled by the accountant* (`settled`) | every `EXTERNAL_MONEY_CASH_*` review | closes the review; Finance keeps the payment as recorded |
 
 *Take it out of Finance* needs the `afina_capture` permission and a confirmation; the reason is optional and stays with
@@ -319,8 +320,32 @@ The refunded capture is never counted again. A payment linked to a receipt of th
 is not offered for take-out: record the return in the shop, see
 [Refunds of shop payments](scommerce-adapter.md#refunds-of-shop-payments).
 
+aFina asks for no correcting document of a refund the ledger made: it only follows money the service took away and does not
+tell that a supply was cancelled or its price lowered. If one was, record the correction of the document as usual. The event names its refund (`refund_uuid`), and `Documents\Corrections\MirroredRefunds::follows($event)` tells a package
+that a `PaymentRefunded` is such a one, so it issues no credit note for it (check `class_exists()`; false until migration
+`2027_02_07_000001` ran). It also works when a minimisation policy hides `refund_id` from the package; `has($refundId)`
+asks by the id of the refund. The reason of a refund does not tell it: anyone
+who records a refund can write the same. See the note in [Corrections](legal-documents.md#corrections).
+
 Two people deciding the same review at once wait for each other on the order's money; the second decision is refused
 because the review has closed or changed.
+
+### The difference of a lowered payment
+
+*Take out the difference* changes only the books of aFina, never anything at a payment provider or in the accounting service.
+
+- The amount is what Finance still holds of the payment (at most what counts for the order) less what the service shows
+  now. A refund Finance has already counts against it, so the same lowering is never taken twice.
+- The person confirms the exact amount (input `amount`). It is computed again under the locks; when a refund or a new
+  report changed it meanwhile, the decision is refused and nothing is written.
+- It needs the `afina_capture` permission. An agent sees the question and can neither decide nor propose it.
+- The refund has the reason `external_money_changed` and the time of the decision; the event is `lowered`. The payment
+  then counts with the lower amount, and a later change is compared with that: another lowering asks again.
+- Only the amount is decided. When the day changed too, `EXTERNAL_MONEY_CASH_REDATED` opens next.
+- A lowering *Settled by the accountant* before is part of the next difference, as Finance still holds that money: check the
+  amount before you confirm it.
+- A payment the service raised is not offered it: that is only settled.
+- It is offered once migration `2027_02_07_000001` ran.
 
 ### Another day
 
@@ -436,8 +461,8 @@ Money received, discounts, credit applied and written off are never added into o
   packages for Zoho Books and Fakturoid report them; Dolibarr and efaktura.sk do not yet.
 - The correcting document of a credit note is recorded with the [corrections](legal-documents.md#corrections); here only
   its effect on what the order owes is counted.
-- A payment whose amount or day changed (`EXTERNAL_MONEY_CASH_CHANGED`, `EXTERNAL_MONEY_CASH_REDATED`) is not corrected
-  in Finance: a person settles it.
+- A payment that was raised or whose day changed (`EXTERNAL_MONEY_CASH_CHANGED`, `EXTERNAL_MONEY_CASH_REDATED`) is not
+  corrected in Finance: a person settles it. Of a lowered one a person can take out the difference.
 - A payment linked to a receipt of the shop that the service reversed is only settled here; a return is recorded in the
   shop ([Refunds of shop payments](scommerce-adapter.md#refunds-of-shop-payments)).
 - Money a person reports from a service without an aFina connection always waits for a person once more: nothing

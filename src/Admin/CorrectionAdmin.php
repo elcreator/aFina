@@ -7,6 +7,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionDuty;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
+use Elcreator\aFina\Documents\Corrections\MirroredRefund;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFina\Documents\Corrections\SettlementRecord;
 use Elcreator\aFina\Documents\DocumentDates;
@@ -40,7 +41,7 @@ final class CorrectionAdmin
     }
 
     /**
-     * The corrections and duties of these documents, by document id; a document with neither is left out.
+     * The corrections, duties and mirrored refunds of these documents, by document id; a document with none is left out.
      *
      * @param list<LegalDocument> $documents
      * @param array<string, int> $ids afina_documents.id by document id
@@ -63,7 +64,7 @@ final class CorrectionAdmin
         foreach ($this->concerned($documents, $ids) as $documentId) {
             $position = $queries->position($documentId);
 
-            if ($position === null || ($position->corrections === [] && $position->duties === [])) {
+            if ($position === null || ($position->corrections === [] && $position->duties === [] && $position->mirrored === [])) {
                 continue;
             }
 
@@ -75,6 +76,7 @@ final class CorrectionAdmin
                 'remaining_minor' => $position->remainingMinor,
                 'closed' => $position->closed,
                 'duties' => array_map(static fn (CorrectionDuty $d) => get_object_vars($d), $position->duties),
+                'mirrored' => array_map(static fn (MirroredRefund $r) => get_object_vars($r), $position->mirrored),
                 'corrections' => array_map(fn (CorrectionRecord $r) => $this->shown($r, $personal) + [
                     'options' => $options[$r->id] ?? null,
                     'decisions' => array_map(static fn (array $d) => self::decided($d, $personal), $history[$r->id] ?? []),

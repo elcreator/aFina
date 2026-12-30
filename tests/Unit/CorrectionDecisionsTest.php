@@ -809,6 +809,22 @@ it('shows corrections and duties to a viewer, evidence with the documents permis
         ->not->toContain('Statement 1/2027')->not->toContain('aFina::global.');
 });
 
+it('shows a refund that only follows money of the accounting service as a note, not as work to do', function () {
+    $refund = afinaDecisionRefund($this->payment, 1000);
+    expect(($this->page)([Permissions::VIEW]))->toContain('Money returned without a correction')->not->toContain('No correction needed');
+
+    $money = DB::table('afina_finance_external_money')->insertGetId(['uuid' => (string) Str::uuid(), 'identity_key' => str_repeat('a', 64), 'source' => 'zoho',
+        'connection_id' => 'zoho-1', 'environment' => 'test', 'organization' => '', 'kind' => 'payment', 'remote_id' => 'pay-1', 'allocation_id' => '', 'basis' => 'api',
+        'currency' => 'EUR', 'amount_minor' => 1000, 'state' => 'reversed', 'ledger_kind' => 'final', 'created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+    DB::table('afina_finance_external_money_events')->insert(['money_id' => $money, 'seq' => 1, 'kind' => 'taken_out', 'amount_minor' => 1000, 'applied_delta_minor' => -1000,
+        'refund_uuid' => $refund, 'refund_linked_ts' => 1800000000, 'created_at' => Carbon::now()]);
+    $page = ($this->page)([Permissions::VIEW]);
+
+    // The only thing about the document: the note alone is reason enough to show it.
+    expect($page)->toContain('No correction needed')->toContain('10.00 EUR')->toContain('in zoho')->toContain('2027-01-15 08:00:00 UTC')->toContain($refund)
+        ->not->toContain('Money returned without a correction</span>')->not->toContain('aFina::global.');
+});
+
 it('shows no corrections on documents without any, nor to agents', function () {
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::REFUND, Permissions::DOCUMENTS]);
     $rows = static fn (string $channel): array => (new Operations(Container::getInstance(), Access::current($channel)))->documents(['order' => '42'])['documents'];

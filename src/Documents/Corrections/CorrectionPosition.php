@@ -16,6 +16,7 @@ final readonly class CorrectionPosition
      * @param list<CorrectionRecord> $corrections oldest first
      * @param list<string> $documents correcting documents recorded without a correction here
      * @param list<CorrectionDuty> $duties
+     * @param list<MirroredRefund> $mirrored refunds no correction is due for: notes, nothing to do
      */
     public function __construct(
         public string $originalId,
@@ -28,6 +29,7 @@ final readonly class CorrectionPosition
         public array $corrections,
         public array $documents,
         public array $duties,
+        public array $mirrored = [],
     ) {
     }
 

@@ -118,6 +118,9 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             [$details['day_adopted'], $details['day_now']] = $days;
         }
 
+        $difference = $this->ledger->difference($row);
+        $details['difference'] = $difference === null ? null : ExternalMoneyLedger::amountText($difference);
+
         if ($code === ExternalMoneyLedger::UNBOUND) {
             $details['invoice_unlinked'] = $this->ledger->unlinkedInvoice($row);
         }
@@ -131,7 +134,7 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             $details['candidate.' . ($i + 1) . '.open'] = $left === null ? null : (new Money($left, $candidate->currency))->toDecimalString() . ' ' . $candidate->currency;
         }
 
-        $actions = array_map(fn (string $action) => $this->action($action, $candidates, $row), $this->ledger->actionsFor($row));
+        $actions = array_map(fn (string $action) => $this->action($action, $candidates, $row, $details['difference']), $this->ledger->actionsFor($row));
 
         return new ReviewItem(
             "{$row->id}.{$row->revision}",
@@ -153,7 +156,7 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
     }
 
     /** @param list<AdoptionTarget> $candidates */
-    private function action(string $action, array $candidates, object $row): ReviewAction
+    private function action(string $action, array $candidates, object $row, ?string $difference): ReviewAction
     {
         // The same decisions, in the words of an unlinked invoice; a credit or write-off is not in Finance.
         $name = $row->code !== ExternalMoneyLedger::UNBOUND ? $action : match (true) {
@@ -167,6 +170,12 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
         // or write-off off the order changes what it owes, so it needs the same.
         if ($action === ExternalMoneyLedger::TAKE_OUT) {
             return new ReviewAction($action, $label, $label . '_confirm', true, [], 'afina_capture');
+        }
+
+        // Money leaves the books on somebody's word about a change in the service: a person confirms the exact amount.
+        if ($action === ExternalMoneyLedger::TAKE_DIFFERENCE) {
+            return new ReviewAction($action, $label, $this->text('review_external_money_take_difference_confirm', ['amount' => (string) $difference]), true,
+                [new ReviewActionInput('amount', 'enum', 'aFina::global.review_external_money_difference', true, [(string) $difference])], 'afina_capture', peopleOnly: true);
         }
 
         if ($action !== ExternalMoneyLedger::ADOPT) {

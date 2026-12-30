@@ -179,6 +179,12 @@ any order. aFina keeps what a correction changes apart from the money that settl
   it, or the corrections that stand use up the whole refund), a
   payment recorded after a credit was applied to the document that leaves it paid above its open amount
   (`applied_then_paid`, by that much; nothing is reversed), or remaining amounts below zero).
+- **No duty for a refund that only follows the accounting service.** When a person took a payment out of Finance because the
+  service reversed, moved or lowered it, or its invoice was unlinked ([Later changes](external-money.md#later-changes)),
+  the refund alone does not tell that anything was sold back: it is no `correction_due`. `CorrectionPosition::$mirrored` has a note of it instead
+  (`MirroredRefund`: the refund, the part no correction accounts for, the service, when), shown on the Documents tab as *No correction needed*. `closedAt` is
+  set for one made before aFina was updated: its duty was open until then. A duty a person settled is told by the
+  settlement of its correction and has no such note. It goes by the event of the ledger that made the refund, never by its reason.
 
 ### Decisions by hand
 
@@ -199,7 +205,7 @@ a note that may stay empty, except for a hand-over to external settlement:
   moves it to an issued correction of the same document and direction, as much as that one still owes and, for an aFina
   refund or the part of other money identified as one, no more than the refund has left; that correction is settled by the same refund,
   evidence, balance or document, with the person as actor. *It belongs to no correction*
-  releases what is left. An aFina refund then shows as `correction_due` again. Any other money (a refund outside aFina, a
+  releases what is left. An aFina refund then shows as `correction_due` again, unless it only follows the accounting service. Any other money (a refund outside aFina, a
   balance, an offset, a payment) is **handed over to external settlement**: the duty closes, but aFina follows that money no
   further and does not confirm that it was returned, and the page says so. The reason is required for it
   (`reason_required`). When only a part is an aFina refund, only the rest is handed over. A credit applied to the

@@ -17,6 +17,13 @@
             @if($duty['externalId'] !== null) · <code>{{ $duty['externalId'] }}</code>@endif
             @if($duty['refundId'] !== null) · {{ $ui->t('ui_correction_refund') }} <code>{{ $duty['refundId'] }}</code>@endif</p>
     @endforeach
+    @foreach($c['mirrored'] ?? [] as $refund)
+        <p class="af-small af-muted"><span class="af-badge">{{ $ui->t('ui_correction_mirrored') }}</span>
+            {{ $refund['amountMinor'] === null ? $ui->t('ui_corrections_unknown') : $ui->money($refund['amountMinor'], $refund['currency']) }}
+            · {{ $ui->time($refund['refundedAt']) }} · {{ $ui->t('ui_correction_refund') }} <code>{{ $refund['refundId'] }}</code>.
+            {{ $ui->t('ui_correction_mirrored_note', ['service' => $refund['service']]) }}
+            @if($refund['closedAt'] !== null) {{ $ui->t('ui_correction_mirrored_closed', ['at' => $ui->time($refund['closedAt'])]) }}@endif</p>
+    @endforeach
     @if($c['corrections'] !== [])
         <table class="af-table">
             <thead><tr><th>{{ $ui->t('ui_correction') }}</th><th>{{ $ui->t('ui_status') }}</th><th class="num">{{ $ui->t('ui_amount') }}</th><th>{{ $ui->t('ui_correction_settlements') }}</th><th></th></tr></thead>
