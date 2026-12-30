@@ -809,6 +809,13 @@ it('keeps an export a package writes as failed again and again failed, also afte
     expect($rows())->toEqual($first)
         ->and(array_column($first, 'state'))->toBe([ExternalOrigins::FAILED])
         ->and($origins->openAttempt('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', [new OrderIdentity('test', 'scommerce', '813')], new Money(10000, 'EUR')))->toBeFalse();
+
+    // Once the first send turned out to be made, the failed export becomes that one.
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-7');
+
+    expect($origins->crossed(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeTrue()
+        ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(1)
+        ->and(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-7']))->status)->toBe(AdoptionResult::OWN_EXPORT);
 });
 
 it('holds a copy of one of two equal recorded payments while the order still owes more, and links it on a person\'s word', function () {
