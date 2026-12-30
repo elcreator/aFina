@@ -787,6 +787,33 @@ it('does on the link what the next unchanged report would do, once', function (s
     }, AdoptionResult::ADOPTED, null, -10000],
 ]);
 
+it('counts a credit again on the link when the service took it off and shows it again meanwhile', function (bool $unlinkedFirst, string $how) {
+    afinaUnbObserve(ExternalMovement::CREDIT);
+    $unlinkedFirst ? afinaUnbUnlink() : afinaUnbWithdraw(ExternalMovement::CREDIT, $how);
+    $unlinkedFirst ? afinaUnbWithdraw(ExternalMovement::CREDIT, $how) : afinaUnbUnlink();
+    afinaUnbObserve(ExternalMovement::CREDIT, 9000);
+    $events = afinaUnbEvents();
+    afinaUnbObserve(ExternalMovement::CREDIT, 9000);
+    $repeated = afinaUnbEvents();
+    $open = afinaUnbPosition()->openMinor;
+    $linked = afinaUnbRelink();
+
+    expect($repeated)->toBe($events)
+        ->and($open)->toBe(10000)
+        ->and($linked[0]->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaUnbPosition()->openMinor)->toBe(1000);
+})->with([true, false])->with([ExternalMoneyLedger::REVERSED, ExternalMoneyLedger::DEALLOCATED]);
+
+it('keeps a credit off on the link when the service took it off once more after it was back', function () {
+    afinaUnbObserve(ExternalMovement::CREDIT);
+    afinaUnbUnlink();
+    afinaUnbWithdraw(ExternalMovement::CREDIT);
+    afinaUnbObserve(ExternalMovement::CREDIT);
+    afinaUnbWithdraw(ExternalMovement::CREDIT, ExternalMoneyLedger::DEALLOCATED);
+
+    expect(afinaUnbRelink()[0]->status)->toBe(AdoptionResult::UNCHANGED)->and(afinaUnbPosition()->openMinor)->toBe(10000);
+});
+
 it('asks again when an invoice linked again is unlinked once more', function (string $kind, string $status) {
     afinaUnbObserve($kind);
     afinaUnbUnlink();

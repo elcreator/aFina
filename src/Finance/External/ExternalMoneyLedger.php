@@ -55,6 +55,8 @@ final class ExternalMoneyLedger
     public const ADOPTED = 'adopted';
     public const DECLINED = 'declined';
     public const OWN_EXPORT = 'own_export';
+    /** Kind of the event of a withdrawn credit or write-off the service shows again while its invoice is unlinked. */
+    private const PRESENT = 'present';
     public const REVERSED = 'reversed';
     public const DEALLOCATED = 'deallocated';
 
@@ -505,7 +507,8 @@ final class ExternalMoneyLedger
      * - the review of a payment (UNBOUND) closes, or the question that waited behind it opens;
      * - a credit or write-off unbound() took off counts again, with the amount the service showed last. As in observe(), what
      *   the order owes by now is not asked: the money was the order's before;
-     * - money a person kept or took out stays as they decided, and what the service withdrew stays withdrawn.
+     * - money a person kept or took out stays as they decided, and what the service withdrew stays withdrawn
+     *   unless a report showed it again since.
      *
      * A movement whose invoice is not known is left alone, with its review: only a report tells which invoice it is on. A
      * repeat changes nothing.
@@ -575,7 +578,7 @@ final class ExternalMoneyLedger
         return $this->result(AdoptionResult::UNCHANGED, $row);
     }
 
-    /** Whether unbound() took this credit or write-off off its order, and the service did not take it off since. */
+    /** Whether only its unlinked invoice keeps this credit or write-off off its order: unbound() took it off, or the service did and shows it again. */
     private function offWithInvoice(object $row): bool
     {
         if ($row->state !== self::DEALLOCATED || $row->kind === ExternalMovement::PAYMENT || $row->order_local_id === null || !$this->isUnbound($row)) {
@@ -591,7 +594,7 @@ final class ExternalMoneyLedger
             $id = $event?->follows_id;
         } while ($event !== null && in_array($event->kind, ['corrected', 'redated', 'reported'], true));
 
-        return $event !== null && $event->kind === 'unbound' && (int) $event->applied_delta_minor < 0;
+        return $event !== null && ($event->kind === self::PRESENT || ($event->kind === 'unbound' && (int) $event->applied_delta_minor < 0));
     }
 
     private function unbind(object $row, ExternalIdentity $invoice, string $reason): AdoptionResult
@@ -1478,6 +1481,13 @@ final class ExternalMoneyLedger
             if ($this->boundTarget($movement, null) !== null) {
                 $order = null;
             } elseif ($order === null || $row->bound_through !== null) {
+                if ($order !== null && !$this->offWithInvoice($row)) {
+                    // The service took it off too and shows it again: only the unlinked invoice keeps it off, so bound() counts it.
+                    $this->event($row, self::PRESENT, (int) $row->amount_minor, 0, $movement->evidence);
+                    $this->update($row, ['state' => self::DEALLOCATED]);
+                    $row = $this->reload($row);
+                }
+
                 return $same ? $this->result(AdoptionResult::UNCHANGED, $row) : $this->noted($row, $movement);
             }
         }
