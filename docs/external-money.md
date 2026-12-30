@@ -100,7 +100,8 @@ its row is filled then.
 A cashier can record a transfer or cash in the shop, and the accountant can book the same money in the service later.
 Before anything else is decided for a payment, also a part of what the order owes, aFina looks for the payments of the
 order that captured that very amount (a refund since is a movement of its own) that a package recognises as recorded by a person (a receipt of the shop), which no
-movement of the connection stands for yet and which never crossed to or from it:
+movement of the connection stands for yet and which did not cross to or from it (an export that failed did not cross, one with an open outcome
+may have):
 
 - when exactly one of them has the same reference (spaces and case ignored) it is that payment: it is linked to it with the event `matched`, no
   money is added (`AdoptionResult::MATCHED`), and the payment is recorded as coming from the connection, so an exporter
@@ -417,9 +418,14 @@ Money received, credit applied and written off are never added into one paid fig
 - A payment adopted from a connection is recorded as coming from there. Before an exporter sends a captured payment, it
   asks `mayExport()` with its connection and the payment's id: a payment adopted from that connection is not sent back.
   `adoptedFrom()` names the connection.
-- Before the migration, the export calls do nothing and the questions answer as if nothing crossed. Two calls refuse
-  instead, because what they record cannot wait: an export to several orders (`exporting()` with more than one
-  allocation) before the allocations table exists, and an adoption by the ledger before the origins table exists.
+- `crossed()` tells whether a payment went either way or may have: adopted from the connection, exported there, or
+  exported with an open outcome. A failed export does not count. When the service refused a receipt because the invoice
+  was paid already, the bank payment that paid it is therefore linked to the receipt or waits as
+  `EXTERNAL_MONEY_RECORDED`, and is not held as an excess.
+- Before the migration made the origins table, `exporting()`, `exported()` and an adoption by the ledger throw a
+  `FinanceException`: without its origin, the service's copy of an export could be adopted as new money. A package calls
+  `exporting()` before it sends, so nothing is sent. An export to several orders also needs the allocations table.
+  `failed()` does nothing then, and the questions answer as if nothing crossed.
 
 ## What is not covered
 
