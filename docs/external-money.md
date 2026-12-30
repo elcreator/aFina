@@ -257,6 +257,13 @@ When the invoice is linked to the order again, the package calls `bound()` the s
 DB::transaction(function () use ($ledger, $references, $invoice, $order, $binding) {
     $results = $ledger->bound($invoice, $order);
     $references->attach($binding);
+
+    // A current read: an unlink may have committed while bound() waited for it.
+    $live = array_filter($references->reverse($invoice, true), static fn ($r) => $r->local->localId === $order->localId);
+
+    if ($live === []) {
+        throw new RuntimeException('The invoice was unlinked meanwhile; try again.');
+    }
 });
 ```
 
@@ -274,8 +281,12 @@ needs it: otherwise the review stays open and a credit stays off.
 
 Money a person took out or off is no longer the order's and is not looked at. `bound()` comes before `attach()` for the
 same reason as `unbound()` before `detach()`, so it cannot see the binding and trusts the package: let an exception of
-`attach()` roll both back. `unbound()`, `bound()` and reports of one order run one after the other; of an unlink and a
-link at the same time, the last one to commit wins, in the references and in the ledger.
+`attach()` roll both back. `unbound()`, `bound()` and reports of one order run one after the other, and in the ledger the
+last of an unlink and a link to commit wins. Keep the check after `attach()`: on MySQL `attach()` may still see the binding
+that an unlink ended while `bound()` waited, and then writes nothing. The money would count for an order without its
+invoice, and no later report would take it off.
+
+`bound()` moves no money. When the invoice is linked to another order instead, only a report counts it there.
 
 `unbound()` looks at every movement of the invoice's connection that was adopted for that order through that invoice,
 and answers one `AdoptionResult` for each:

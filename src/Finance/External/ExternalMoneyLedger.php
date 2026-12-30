@@ -514,7 +514,10 @@ final class ExternalMoneyLedger
      * observe() locks the order's money and then reads the reference, so the other way round the two could deadlock. It
      * therefore does not see the binding itself and trusts the caller; an attach() that throws has to roll it back.
      * unbound(), bound() and observe() of one order run one after the other under the lock of its money, which this keeps
-     * until the caller commits; the last of unbound() and bound() to commit wins, as its detach() or attach() does.
+     * until the caller commits, so the last of unbound() and bound() to commit wins here. The reference may differ: on MySQL
+     * attach() can still see, in the snapshot of its transaction, a binding whose detach() this call waited for, and then
+     * writes nothing. So read ExternalReferenceRepository::reverse($invoice, true) after attach(), in the transaction, and
+     * roll back when it does not name the order: no later observe() would take the money off again.
      *
      * @param ExternalIdentity $invoice the binding that begins, as the AdoptionTarget names it; its role does not matter
      *

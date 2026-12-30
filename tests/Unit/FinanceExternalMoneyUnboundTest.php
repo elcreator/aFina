@@ -716,8 +716,9 @@ function afinaUnbRelink(string $order = 'A', string $invoice = '7'): array
     return DB::transaction(static function () use ($order, $invoice) {
         $results = afinaUnbLedger()->bound(afinaUnbInvoice($invoice), afinaUnbOrder($order));
         afinaUnbBind($order, $invoice);
+        $live = array_filter(app(ExternalReferenceRepository::class)->reverse(afinaUnbInvoice($invoice), true), static fn ($r) => $r->local->localId === $order);
 
-        return $results;
+        return $live !== [] ? $results : throw new RuntimeException('The invoice was unlinked meanwhile; try again.');
     });
 }
 
