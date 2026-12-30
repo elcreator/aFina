@@ -1,6 +1,7 @@
 <?php
 
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\External\AdoptionResult;
@@ -8,11 +9,16 @@ use Elcreator\aFina\Finance\External\AdoptionTarget;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\External\ExternalMoneyReviews;
 use Elcreator\aFina\Finance\External\ExternalMovement;
+use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFina\Finance\External\MoneyPosition;
+use Elcreator\aFina\Finance\External\MovementState;
+use Elcreator\aFina\Finance\External\RemotePayment;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
@@ -702,4 +708,361 @@ it('locks the order\'s money before the movements and the reference, as a report
     expect($locked[0])->toContain('afina_order_money')
         ->and($locked[1])->toContain('afina_finance_external_money')
         ->and($rows[0])->toBeLessThan($detach[0]);
+});
+
+/** What a package does when the service links the invoice again. @return list<AdoptionResult> */
+function afinaUnbRelink(string $order = 'A', string $invoice = '7'): array
+{
+    return DB::transaction(static function () use ($order, $invoice) {
+        $results = afinaUnbLedger()->bound(afinaUnbInvoice($invoice), afinaUnbOrder($order));
+        afinaUnbBind($order, $invoice);
+
+        return $results;
+    });
+}
+
+/** @return list<array<string, mixed>> the movement and its events without what differs between two runs */
+function afinaUnbKept(): array
+{
+    $drop = array_flip(['id', 'uuid', 'payment_uuid', 'money_id', 'follows_id', 'last_event_id', 'evidence', 'created_at', 'updated_at', 'opened_at', 'opened_at_ts']);
+
+    return array_map(static fn (object $row) => array_diff_key((array) $row, $drop),
+        [...DB::table(ExternalMoneyLedger::TABLE)->get(), ...DB::table(ExternalMoneyLedger::EVENTS)->orderBy('id')->get()]);
+}
+
+it('does on the link what the next unchanged report would do, once', function (string $kind, \Closure $before, string $status, ?string $code, int $open) {
+    $before();
+    $results = afinaUnbRelink();
+    $linked = afinaUnbKept();
+    $row = afinaUnbRow();
+    $repeat = afinaUnbRelink();
+
+    expect($results)->toHaveCount(1)
+        ->and([$results[0]->status, $results[0]->state, $results[0]->code])->toBe([$status, ExternalMoneyLedger::ADOPTED, $code])
+        ->and(afinaUnbPosition()->openMinor)->toBe($open)
+        ->and([$repeat[0]->status, $repeat[0]->code])->toBe([AdoptionResult::UNCHANGED, $code])
+        ->and(afinaUnbRow())->toEqual($row)
+        ->and(afinaUnbRow()->unbound_from)->toBeNull();
+
+    // The same money again, healed by a report.
+    afinaUnbSetUp($this);
+    afinaUnbBind();
+    $before();
+    afinaUnbBind();
+    $amount = (int) afinaUnbRow()->amount_minor;
+    $day = substr((string) (afinaUnbRow()->reported_occurred_at ?? afinaUnbRow()->occurred_at), 0, 10);
+    $observed = afinaUnbObserve($kind, $amount, overrides: ['occurredAt' => $day . 'T12:00:00.000Z']);
+
+    expect($observed->status)->toBe($status)->and(afinaUnbKept())->toEqual($linked);
+})->with([
+    'payment' => [ExternalMovement::PAYMENT, function () {
+        afinaUnbObserve();
+        afinaUnbUnlink();
+    }, AdoptionResult::ADOPTED, null, 0],
+    'payment with a question behind' => [ExternalMovement::PAYMENT, function () {
+        afinaUnbObserve();
+        afinaUnbObserve(overrides: ['occurredAt' => '2027-01-02T12:00:00.000Z']);
+        afinaUnbUnlink();
+    }, AdoptionResult::REVIEW, ExternalMoneyLedger::CASH_REDATED, 0],
+    'payment a person kept' => [ExternalMovement::PAYMENT, function () {
+        afinaUnbObserve();
+        afinaUnbUnlink();
+        afinaUnbDecide(ExternalMoneyLedger::SETTLED);
+    }, AdoptionResult::ADOPTED, null, 0],
+    'credit' => [ExternalMovement::CREDIT, function () {
+        afinaUnbObserve(ExternalMovement::CREDIT);
+        afinaUnbUnlink();
+    }, AdoptionResult::ADOPTED, null, 0],
+    'write-off changed while unlinked' => [ExternalMovement::WRITE_OFF, function () {
+        afinaUnbObserve(ExternalMovement::WRITE_OFF);
+        afinaUnbUnlink();
+        afinaUnbObserve(ExternalMovement::WRITE_OFF, 9000);
+    }, AdoptionResult::ADOPTED, null, 1000],
+    // As a report does: what the order was paid meanwhile is not asked.
+    'credit of an order paid since' => [ExternalMovement::CREDIT, function () {
+        afinaUnbObserve(ExternalMovement::CREDIT);
+        afinaUnbUnlink();
+        DB::transaction(static fn () => app(InternalPayments::class)->capture(new InternalCapture('giftcard', 'ref-1', new Money(10000, 'EUR'), 'test', 'final', 'scommerce', 'A')));
+    }, AdoptionResult::ADOPTED, null, -10000],
+]);
+
+it('asks again when an invoice linked again is unlinked once more', function (string $kind, string $status) {
+    afinaUnbObserve($kind);
+    afinaUnbUnlink();
+    afinaUnbRelink();
+
+    expect(afinaUnbUnlink()[0]->status)->toBe($status)
+        ->and(afinaUnbRelink()[0]->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaUnbPosition()->openMinor)->toBe(0)
+        ->and(afinaUnbFinance()['refunds'])->toBe(0);
+})->with([[ExternalMovement::PAYMENT, AdoptionResult::REVIEW], [ExternalMovement::CREDIT, AdoptionResult::CHANGED]]);
+
+it('leaves money a person took out or off alone when the invoice is linked again', function (string $kind) {
+    afinaUnbObserve($kind);
+    $kind === ExternalMovement::PAYMENT ?: afinaUnbForget();
+    afinaUnbUnlink();
+    afinaUnbDecide(ExternalMoneyLedger::TAKE_OUT);
+    $row = afinaUnbRow();
+
+    expect(afinaUnbRelink())->toBe([])
+        ->and(afinaUnbRow())->toEqual($row)
+        ->and(afinaUnbPosition()->openMinor)->toBe(10000);
+})->with([ExternalMovement::PAYMENT, ExternalMovement::CREDIT]);
+
+it('leaves money the service withdrew alone, before or after the unlink', function (string $kind, string $how, bool $unlinkedFirst) {
+    afinaUnbObserve($kind);
+    $unlinkedFirst ? afinaUnbUnlink() : afinaUnbWithdraw($kind, $how);
+    $unlinkedFirst ? afinaUnbWithdraw($kind, $how) : afinaUnbUnlink();
+    $repeat = afinaUnbWithdraw($kind, $how);
+    $row = afinaUnbRow();
+    $events = afinaUnbEvents();
+    $results = afinaUnbRelink();
+
+    expect([$repeat->status, $results[0]->status, $results[0]->state])->toBe([AdoptionResult::UNCHANGED, AdoptionResult::UNCHANGED, $how])
+        ->and(afinaUnbRow())->toEqual($row)
+        ->and(afinaUnbEvents())->toBe($events)
+        ->and(count(array_keys($events, $how, true)))->toBe(1)
+        ->and(afinaUnbPosition()->openMinor)->toBe(10000)
+        // The service shows it on the invoice again.
+        ->and(afinaUnbObserve($kind)->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaUnbPosition()->openMinor)->toBe(0);
+})->with([ExternalMovement::PAYMENT, ExternalMovement::CREDIT])->with([ExternalMoneyLedger::REVERSED, ExternalMoneyLedger::DEALLOCATED])->with([true, false]);
+
+it('leaves money whose invoice is not known to a report or a person', function () {
+    afinaUnbObserve(ExternalMovement::CREDIT);
+    afinaUnbForget();
+    afinaUnbUnlink();
+    $row = afinaUnbRow();
+    $results = afinaUnbRelink();
+
+    expect([$results[0]->status, $results[0]->code])->toBe([AdoptionResult::UNCHANGED, ExternalMoneyLedger::UNBOUND])
+        ->and(afinaUnbRow())->toEqual($row)
+        ->and(afinaUnbObserve(ExternalMovement::CREDIT)->status)->toBe(AdoptionResult::ADOPTED);
+});
+
+it('links only the money of this order, invoice, service and connection', function (ExternalIdentity $invoice, string $order) {
+    afinaUnbObserve(ExternalMovement::CREDIT);
+    afinaUnbUnlink();
+    $row = afinaUnbRow();
+
+    expect(afinaUnbLedger()->bound($invoice, afinaUnbOrder($order)))->toBe([])
+        ->and(afinaUnbRow())->toEqual($row);
+})->with([
+    'another invoice' => fn () => [afinaUnbInvoice('8'), 'A'],
+    'another order' => fn () => [afinaUnbInvoice(), 'B'],
+    'another connection' => fn () => [new ExternalIdentity('zoho', 'invoice', '7', 'zoho-2', 'test'), 'A'],
+    'another service' => fn () => [new ExternalIdentity('other', 'invoice', '7', AFINA_UNB_CONNECTION, 'test'), 'A'],
+]);
+
+it('refuses to link an invoice without an id or of another environment', function (string $id, string $environment) {
+    expect(fn () => afinaUnbLedger()->bound(new ExternalIdentity('zoho', 'invoice', $id, AFINA_UNB_CONNECTION, $environment), afinaUnbOrder()))->toThrow(FinanceException::class);
+})->with([['', 'test'], ['7', 'live']]);
+
+it('refuses to link before the migration of the bindings ran, and does nothing without the ledger', function () {
+    (require dirname(__DIR__, 2) . '/database/migrations/2027_01_14_000001_add_afina_finance_external_money_binding.php')->down();
+    $this->app->forgetInstance(ExternalMoneyLedger::class);
+
+    expect(fn () => afinaUnbRelink())->toThrow(FinanceException::class, 'migrations');
+
+    DB::getSchemaBuilder()->drop(ExternalMoneyLedger::TABLE);
+
+    expect(afinaUnbRelink())->toBe([]);
+});
+
+it('links nothing when the binding is refused', function () {
+    afinaUnbObserve(ExternalMovement::CREDIT);
+    afinaUnbUnlink();
+    $row = afinaUnbRow();
+
+    expect(fn () => DB::transaction(static function () {
+        afinaUnbLedger()->bound(afinaUnbInvoice(), afinaUnbOrder());
+        throw new RuntimeException('attach() refused it');
+    }))->toThrow(RuntimeException::class)
+        ->and(afinaUnbRow())->toEqual($row)
+        ->and(afinaUnbEvents())->toBe(['adopted', 'unbound'])
+        ->and(afinaUnbRelink()[0]->status)->toBe(AdoptionResult::ADOPTED);
+});
+
+it('locks the order\'s money before the movements and the reference when it links, as a report does', function () {
+    afinaUnbObserve();
+    afinaUnbUnlink();
+    $statements = afinaLockedStatements();
+    afinaUnbRelink();
+    $at = static fn (string $table, string $what) => array_key_first(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, $table) && str_contains($sql, $what)));
+
+    expect($at('afina_order_money', 'for update'))->toBeLessThan($at('afina_finance_external_money', 'for update'))
+        ->and($at('afina_finance_external_money', 'for update'))->toBeLessThan($at('afina_external_refs', 'update afina_external_refs') ?? -1);
+});
+
+it('makes a report and an unlink wait for a link in flight, and the last one wins', function () {
+    afinaUnbRace($this, function (Connection $peer) {
+        afinaUnbObserve(ExternalMovement::CREDIT);
+        afinaUnbUnlink();
+        DB::beginTransaction();
+        afinaUnbRelink();
+        $report = afinaUnbPeerWaits(static fn () => afinaUnbObserve(ExternalMovement::CREDIT, 9000));
+        $unlink = afinaUnbPeerWaits(static fn () => afinaUnbUnlink());
+        DB::commit();
+
+        // SQLite makes no reader wait, and before the link there is nothing for the unlink to write.
+        expect([$report, $unlink])->toBe([true, DB::getDriverName() !== 'sqlite'])
+            ->and(afinaUnbPosition()->openMinor)->toBe(0)
+            ->and(afinaUnbUnlink()[0]->status)->toBe(AdoptionResult::CHANGED)
+            ->and(afinaUnbPosition()->openMinor)->toBe(10000)
+            ->and(app(ExternalReferenceRepository::class)->find(afinaUnbRef()))->toBeNull();
+    });
+});
+
+it('makes a link wait for an unlink in flight, and then counts the money again', function () {
+    afinaUnbRace($this, function (Connection $peer) {
+        afinaUnbObserve(ExternalMovement::CREDIT);
+        DB::beginTransaction();
+        afinaUnbUnlink();
+        $waited = afinaUnbPeerWaits(static fn () => afinaUnbRelink());
+        DB::commit();
+
+        // As above: before the unlink there is nothing for the link to write.
+        expect($waited)->toBe(DB::getDriverName() !== 'sqlite')
+            ->and(afinaUnbRelink()[0]->status)->toBe(AdoptionResult::ADOPTED)
+            ->and(afinaUnbEvents())->toBe(['adopted', 'unbound', 'restored']);
+    });
+});
+
+function afinaUnbFind(string $kind = ExternalMovement::PAYMENT, string $connection = AFINA_UNB_CONNECTION): ?MovementState
+{
+    return afinaUnbLedger()->find('test', $connection, 'org-1', $kind, 'mov-1');
+}
+
+it('tells whether a person took the money out, until it counts again', function (string $kind) {
+    afinaUnbObserve($kind);
+    $kind === ExternalMovement::PAYMENT ?: afinaUnbForget();
+    $seen = [afinaUnbFind($kind)->takenOut];
+    afinaUnbUnlink();
+    $seen[] = afinaUnbFind($kind)->takenOut;
+    afinaUnbDecide(ExternalMoneyLedger::TAKE_OUT);
+    $out = afinaUnbFind($kind);
+    afinaUnbBind('B');
+    // More than the order owes: it waits as new money.
+    afinaUnbObserve($kind, 12000, ['B']);
+    $waits = afinaUnbFind($kind);
+    afinaUnbObserve($kind, 10000, ['B']);
+
+    expect($seen)->toBe([false, false])
+        ->and([$out->takenOut, $out->state, $out->countedDay, $out->shownDay])->toBe([true, ExternalMoneyLedger::DEALLOCATED, null, '2026-12-05'])
+        ->and([$waits->takenOut, $waits->state])->toBe([true, ExternalMoneyLedger::REVIEW])
+        ->and([afinaUnbFind($kind)->takenOut, afinaUnbFind($kind)->state])->toBe([false, ExternalMoneyLedger::ADOPTED]);
+})->with([ExternalMovement::PAYMENT, ExternalMovement::CREDIT]);
+
+it('does not take money withdrawn before it counted for taken out, and says when it cannot tell', function () {
+    afinaUnbObserve(orders: []);
+    afinaUnbWithdraw();
+    $never = afinaUnbFind();
+    DB::table(ExternalMoneyLedger::EVENTS)->delete();
+    $lost = afinaUnbFind()->takenOut;
+    DB::getSchemaBuilder()->drop(ExternalMoneyLedger::EVENTS);
+
+    expect([$never->state, $never->order, $never->paymentId, $never->takenOut])->toBe([ExternalMoneyLedger::REVERSED, null, null, false])
+        ->and([$lost, afinaUnbFind()->takenOut])->toBe([null, null]);
+});
+
+it('tells the question that waits behind an unlinked invoice', function () {
+    afinaUnbObserve();
+    afinaUnbObserve(overrides: ['occurredAt' => '2027-01-02T12:00:00.000Z']);
+    $open = afinaUnbFind();
+    afinaUnbUnlink();
+    $state = afinaUnbFind();
+    (require dirname(__DIR__, 2) . '/database/migrations/2027_01_14_000001_add_afina_finance_external_money_binding.php')->down();
+    $this->app->forgetInstance(ExternalMoneyLedger::class);
+
+    expect([$open->code, $open->waitingCode])->toBe([ExternalMoneyLedger::CASH_REDATED, null])
+        ->and([$state->code, $state->waitingCode, $state->countedDay, $state->shownDay])->toBe([ExternalMoneyLedger::UNBOUND, ExternalMoneyLedger::CASH_REDATED, '2026-12-05', '2027-01-02'])
+        ->and(afinaUnbFind()->waitingCode)->toBeNull()
+        ->and(afinaUnbFind(connection: 'zoho-2'))->toBeNull();
+});
+
+/** A payment the shop recorded itself for order A. */
+function afinaUnbReceipt(string $source = 'giftcard'): string
+{
+    return DB::transaction(static fn () => app(InternalPayments::class)->capture(new InternalCapture($source, 'ref-' . $source, new Money(10000, 'EUR'), 'test', 'final', 'scommerce', 'A')))->paymentId;
+}
+
+/** @return list<list<string|null>> */
+function afinaUnbRemotes(string $paymentId): array
+{
+    return array_map(static fn (RemotePayment $r) => array_values(get_object_vars($r)), app(ExternalOrigins::class)->remotesOf($paymentId));
+}
+
+it('names the payment of the service that was adopted as new money, also after it was taken out', function () {
+    // The same id at another connection and in another organization is another payment.
+    afinaUnbObserve(orders: [], overrides: ['connectionId' => 'zoho-2']);
+    afinaUnbObserve(orders: [], overrides: ['organization' => 'org-2']);
+    $id = (string) afinaUnbObserve(overrides: ['allocationId' => 'part-1'])->paymentId;
+    $adopted = afinaUnbRemotes($id);
+    afinaUnbUnlink();
+    afinaUnbReview();
+    $row = DB::table(ExternalMoneyLedger::TABLE)->whereNotNull('payment_uuid')->first();
+    afinaUnbLedger()->decide((int) $row->id, (int) $row->revision, ExternalMoneyLedger::TAKE_OUT, 'manager:7', '');
+
+    expect($adopted)->toBe([['test', AFINA_UNB_CONNECTION, 'org-1', 'payment', 'mov-1', 'part-1']])
+        ->and(afinaUnbRemotes($id))->toBe([['test', AFINA_UNB_CONNECTION, 'org-1', 'payment', 'mov-1', null]])
+        ->and([afinaUnbRemotes(''), afinaUnbRemotes('not-a-payment')])->toBe([[], []]);
+});
+
+it('names every payment a receipt of the shop was linked to by a person', function () {
+    $receipt = afinaUnbReceipt();
+    afinaUnbLedger()->recognise(static fn (string $uuid) => $uuid === $receipt ? '' : null);
+    $none = afinaUnbRemotes($receipt);
+    afinaUnbObserve();
+    afinaUnbDecide(ExternalMoneyLedger::SAME);
+    $one = afinaUnbRemotes($receipt);
+    app(ExternalReferenceRepository::class)->attach(new ReferenceBinding(new ReferenceQuery('zoho', 'invoice', 'order', 'A', 'zoho-2', 'test', 'scommerce'), '7'));
+    afinaUnbObserve(overrides: ['connectionId' => 'zoho-2', 'candidates' => [new AdoptionTarget(afinaUnbOrder(), 'org-1', 'EUR', 10000,
+        new ExternalIdentity('zoho', 'invoice', '7', 'zoho-2', 'test'), 'INV')]]);
+    afinaUnbDecide(ExternalMoneyLedger::SAME);
+
+    expect($none)->toBe([])
+        ->and($one)->toBe([['test', AFINA_UNB_CONNECTION, 'org-1', 'payment', 'mov-1', '']])
+        ->and(afinaUnbRemotes($receipt))->toBe([...$one, ['test', 'zoho-2', 'org-1', 'payment', 'mov-1', '']]);
+});
+
+it('names the payment a package captured itself and reported as existing', function () {
+    $payment = afinaUnbReceipt('zoho');
+    afinaUnbLedger()->adoptExisting(afinaUnbMovement(), $payment);
+
+    expect(afinaUnbRemotes($payment))->toBe([['test', AFINA_UNB_CONNECTION, 'org-1', 'payment', 'mov-1', '']]);
+});
+
+it('names nothing for a payment aFina exported itself', function () {
+    $receipt = afinaUnbReceipt();
+    $origins = app(ExternalOrigins::class);
+    $origins->exporting('test', AFINA_UNB_CONNECTION, 'org-1', 'payment', $receipt, 'payment', afinaUnbOrder(), new Money(10000, 'EUR'));
+    $open = afinaUnbRemotes($receipt);
+    $origins->exported('test', AFINA_UNB_CONNECTION, 'org-1', 'payment', $receipt, 'payment', 'mov-1');
+    afinaUnbObserve();
+
+    expect([$open, afinaUnbRemotes($receipt), afinaUnbRow()->state])->toBe([[], [], ExternalMoneyLedger::OWN_EXPORT])
+        ->and($origins->exportedTo(AFINA_UNB_CONNECTION, $receipt))->toBeTrue();
+});
+
+it('names the payment from the table that is there, and nothing without both', function () {
+    $id = (string) afinaUnbObserve()->paymentId;
+    $schema = DB::getSchemaBuilder();
+    $schema->rename(ExternalOrigins::TABLE, 'origins_away');
+    $ledger = afinaUnbRemotes($id);
+    $schema->drop(ExternalMoneyLedger::TABLE);
+    $neither = afinaUnbRemotes($id);
+    $schema->rename('origins_away', ExternalOrigins::TABLE);
+
+    expect($ledger)->toBe([['test', AFINA_UNB_CONNECTION, 'org-1', 'payment', 'mov-1', '']])
+        ->and($neither)->toBe([])
+        ->and(afinaUnbRemotes($id))->toBe([['test', AFINA_UNB_CONNECTION, 'org-1', 'payment', 'mov-1', null]]);
+});
+
+it('answers for an event whose payment id a minimisation policy took away, by the entity the event names', function () {
+    $id = (string) afinaUnbObserve()->paymentId;
+    $event = DB::table('afina_events')->where('event_type', 'PaymentCaptured')->first();
+    $view = (new Minimiser())->project(EventRecord::forEvent((new EventStore())->find($event->event_id)->event, 1, 'eu', 1), 'observer')->event;
+
+    expect($view->payload)->not->toHaveKey('payment_id')
+        ->and(afinaUnbRemotes((string) $view->source_entity_id))->toBe([['test', AFINA_UNB_CONNECTION, 'org-1', 'payment', 'mov-1', '']]);
 });

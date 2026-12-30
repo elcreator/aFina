@@ -174,7 +174,63 @@ final class ExternalOrigins
             && $part(DB::table(self::ALLOCATIONS)->whereIn('origin_id', static fn ($q) => $open($q->select('id')->from(self::TABLE))))->exists();
     }
 
-    /** The connection a Finance payment was adopted from; null when aFina did not adopt it. */
+    /**
+     * The payments of accounting services a Finance payment stands for: the one it was adopted from as new money, the one a
+     * person linked it to (ExternalMoneyLedger::SAME) or a package did (the same reference, adoptExisting()). A list,
+     * as one payment, such as a receipt of the shop, can stand for one in each of several connections; which of them is
+     * meant is for the caller to say. It still names the origin of a payment taken out of Finance since.
+     *
+     * Empty for a payment that came from no service, also for one aFina exported there itself: that copy is aFina's own
+     * money (exportedTo(), isOwnExport()). Without the table of the origins the ledger answers, without that of the ledger
+     * the origins do, then with no allocation. It reads only and takes no lock.
+     *
+     * @param string $paymentId the uuid of the Finance payment
+     *
+     * @return list<RemotePayment>
+     */
+    public function remotesOf(string $paymentId): array
+    {
+        $remotes = $named = [];
+
+        if ($paymentId === '') {
+            return [];
+        }
+
+        $schema = DB::connection()->getSchemaBuilder();
+
+        if ($schema->hasTable(ExternalMoneyLedger::TABLE)) {
+            // A movement that holds a payment counts for its order, and only the order has an index.
+            $payment = $schema->hasTable('afina_payments') ? DB::table('afina_payments')->where('uuid', $paymentId)
+                ->first(['environment', 'commerce_source', 'order_local_type', 'order_local_id']) : null;
+            $rows = DB::table(ExternalMoneyLedger::TABLE)->where('payment_uuid', $paymentId)
+                ->when(($payment->order_local_id ?? null) !== null, static fn ($q) => $q->where('environment', $payment->environment)
+                    ->where('commerce_source', $payment->commerce_source)->where('order_local_type', $payment->order_local_type)->where('order_local_id', $payment->order_local_id))
+                ->orderBy('id')->get(['environment', 'connection_id', 'organization', 'kind', 'remote_id', 'allocation_id']);
+
+            foreach ($rows as $row) {
+                $remotes[] = $remote = new RemotePayment((string) $row->environment, (string) $row->connection_id, (string) $row->organization, (string) $row->kind,
+                    (string) $row->remote_id, (string) $row->allocation_id);
+                $named[] = [$remote->environment, $remote->connectionId, $remote->organization, $remote->kind, $remote->remoteId];
+            }
+        }
+
+        if ($this->installed()) {
+            $rows = DB::table(self::TABLE)->where('local_kind', 'payment')->where('local_ref', $paymentId)->where('origin', self::EXTERNAL)
+                ->orderBy('id')->get(['environment', 'connection_id', 'organization', 'remote_kind', 'remote_id']);
+
+            foreach ($rows as $row) {
+                $name = [(string) $row->environment, (string) $row->connection_id, (string) $row->organization, (string) $row->remote_kind, (string) $row->remote_id];
+
+                if (!in_array($name, $named, true)) {
+                    $remotes[] = new RemotePayment(...$name);
+                }
+            }
+        }
+
+        return $remotes;
+    }
+
+    /** The connection a Finance payment was adopted from, any one of several (remotesOf() names all); null when aFina did not adopt it. */
     public function adoptedFrom(string $paymentId): ?string
     {
         if (!$this->installed()) {
