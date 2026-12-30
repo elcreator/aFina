@@ -9,6 +9,7 @@ use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\ObservationStore;
 use Elcreator\aFina\Documents\RecordedObservation;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\External\MirroredRefunds;
 use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
@@ -171,13 +172,20 @@ final class CorrectionQueries
             $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, -$open, $currency, end($applied)->id, end($applied)->documentId, code: 'applied_then_paid');
         }
 
+        $mirrored = [];
+
         foreach ($this->unallocatedRefunds($db, $original) as $refund) {
+            if ($refund['mirrored'] !== null) {
+                $mirrored[] = $refund['mirrored'];
+                continue;
+            }
+
             $duties[] = new CorrectionDuty($refund['overlap'] ? CorrectionDuty::REVIEW : CorrectionDuty::CORRECT, $refund['open'], $refund['currency'], refundId: $refund['uuid'],
                 code: $refund['overlap'] ? 'refund_overlap_unknown' : null);
         }
 
         return new CorrectionPosition((string) $original->uuid, $currency, $state['original'], $state['total'], $state['buckets'], $state['lines'], $state['closed'],
-            $records, array_column($state['unrecorded'], 0), $duties);
+            $records, array_column($state['unrecorded'], 0), $duties, $mirrored);
     }
 
     /**
@@ -669,8 +677,9 @@ final class CorrectionQueries
      *
      * Several corrections naming a refund may name one part or separate parts: the amount open is then not known (null).
      * `overlap` tells that the refund may be fully held (a review), otherwise some of it is open for sure (a correction).
+     * `mirrored` is the note of one that only follows money the accounting service took away: nothing is due for it.
      *
-     * @return list<array{uuid: string, open: ?int, currency: string, overlap: bool}>
+     * @return list<array{uuid: string, open: ?int, currency: string, overlap: bool, mirrored: ?MirroredRefund}>
      */
     private function unallocatedRefunds(DbConnection $db, object $original): array
     {
@@ -679,8 +688,9 @@ final class CorrectionQueries
         }
 
         $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))->where('status', 'confirmed')->orderBy('id')
-            ->get(['uuid', 'amount_minor', 'currency'])->all();
+            ->get(['uuid', 'amount_minor', 'currency', ...self::createdColumns($db)])->all();
         $parts = [];
+        $mirrors = (new MirroredRefunds())->of($db, array_map(static fn (object $r) => (string) $r->uuid, $refunds));
 
         foreach ($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')) as $s) {
             self::hold($parts[$s['refund']], $s['withdrawn'], $s['correction'], $s['amount'] - $s['freed'], $s['moved']);
@@ -694,12 +704,26 @@ final class CorrectionQueries
             $overlap = self::heldAtMost($held) !== self::heldOnce($held);
 
             if ($left > 0) {
+                $mirror = $mirrors[(string) $r->uuid] ?? null;
                 $open[] = ['uuid' => (string) $r->uuid, 'open' => $overlap ? null : $left, 'currency' => (string) $r->currency,
-                    'overlap' => $overlap && (int) $r->amount_minor <= self::heldAtMost($held)];
+                    'overlap' => $overlap && (int) $r->amount_minor <= self::heldAtMost($held),
+                    'mirrored' => $mirror === null ? null : new MirroredRefund((string) $r->uuid, $overlap ? null : $left, (string) $r->currency, $mirror['service'],
+                        self::createdAt($r), $mirror['linked_ts'] === null ? null : Timestamp::format(new \DateTimeImmutable('@' . $mirror['linked_ts'])))];
             }
         }
 
         return $open;
+    }
+
+    /** @return list<string> the columns of a refund createdAt() reads */
+    private static function createdColumns(DbConnection $db): array
+    {
+        return ['created_at', ...($db->getSchemaBuilder()->hasColumns('afina_refunds', ['created_ts', 'day_zone']) ? ['created_ts', 'day_zone'] : [])];
+    }
+
+    private static function createdAt(object $refund): ?string
+    {
+        return ($created = EventTime::told($refund, 'created_at')) === null ? null : Timestamp::format($created);
     }
 
     /**
@@ -718,14 +742,14 @@ final class CorrectionQueries
 
         $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))
             ->where('status', $unconfirmed ? '!=' : '=', $unconfirmed ? 'failed' : 'confirmed')->orderBy('id')
-            ->get(['uuid', 'amount_minor', 'currency', 'created_at', ...($db->getSchemaBuilder()->hasColumns('afina_refunds', ['created_ts', 'day_zone']) ? ['created_ts', 'day_zone'] : [])])->all();
+            ->get(['uuid', 'amount_minor', 'currency', ...self::createdColumns($db)])->all();
         $used = $this->standing($refunds === [] ? [] : $this->refundSettlements($db, array_column($refunds, 'uuid')));
         $left = [];
 
         foreach ($refunds as $r) {
             if (($open = (int) $r->amount_minor - ($used[$r->uuid] ?? 0)) > 0) {
                 $left[] = ['id' => (string) $r->uuid, 'amount_minor' => (int) $r->amount_minor, 'left_minor' => $open, 'currency' => (string) $r->currency,
-                    'created_at' => ($created = EventTime::told($r, 'created_at')) === null ? null : Timestamp::format($created)];
+                    'created_at' => self::createdAt($r)];
             }
         }
 

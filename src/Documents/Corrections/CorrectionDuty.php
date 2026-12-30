@@ -14,7 +14,7 @@ final readonly class CorrectionDuty
     public const SETTLE = 'settlement_due';
     /** An issued debit is not paid yet. */
     public const PAY = 'payment_due';
-    /** Money went back for this document and no correction accounts for it yet; no amount when corrections name the refund and the open part is not known. */
+    /** Money went back for this document and no correction accounts for it yet (a refund that only follows money the accounting service took away is none, see MirroredRefund); no amount when corrections name the refund and the open part is not known. */
     public const CORRECT = 'correction_due';
     /** A correcting document is recorded without a correction here: what it changed is counted from its totals, its settlement is not tracked. */
     public const RECORD = 'record_due';
