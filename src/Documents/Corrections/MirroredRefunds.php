@@ -1,6 +1,6 @@
 <?php
 
-namespace Elcreator\aFina\Finance\External;
+namespace Elcreator\aFina\Documents\Corrections;
 
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
@@ -9,15 +9,19 @@ use Illuminate\Support\Facades\DB;
  * Refunds in Finance that only follow money an accounting service took away: a person took a reversed, deallocated,
  * unbound or lowered payment out of Finance. Nothing was sold back, so no correcting document is due for them.
  *
- * They are told by the ledger's own event, which names the refund it made, never by the reason of a refund: a package or
+ * They are told by the event of the external money ledger, which names the refund it made, never by the reason of a refund: a package or
  * a person can write any reason.
  */
 final class MirroredRefunds
 {
+    // Tables of Finance, which may not be there: the kernel only reads them by name.
+    private const EVENTS = 'afina_finance_external_money_events';
+    private const MONEY = 'afina_finance_external_money';
+
     /** Whether the events name their refunds (migration 2027_02_07_000001); before it no refund is told as such. */
     public static function installed(DbConnection $db): bool
     {
-        return $db->getSchemaBuilder()->hasColumns(ExternalMoneyLedger::EVENTS, ['refund_uuid', 'refund_linked_ts']);
+        return $db->getSchemaBuilder()->hasColumns(self::EVENTS, ['refund_uuid', 'refund_linked_ts']);
     }
 
     /** Whether the refund, such as the `refund_id` of a PaymentRefunded, needs no correcting document. */
@@ -38,7 +42,7 @@ final class MirroredRefunds
         $out = [];
 
         foreach ($refundIds === [] || !self::installed($db) ? [] : array_chunk($refundIds, 500) as $chunk) {
-            foreach ($db->table(ExternalMoneyLedger::EVENTS . ' as e')->join(ExternalMoneyLedger::TABLE . ' as m', 'm.id', '=', 'e.money_id')
+            foreach ($db->table(self::EVENTS . ' as e')->join(self::MONEY . ' as m', 'm.id', '=', 'e.money_id')
                 ->whereIn('e.refund_uuid', $chunk)->get(['e.refund_uuid', 'e.refund_linked_ts', 'm.source']) as $row) {
                 $out[(string) $row->refund_uuid] = ['service' => (string) $row->source, 'linked_ts' => $row->refund_linked_ts === null ? null : (int) $row->refund_linked_ts];
             }

@@ -2200,3 +2200,38 @@ it('lets only one of two people take the same difference out at once', function 
             ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'lowered')->pluck('actor')->all())->toBe(['manager:7']);
     });
 });
+
+it('counts a lowering settled before into the next difference, as Finance still holds that money', function () {
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+    $source->resolveWith(afinaExtLowered(9000)->id, 'settled', 'manager:7', '');
+    $again = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(6000, 'EUR')]));
+
+    expect(afinaExtReview($again->movementId)->details['difference'])->toBe('40.00 EUR');
+});
+
+it('lets a person take the difference out on the Reviews tab, with the permission, a confirmation and the exact amount', function () {
+    require_once __DIR__ . '/../manager.php';
+    $this->app->instance(Psr\Log\LoggerInterface::class, new AfinaMcpLog());
+    afinaManagerViews($this->app);
+    $this->app->instance(ReviewSources::class, new ReviewSources());
+    $this->app->make(ReviewSources::class)->add(new ExternalMoneyReviews(afinaExtLedger(), $this->app->make('translator')));
+    $review = afinaExtLowered();
+    $view = [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE];
+    $fields = ['return' => 'tab=reviews', 'source' => ExternalMoneyReviews::KEY, 'id' => $review->id, 'action' => 'take_difference', 'inputs' => ['amount' => '40.00 EUR'],
+        'reason' => 'lowered by the bank', 'confirm' => '1'];
+    afinaMcpAs(AFINA_MCP_MANAGER, $view);
+    $denied = afinaManagerPost('reviewAct', $fields);
+    afinaMcpAs(AFINA_MCP_MANAGER, [...$view, Elcreator\aFina\Security\Permissions::CAPTURE]);
+    $page = (string) afinaManagerGet(['tab' => 'reviews'])->getContent();
+    $refused = [$denied, afinaManagerPost('reviewAct', ['confirm' => ''] + $fields), afinaManagerPost('reviewAct', ['inputs' => ['amount' => '30.00 EUR']] + $fields),
+        afinaManagerPost('reviewAct', array_diff_key($fields, ['inputs' => 1]))];
+
+    expect($page)->toContain('Take out the difference')->toContain('Finance records a refund of 40.00 EUR, once')->toContain('<option value="40.00 EUR">')->not->toContain(':amount')
+        ->and(array_filter($refused, static fn ($r) => $r->getStatusCode() < 400))->toBe([])
+        ->and(DB::table('afina_refunds')->count())->toBe(0);
+
+    expect(afinaManagerPost('reviewAct', $fields)->getStatusCode())->toBe(303)
+        ->and(afinaExtTaken())->toBe([[4000, 'external_money_changed']])
+        ->and(afinaManagerPost('reviewAct', $fields)->getStatusCode())->toBeGreaterThanOrEqual(400)
+        ->and(DB::table('afina_refunds')->count())->toBe(1);
+});

@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * The refund in Finance an event of the external money ledger made (Finance\External\MirroredRefunds): no correcting
+ * The refund in Finance an event of the external money ledger made (Documents\Corrections\MirroredRefunds): no correcting
  * document is due for it.
  *
  * - `refund_uuid`: afina_refunds.uuid, null for an event without a refund.

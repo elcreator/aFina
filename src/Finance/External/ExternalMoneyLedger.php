@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance\External;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Timestamp;

@@ -320,9 +320,10 @@ The refunded capture is never counted again. A payment linked to a receipt of th
 is not offered for take-out: record the return in the shop, see
 [Refunds of shop payments](scommerce-adapter.md#refunds-of-shop-payments).
 
-No correcting document is due for a refund the ledger made: it only follows money the service took away, nothing was sold
-back. The event names its refund (`refund_uuid`), and `Finance\External\MirroredRefunds::has($refundId)` tells a package
-that a `PaymentRefunded` is such a one, so it issues no credit note for it. The reason of a refund does not tell it: anyone
+aFina asks for no correcting document of a refund the ledger made: it only follows money the service took away and does not
+tell that a supply was cancelled or its price lowered. If one was, record the correction of the document as usual. The event names its refund (`refund_uuid`), and `Documents\Corrections\MirroredRefunds::has($refundId)` tells a package
+that a `PaymentRefunded` is such a one, so it issues no credit note for it (check `class_exists()`; false until migration
+`2027_02_07_000001` ran). The reason of a refund does not tell it: anyone
 who records a refund can write the same. See the note in [Corrections](legal-documents.md#corrections).
 
 Two people deciding the same review at once wait for each other on the order's money; the second decision is refused
@@ -340,6 +341,8 @@ because the review has closed or changed.
 - The refund has the reason `external_money_changed` and the time of the decision; the event is `lowered`. The payment
   then counts with the lower amount, and a later change is compared with that: another lowering asks again.
 - Only the amount is decided. When the day changed too, `EXTERNAL_MONEY_CASH_REDATED` opens next.
+- A lowering *Settled by the accountant* before is part of the next difference, as Finance still holds that money: check the
+  amount before you confirm it.
 - A payment the service raised is not offered it: that is only settled.
 - It is offered once migration `2027_02_07_000001` ran.
 

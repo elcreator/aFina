@@ -181,7 +181,7 @@ any order. aFina keeps what a correction changes apart from the money that settl
   (`applied_then_paid`, by that much; nothing is reversed), or remaining amounts below zero).
 - **No duty for a refund that only follows the accounting service.** When a person took a payment out of Finance because the
   service reversed, moved or lowered it, or its invoice was unlinked ([Later changes](external-money.md#later-changes)),
-  nothing was sold back: the refund is no `correction_due`. `CorrectionPosition::$mirrored` has a note of it instead
+  the refund alone does not tell that anything was sold back: it is no `correction_due`. `CorrectionPosition::$mirrored` has a note of it instead
   (`MirroredRefund`: the refund, the part no correction accounts for, the service, when), shown on the Documents tab as *No correction needed*. `closedAt` is
   set for one made before aFina was updated: its duty was open until then. A duty a person settled is told by the
   settlement of its correction and has no such note. It goes by the event of the ledger that made the refund, never by its reason.

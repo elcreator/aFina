@@ -9,7 +9,6 @@ use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\ObservationStore;
 use Elcreator\aFina\Documents\RecordedObservation;
 use Elcreator\aFina\Events\Timestamp;
-use Elcreator\aFina\Finance\External\MirroredRefunds;
 use Elcreator\aFina\Support\EventTime;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
