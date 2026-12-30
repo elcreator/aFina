@@ -814,6 +814,20 @@ it('keeps a credit off on the link when the service took it off once more after 
     expect(afinaUnbRelink()[0]->status)->toBe(AdoptionResult::UNCHANGED)->and(afinaUnbPosition()->openMinor)->toBe(10000);
 });
 
+it('tells no counted day of a credit taken off its order, and the day of a withdrawn payment Finance still has', function (string $kind, ?string $day) {
+    afinaUnbObserve($kind);
+    $days = [afinaUnbFind($kind)->countedDay];
+    afinaUnbWithdraw($kind);
+    $days[] = afinaUnbFind($kind)->countedDay;
+    afinaUnbObserve($kind);
+    $days[] = afinaUnbFind($kind)->countedDay;
+    afinaUnbUnlink();
+    $days[] = afinaUnbFind($kind)->countedDay;
+
+    expect($days)->toBe(['2026-12-05', $day, '2026-12-05', $day])
+        ->and(afinaUnbFind($kind)->shownDay)->toBe('2026-12-05');
+})->with([[ExternalMovement::PAYMENT, '2026-12-05'], [ExternalMovement::CREDIT, null], [ExternalMovement::WRITE_OFF, null]]);
+
 it('asks again when an invoice linked again is unlinked once more', function (string $kind, string $status) {
     afinaUnbObserve($kind);
     afinaUnbUnlink();

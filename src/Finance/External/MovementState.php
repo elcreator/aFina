@@ -18,7 +18,8 @@ final readonly class MovementState
      * @param Money $money the amount the service last showed
      * @param string|null $dayZone the time zone (IANA) kept with it, in which its days are taken; null: the website's
      * @param string|null $countedDay the day (`2027-01-31`) it was counted with for $order, or the first one told after when
-     *        it was counted without one; null while it counts for no order or has no day. No later report or decision moves it.
+     *        it was counted without one; null while it counts for no order (a withdrawn payment
+     *        counts until a person takes it out) or has no day. No later report or decision moves it.
      * @param string|null $shownDay the day the service told last; null when it never told one
      * @param bool|null $takenOut a person took it out of Finance (a credit or write-off: off its order) and it was not
      *        counted since; also true while it waits as new money. Null: not known, aFina has no record that could tell.

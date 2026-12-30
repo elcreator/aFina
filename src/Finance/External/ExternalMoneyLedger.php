@@ -366,9 +366,12 @@ final class ExternalMoneyLedger
         $order = $row->order_local_id === null ? null
             : new OrderIdentity((string) $row->environment, (string) $row->commerce_source, (string) $row->order_local_id, (string) $row->order_local_type);
 
+        // A withdrawn payment stays in Finance until a person takes it out; a credit or write-off is off its order at once.
+        $counts = $order !== null && ($row->kind === ExternalMovement::PAYMENT || $row->state === self::ADOPTED);
+
         return new MovementState((string) $row->uuid, (string) $row->state, $row->code === null ? null : (string) $row->code, $order,
             $row->payment_uuid === null ? null : (string) $row->payment_uuid, $this->ledgerKindOf($row->payment_uuid), new Money((int) $row->amount_minor, (string) $row->currency),
-            ($row->day_zone ?? null) === null ? null : (string) $row->day_zone, $order === null ? null : $this->dayOf($row, 'occurred'), $this->shownDay($row),
+            ($row->day_zone ?? null) === null ? null : (string) $row->day_zone, $counts ? $this->dayOf($row, 'occurred') : null, $this->shownDay($row),
             $this->takenOut($row), ($row->waiting_code ?? null) === null ? null : (string) $row->waiting_code);
     }
 

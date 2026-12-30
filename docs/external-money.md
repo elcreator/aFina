@@ -47,7 +47,7 @@ It also tells:
 
 | Property | What it says |
 |---|---|
-| `countedDay` | the day it was counted with; `null` while it counts for no order or has no day |
+| `countedDay` | the day it was counted with; `null` while it counts for no order or has no day. A withdrawn payment keeps it until a person takes the payment out; a withdrawn credit or write-off has none |
 | `shownDay` | the day the service told last |
 | `takenOut` | whether a person took it out of Finance (a credit or write-off: off its order) and it was not counted since, also while it waits as new money. It comes from the event of that decision, so money the service withdrew before it ever counted is `false`. `null`: aFina has no events to tell from |
 | `waitingCode` | the question that opens after the open one about an [unlinked invoice](#an-unlinked-invoice), such as `EXTERNAL_MONEY_CASH_REDATED` |
