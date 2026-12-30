@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Changed:** `afina.refund_request.approve` and paying operations of `afina.operation.run` are marked for the spend control of eMCP (`SpendsMoney`). With an eMCP that has it, turn on **Allow tools that spend money** and issue a token with `mcp:spend`, or an agent can no longer call them. Nothing changes with an older eMCP.
 - Changed: a refund aFina records because an accounting service reversed, moved, lowered or unlinked a payment asks for no credit note any more. The Documents tab
   shows it as *No correction needed* instead of *Money returned without a correction* (`CorrectionPosition::$mirrored`). A package asks
   `Documents\Corrections\MirroredRefunds::follows($event)` before it issues a credit note for a `PaymentRefunded`. aFina goes by its own record of who made the refund, not by the reason.

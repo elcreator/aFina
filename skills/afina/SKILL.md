@@ -49,10 +49,17 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys; so do
   `afina.refund_request.approve` and `afina.refund_request.reject` (destructive, `mcp:destructive`), and
   `afina.external_money.report` (`afina_capture`, destructive).
+- `afina.refund_request.approve` and `afina.operation.run` for a refund or another payment out spend
+  money. With an eMCP that has spend control such a call also needs **Allow tools that spend money**
+  in **Tools → MCP settings** and the `mcp:spend` scope. A capture and the decisions of a review do not.
 - A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
   `afina.health` shows its last heartbeat.
 - The CMS cron runs `php artisan schedule:run` every minute: background jobs, the
   sCommerce order scan, Finance receipts and refund recovery run only from it.
+- When only `evo.tools.*` are listed, the connection is compact (`/mcp/compact`): the tools
+  named here are operations. `evo.tools.search` with `{"package": "afina", "detail": "names"}` lists
+  them, with `{"names": ["<operation>"]}` it gives the schema; call each through the `gateway` it
+  names, with the arguments shown here.
 
 ## Instructions
 
@@ -298,6 +305,7 @@ Reviewing them, only when the owner asks:
 |---|---|---|
 | No `afina.*` tools | eMCP or aFina missing, or no `afina_view` | Install, grant the permission |
 | `forbidden` | Manager lacks `afina_manage` / `afina_refund` / `afina_capture`, or no manager identity | Ask the owner to grant it |
+| HTTP `403` naming `mcp:spend`, or a paid tool is not listed | Spend tools are off, or the token was issued without `mcp:spend` (no other scope includes it) | Ask the owner to turn on **Allow tools that spend money** and issue a token with `mcp:spend` |
 | HTTP `403` `tool_denied` / `scope_denied` | Write or destructive tools off, or token lacks the scope | Enable in MCP settings; recreate the token |
 | `afina.conflict` | The state changed (already redelivered, paused, mapping revision moved) | Re-read and decide again |
 | `afina.mapping_invalid` | The connector refused the mapping value; `suggested_value` when it found one | Quote the message, confirm the suggestion with the owner, save again |

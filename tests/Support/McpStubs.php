@@ -25,6 +25,10 @@ namespace EvolutionCMS\eMCP\Contracts {
     {
     }
 
+    interface SpendsMoney
+    {
+    }
+
     interface RequiresPermission
     {
         public static function permission(): string|array;
