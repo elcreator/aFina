@@ -894,3 +894,112 @@ it('takes a day that has begun where the service works, though not yet at the we
 it('refuses a zone that is not an IANA name', function (string $zone) {
     expect(fn () => afinaDayMovement(overrides: ['dayZone' => $zone]))->toThrow(FinanceException::class, 'IANA');
 })->with(['-06:00', '', 'Texas']);
+
+function afinaDayFind(): ?Elcreator\aFina\Finance\External\MovementState
+{
+    return app(ExternalMoneyLedger::class)->find('test', 'zoho-day', 'org-1', ExternalMovement::PAYMENT, 'pay-1');
+}
+
+it('tells the day a movement was counted with and the one shown last', function () {
+    $never = afinaDayFind();
+    afinaDayObserve(null, 4000);
+    $waits = afinaDayFind();
+    afinaDayAdopt(afinaDayReview());
+    $undated = afinaDayFind();
+    afinaDayObserve('2026-12-05', 4000);
+    $first = afinaDayFind();
+    afinaDayObserve('2027-01-02', 4000);
+    $changed = afinaDayFind();
+    afinaDayDecide();
+    $settled = afinaDayFind();
+    afinaDayObserve('2026-12-05', 4000);
+    $back = afinaDayFind();
+
+    expect($never)->toBeNull();
+
+    foreach ([[$waits, null, null], [$undated, null, null], [$first, '2026-12-05', '2026-12-05'], [$changed, '2026-12-05', '2027-01-02'],
+        [$settled, '2026-12-05', '2027-01-02'], [$back, '2026-12-05', '2026-12-05']] as [$state, $counted, $shown]) {
+        expect([$state->countedDay, $state->shownDay, $state->takenOut])->toBe([$counted, $shown, false]);
+    }
+});
+
+it('tells the days in the zone kept, and in UTC before days were kept', function () {
+    afinaDayObserve(null, 10000, ['occurredAt' => '2026-12-04T23:30:00.000Z', 'dayZone' => 'Europe/Bratislava']);
+    afinaDayZone('America/Los_Angeles');
+    $kept = afinaDayFind();
+    afinaDaySiteMigration()->down();
+    $this->app->forgetInstance(ExternalMoneyLedger::class);
+
+    expect([$kept->countedDay, $kept->shownDay])->toBe(['2026-12-05', '2026-12-05'])
+        ->and([afinaDayFind()->countedDay, afinaDayFind()->shownDay])->toBe(['2026-12-04', '2026-12-04']);
+});
+
+it('tells whether it watches the day of a payment, never with an exception', function () {
+    $migration = require dirname(__DIR__, 2) . '/database/migrations/2027_01_13_000001_add_afina_finance_external_money_days.php';
+    $fresh = function (): bool {
+        $this->app->forgetInstance(ExternalMoneyLedger::class);
+
+        return app(ExternalMoneyLedger::class)->tracksDays();
+    };
+    $now = $fresh();
+    $migration->down();
+    $before = $fresh();
+    // A migration stopped halfway.
+    DB::getSchemaBuilder()->table(ExternalMoneyLedger::TABLE, static fn ($t) => $t->dateTime('reported_occurred_at', 3)->nullable());
+    $halfway = $fresh();
+    $migration->up();
+    $after = $fresh();
+    DB::getSchemaBuilder()->drop(ExternalMoneyLedger::TABLE);
+
+    expect([$now, $before, $halfway, $after, $fresh()])->toBe([true, false, false, true, false])
+        ->and(afinaDayFind())->toBeNull();
+});
+
+it('shows with money that waits the day Finance gets when a person counts it', function (array $time, string $site, bool $zoned, string $day) {
+    $zoned ?: afinaDaySiteMigration()->down();
+    $this->app->forgetInstance(ExternalMoneyLedger::class);
+    afinaDayObserve(null, 4000, $time);
+    $zoned ?: afinaDaySiteMigration()->up();
+    afinaDayZone($site);
+    $review = afinaDayReview();
+    afinaDayAdopt($review);
+
+    expect($review->details['day_to_count'])->toBe($day)
+        ->and(Elcreator\aFina\Support\EventTime::dayOf(DB::table('afina_transactions')->first(), 'occurred_at'))->toBe($day);
+})->with([
+    'time, zone of the service' => [['occurredAt' => '2026-12-04T23:30:00.000Z', 'dayZone' => 'Europe/Bratislava'], 'America/Los_Angeles', true, '2026-12-05'],
+    'day, zone of the service' => [['occurredOn' => '2026-12-05', 'dayZone' => 'America/Chicago'], 'Europe/Bratislava', true, '2026-12-05'],
+    'time, zone of the website' => [['occurredAt' => '2026-12-04T23:30:00.000Z'], 'America/Los_Angeles', true, '2026-12-04'],
+    'from before zones were kept' => [['occurredAt' => '2026-12-04T00:00:00.000Z'], 'America/Los_Angeles', false, '2026-12-03'],
+]);
+
+it('follows the day of money that waits, and leaves the page valid when nothing changed', function () {
+    afinaDayObserve('2026-12-04', 4000);
+    $first = afinaDayReview();
+    afinaDayObserve('2026-12-04', 4000);
+    $same = afinaDayReview();
+    afinaDayObserve('2026-12-05', 4000);
+    $moved = afinaDayReview();
+
+    expect([$first->id, $first->details['day_to_count']])->toBe([$same->id, '2026-12-04'])
+        ->and($moved->id)->not->toBe($first->id)
+        ->and($moved->details['day_to_count'])->toBe('2026-12-05');
+});
+
+it('shows no day to count for money without one, or that counts already', function () {
+    afinaDayObserve(null, 4000);
+    $undated = afinaDayReview();
+    afinaDayAdopt($undated);
+    afinaDayObserve('2026-12-05', 4000);
+    afinaDayObserve('2027-01-02', 4000);
+
+    expect($undated->details)->not->toHaveKey('day_to_count')
+        ->and(afinaDayReview()->code)->toBe(ExternalMoneyLedger::CASH_REDATED)
+        ->and(afinaDayReview()->details)->not->toHaveKey('day_to_count');
+});
+
+it('shows the day of a credit that waits', function () {
+    afinaDayObserve('2026-12-05', 4000, ['kind' => ExternalMovement::CREDIT]);
+
+    expect(afinaDayReview()->details['day_to_count'])->toBe('2026-12-05');
+});

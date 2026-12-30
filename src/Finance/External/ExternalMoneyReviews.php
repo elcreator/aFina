@@ -118,6 +118,7 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             [$details['day_adopted'], $details['day_now']] = $days;
         }
 
+        $details['day_to_count'] = $this->ledger->dayToCount($row);
         $difference = $this->ledger->difference($row);
         $details['difference'] = $difference === null ? null : ExternalMoneyLedger::amountText($difference);
 
