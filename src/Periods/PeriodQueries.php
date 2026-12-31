@@ -21,6 +21,8 @@ final class PeriodQueries
     public const REVIEWS = 'afina_posting_reviews';
     /** What agents decided and a person has to confirm or undo. */
     public const DECISIONS = 'afina_posting_decisions';
+    /** Persons' standing answers for ledgers whose system tells nothing, see StandingAnswers. */
+    public const ANSWERS = 'afina_period_answers';
     /** The outcome of a decision that a person undid. It outlasts what people decide afterwards. */
     public const UNDONE = 'undone';
 
@@ -146,6 +148,40 @@ final class PeriodQueries
     }
 
     /**
+     * @internal the check of an undecided posting, with the standing answer of its ledger when that covers it
+     *
+     * Covered is only that the accounting system tells nothing: no report, or one without any open or locked period. Not
+     * covered: a report that leaves this day out, is too old or meets a lock in another zone, since that system does tell;
+     * a day on which it ever refused a posting of the ledger; and a posting that only people decide about.
+     */
+    public function answered(DbConnection $db, object $ledger, object $posting, AccountingDate $date, PeriodCheck $check): PeriodCheck
+    {
+        $id = $ledger->answer_id ?? null; // no such column before the migration
+
+        if ($id === null || $check->state !== Period::UNKNOWN || !in_array($check->why, [PeriodCheck::NO_REPORT, PeriodCheck::NOT_COVERED], true)) {
+            return $check;
+        }
+
+        if ($check->why === PeriodCheck::NOT_COVERED) {
+            foreach (self::periodsOf($db->table(self::REPORTS)->where('id', $ledger->report_id)->sharedLock()->first()) as $period) {
+                if ($period->state !== Period::UNKNOWN) {
+                    return $check;
+                }
+            }
+        }
+
+        if (self::undone($db, [$posting], true) !== []) {
+            return $check;
+        }
+
+        // The log, not rejected_date alone: a posting refused on two days keeps only the later one there.
+        $refused = $db->table(self::LOG . ' as l')->join(self::POSTINGS . ' as p', 'p.id', '=', 'l.posting_id')->where('p.ledger_id', $ledger->id)->whereNotNull('p.rejected_date')
+            ->where('l.event', 'rejected')->where('l.data', json_encode(['date' => $date->date], JSON_THROW_ON_ERROR))->sharedLock()->first(['l.id']) !== null;
+
+        return new PeriodCheck($check->state, $refused ? PeriodCheck::REFUSED_SINCE : $check->why, $check->period, $check->checkedAt, $check->source, $refused ? null : (int) $id);
+    }
+
+    /**
      * @internal the postings on which a person undid an agent's decision, whoever decided since: only people decide about these
      * @param list<object> $rows
      * @param bool $lock a locking read, as for check()
@@ -171,11 +207,12 @@ final class PeriodQueries
 
         return new PostingRecord(
             (string) $row->uuid,
-            new Ledger((string) $ledger->provider, (string) $ledger->environment, (string) $ledger->entity, (string) $ledger->ledger, (string) $ledger->connection_id),
+            self::ledgerOf($ledger),
             (string) $row->event_key, (string) $row->purpose, (string) $row->status, $dates,
             self::postingDate($row),
             "{$row->uuid}:{$row->attempt}",
-            new PeriodCheck($period['state'], $period['why'], $period['period'] === null ? null : Period::fromArray($period['period']), $period['checked_at'], $period['source']),
+            new PeriodCheck($period['state'], $period['why'], $period['period'] === null ? null : Period::fromArray($period['period']), $period['checked_at'], $period['source'],
+                $period['answer'] ?? null),
             $row->route, $row->review_code, $row->actor, $row->reason, $row->evidence, $row->reference, $row->rejection, $row->rejected_at,
             array_map(DocumentDeadline::fromArray(...), self::decode($row->deadlines)),
             (bool) $row->adjustable, $row->document_id, Subject::list(self::decode($row->orders)),
@@ -211,6 +248,12 @@ final class PeriodQueries
     {
         return ['provider' => $ledger->provider, 'connection_id' => $ledger->connectionId, 'environment' => $ledger->environment,
             'entity' => $ledger->entity, 'ledger' => $ledger->ledger];
+    }
+
+    /** @internal the ledger of a stored row */
+    public static function ledgerOf(object $row): Ledger
+    {
+        return new Ledger((string) $row->provider, (string) $row->environment, (string) $row->entity, (string) $row->ledger, (string) $row->connection_id);
     }
 
     /**
