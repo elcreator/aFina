@@ -535,11 +535,19 @@ final class ConnectionRepository
      * settings: the config revision stays. A status move works as in transitionStatus() without
      * a reason (the stored check says why); the same status keeps its reason and time.
      *
+     * A check that names the `credentials_revision` it was about is stored only while those credentials are: replaced
+     * meanwhile, nothing is written, and the revision of the returned connection differs from the one checked. The
+     * settings are not compared, since a provider's check may store some itself (an account snapshot).
+     *
      * @param array<string, mixed> $check secret-free, see ConnectionCheck::toArray()
      */
     public function recordCheck(string $id, array $check, ?string $status): Connection
     {
         return $this->withLock($id, function (Connection $connection) use ($id, $check, $status) {
+            if (isset($check['credentials_revision']) && $check['credentials_revision'] !== $connection->credentialsRevision()) {
+                return $connection;
+            }
+
             $this->db()->table(self::TABLE)->where('id', $id)->update([
                 'health' => json_encode($check + ['checked_at' => Carbon::now()->utc()->format('Y-m-d\TH:i:s.v\Z')], JSON_THROW_ON_ERROR),
                 'updated_at' => Carbon::now(),
