@@ -96,7 +96,7 @@ function afinaLostPayment(): string
 }
 
 /** The payment as afina.payment.list gives it. */
-function afinaListed(string $uuid): array
+function afinaListedPaymentRow(string $uuid): array
 {
     return array_values(array_filter(afinaMcpCall(Tools\PaymentsTool::class)['data']['payments'], static fn ($p) => $p['id'] === $uuid))[0];
 }
@@ -132,63 +132,63 @@ it('says why a payment cannot be ended', function () {
     $row = DB::table('afina_payments')->where('uuid', $uuid);
     $open = ['can_cancel' => true, 'cancel_blocked' => null, 'cancel_blocked_text' => null, 'can_look_up' => false, 'can_check' => false, 'payable_until' => null];
 
-    expect(afinaListed($uuid))->toMatchArray($open);
+    expect(afinaListedPaymentRow($uuid))->toMatchArray($open);
 
     // The provider decides whether it still cancels a payment the bank processes.
     $row->update(['pending_stage' => 'processing']);
-    expect(afinaListed($uuid))->toMatchArray($open);
+    expect(afinaListedPaymentRow($uuid))->toMatchArray($open);
 
     $row->update(['capture_due_at' => Carbon::now()]);
-    expect(afinaListed($uuid))->toMatchArray(['can_cancel' => false, 'cancel_blocked' => 'capture_in_progress']);
+    expect(afinaListedPaymentRow($uuid))->toMatchArray(['can_cancel' => false, 'cancel_blocked' => 'capture_in_progress']);
 
     $row->update(['capture_due_at' => null]);
     $connection = (string) $row->value('connection_id');
     DB::table('afina_operations')->insert(['id' => '0192a4f0-0000-7000-8000-000000000001', 'idempotency_key' => ApprovalCaptures::operationKey($connection, $uuid),
         'state' => 'unknown'] + (array) DB::table('afina_operations')->where('scope', PaymentInitiator::SCOPE)->first());
-    expect(afinaListed($uuid)['cancel_blocked'])->toBe('capture_in_progress');
+    expect(afinaListedPaymentRow($uuid)['cancel_blocked'])->toBe('capture_in_progress');
 
     $row->update(['collection_owner' => 'external']);
-    expect(afinaListed($uuid)['cancel_blocked'])->toBe('not_afina');
+    expect(afinaListedPaymentRow($uuid)['cancel_blocked'])->toBe('not_afina');
 
     $row->update(['collection_owner' => 'afina']);
     $this->app->make(ConnectionRepository::class)->transitionStatus($connection, 'disabled');
-    expect(afinaListed($uuid))->toMatchArray(['can_cancel' => false, 'cancel_blocked' => 'connection_unavailable'])
-        ->and(afinaListed($uuid)['cancel_blocked_text'])->toContain('connection is not active');
+    expect(afinaListedPaymentRow($uuid))->toMatchArray(['can_cancel' => false, 'cancel_blocked' => 'connection_unavailable'])
+        ->and(afinaListedPaymentRow($uuid)['cancel_blocked_text'])->toContain('connection is not active');
 
     $row->update(['status' => 'captured']);
-    expect(afinaListed($uuid))->toMatchArray(['can_cancel' => false, 'cancel_blocked' => null]);
+    expect(afinaListedPaymentRow($uuid))->toMatchArray(['can_cancel' => false, 'cancel_blocked' => null]);
 });
 
 it('says until when a payment without a cancel call can be paid, as an assumption', function () {
     $uuid = afinaOpenEndedPayment();
 
-    expect(afinaListed($uuid))->toMatchArray(['can_cancel' => false, 'cancel_blocked' => 'provider_cannot_cancel', 'can_check' => true, 'payable_until' => '2026-12-06T16:00:00.000Z'])
+    expect(afinaListedPaymentRow($uuid))->toMatchArray(['can_cancel' => false, 'cancel_blocked' => 'provider_cannot_cancel', 'can_check' => true, 'payable_until' => '2026-12-06T16:00:00.000Z'])
         ->and(afinaManagerGet(['tab' => 'payments'])->getContent())
         ->toContain('its provider has no such function')->toContain('probably pay until about 2026-12-06 16:00:00 UTC');
 
     AfinaOpenEndedProvider::$broken = true;
-    expect(afinaListed($uuid)['payable_until'])->toBeNull();
+    expect(afinaListedPaymentRow($uuid)['payable_until'])->toBeNull();
 
     DB::table('afina_payments')->where('uuid', $uuid)->update(['pending_stage' => 'processing']);
-    expect(afinaListed($uuid))->toMatchArray(['cancel_blocked' => 'bank_processing', 'payable_until' => null]);
+    expect(afinaListedPaymentRow($uuid))->toMatchArray(['cancel_blocked' => 'bank_processing', 'payable_until' => null]);
 });
 
 it('tells a create that can be looked up from one in progress and one nobody can look up', function () {
     $uuid = afinaLostPayment();
     $operation = DB::table('afina_operations')->where('scope', PaymentInitiator::SCOPE);
 
-    expect(afinaListed($uuid))->toMatchArray(['cancel_blocked' => 'create_unclear', 'can_look_up' => true, 'look_up_after' => null, 'can_check' => false]);
+    expect(afinaListedPaymentRow($uuid))->toMatchArray(['cancel_blocked' => 'create_unclear', 'can_look_up' => true, 'look_up_after' => null, 'can_check' => false]);
 
     $until = Carbon::now()->addMinute();
     $operation->update(['lease_token' => 'other', 'lease_until' => $until, 'lease_until_ts' => $until->getTimestamp()]);
-    expect(afinaListed($uuid))->toMatchArray(['cancel_blocked' => 'create_in_progress', 'can_look_up' => false, 'look_up_after' => '2026-12-06T10:11:00.000Z']);
+    expect(afinaListedPaymentRow($uuid))->toMatchArray(['cancel_blocked' => 'create_in_progress', 'can_look_up' => false, 'look_up_after' => '2026-12-06T10:11:00.000Z']);
 
     $refused = afinaAsk('paymentLookUp', ['payment' => $uuid, 'reason' => 'x', 'confirm' => true]);
     expect($refused->payload())->toMatchArray(['error' => 'refused', 'refusal' => 'in_progress', 'retry_at' => '2026-12-06T10:11:00.000Z'])
         ->and($refused->getMessage())->toContain('2026-12-06 10:11:00 UTC');
 
     $operation->delete();
-    expect(afinaListed($uuid))->toMatchArray(['cancel_blocked' => 'create_no_lookup', 'can_look_up' => false]);
+    expect(afinaListedPaymentRow($uuid))->toMatchArray(['cancel_blocked' => 'create_no_lookup', 'can_look_up' => false]);
 });
 
 it('reads the operations of a page in one query', function () {
@@ -226,7 +226,7 @@ it('looks a payment up from the Payments tab, for afina_capture only, and audits
     expect($done->headers->get('Location'))->toContain('notice=payment_look_up_found')
         ->and(end($log)['context'])->toMatchArray(['payment' => $uuid, 'actor_id' => 'manager:5', 'outcome' => 'found', 'reason' => 'the customer asks'])
         // From here on it is canceled the normal way.
-        ->and(afinaListed($uuid))->toMatchArray(['status' => 'pending', 'can_cancel' => true])
+        ->and(afinaListedPaymentRow($uuid))->toMatchArray(['status' => 'pending', 'can_cancel' => true])
         ->and(afinaAsk('paymentCancel', $fields)['outcome'])->toBe('canceled');
 });
 
@@ -235,7 +235,7 @@ it('shows a payment that never arrived as ended by its create', function () {
     afinaFinanceMock()->remote = [];
 
     expect(afinaAsk('paymentLookUp', ['payment' => $uuid, 'reason' => 'x', 'confirm' => true])['outcome'])->toBe('ended')
-        ->and(afinaListed($uuid)['failure'])->toMatchArray(['reason' => 'create_never_arrived', 'source' => 'create'])
+        ->and(afinaListedPaymentRow($uuid)['failure'])->toMatchArray(['reason' => 'create_never_arrived', 'source' => 'create'])
         ->and(afinaManagerGet(['tab' => 'payments', 'notice' => 'payment_look_up_ended'])->getContent())->toContain('The provider never got this payment');
 });
 
@@ -267,5 +267,5 @@ it('refuses a check the provider or the connection cannot answer', function () {
         ->and(afinaAsk('paymentCheck', ['payment' => $uuid])->payload()['refusal'])->toBe('connection_unavailable')
         ->and(afinaAsk('paymentCheck', ['payment' => '0192a4f0-0000-7000-8000-000000000000'])->error)->toBe('not_found')
         ->and(AfinaOpenEndedProvider::$lookups)->toBe(0)
-        ->and(afinaListed($uuid)['can_check'])->toBeFalse();
+        ->and(afinaListedPaymentRow($uuid)['can_check'])->toBeFalse();
 });

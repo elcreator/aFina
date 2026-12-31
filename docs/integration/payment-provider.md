@@ -320,7 +320,7 @@ aFina builds that request from the stored payment: `metadata` is empty (no retur
 
 - Send nothing that writes, also not the create again under its idempotency key. When only a repeat could tell, answer
   `inconclusive()`, as aFinaPayPal does without return URLs.
-- What the request lacks proves nothing about the create, so it is never `failed()` nor `absent()`.
+- What the request lacks proves nothing about the create: never answer `failed()` or `absent()` because of it.
 - `absent()` ends the payment for good here (`create_never_arrived`; the create is not sent again). Answer it only when
   the provider proves that the create never arrived and no longer can.
 
