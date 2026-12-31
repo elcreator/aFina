@@ -101,6 +101,7 @@ use Elcreator\aFina\Review\TakesProposals;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ResolvesWithNotice;
+use Elcreator\aFina\Security\Actor;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -2495,20 +2496,13 @@ final class Operations
     /**
      * Cancels a pending payment at its provider (Finance, a provider with CancelsPayment), e.g. for a customer who pays
      * another way; the next checkout opens a new attempt. Once per payment: calling again replays or looks up the first
-     * outcome. Refused while an approval capture is queued or in flight. Needs afina_manage; audited.
+     * outcome. Refused while an approval capture is queued or in flight. Only a person with afina_capture; audited.
      *
      * @param array<string, mixed> $a payment, reason, confirm
      */
     public function paymentCancel(array $a): array
     {
-        $this->writeGate(true);
-        $this->access->require(Permissions::MANAGE);
-        $id = strtolower($this->required($a, 'payment', 36));
-
-        if (preg_match(self::UUID, $id) !== 1) {
-            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payment.list.');
-        }
-
+        $id = $this->personsPayment($a);
         $reason = $this->reason($a);
         $this->confirmed($a);
 
@@ -2536,6 +2530,30 @@ final class Operations
         }
 
         return ['payment' => $id, 'outcome' => $outcome];
+    }
+
+    /**
+     * The payment a person with afina_capture acts on; an agent reads its state in afina.payment.list and never ends one.
+     *
+     * @param array<string, mixed> $a
+     */
+    private function personsPayment(array $a): string
+    {
+        // Before the channel's gate, so an agent learns who can do it whatever that gate allows.
+        if ($this->access->channel === Access::MCP || Actor::isAgent($this->access->actorId())) {
+            throw AdminFailure::refused($this->translated('aFina::global.payment_people_only', [],
+                'Only a person ends or looks up a payment: a manager with afina_capture does it in the Payments tab of the aFina module.'), 403);
+        }
+
+        $this->writeGate(true);
+        $this->access->require(Permissions::CAPTURE);
+        $id = strtolower($this->required($a, 'payment', 36));
+
+        if (preg_match(self::UUID, $id) !== 1) {
+            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payment.list.');
+        }
+
+        return $id;
     }
 
     /**

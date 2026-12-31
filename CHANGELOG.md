@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Changed:** canceling a payment at its provider needs `afina_capture` instead of `afina_manage`, and only a person does it. A role that has only `afina_manage` loses the
+  *Cancel payment* button until it gets `afina_capture`; the Administrator role needs that permission granted too. The tool `afina.payment.cancel` stays, but it cancels nothing any more: it answers who can.
 - Added for packages: `ExternalMoneyLedger::bound()`, the counterpart of `unbound()`. Called just before `attach()` when an invoice is linked to its order again, it closes
   the review about the unlinked invoice and counts a credit or write-off again, as the next report of the money would. A package that does not report the money needs it.
 - Added for packages: `MovementState` also tells the day a movement was counted with (`countedDay`), the day shown last (`shownDay`), whether a person took it out of

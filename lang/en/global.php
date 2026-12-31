@@ -90,6 +90,7 @@ return [
     'refund_refused_environment_mismatch' => 'The payment and the order are not in the same test or live environment.',
     'refund_refused_currency_mismatch' => 'The refund currency differs from the payment currency.',
     'refund_refused_capture_required' => 'aFina cannot tell which capture of this payment to refund.',
+    'payment_people_only' => 'Only a person ends or looks up a payment: a manager with the permission afina_capture does it in the Payments tab of the aFina module.',
     'payment_cancel_refused_not_pending' => 'Only a pending payment taken through aFina can be canceled.',
     'payment_cancel_refused_unsupported' => 'The payment provider of this payment cannot cancel it, or has not opened it yet.',
     'payment_cancel_refused_capture_in_progress' => 'The payer approved this payment and its capture is queued, in progress or was sent, so the money may be taken already. Wait for the capture to be recorded (or resolve its capture error), then refund if needed.',

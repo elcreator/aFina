@@ -204,7 +204,7 @@
                 @if($p['cancel'] ?? null)
                     <p class="af-small">{{ $ui->t('ui_payment_cancel_requested', ['by' => $p['cancel']['by']]) }} · {{ $ui->time($p['cancel']['at']) }}: {{ $p['cancel']['reason'] }}</p>
                 @endif
-                @if($canManage && ($p['can_cancel'] ?? false))
+                @if(($canCapture ?? false) && ($p['can_cancel'] ?? false))
                     <details class="af-act"><summary>{{ $ui->t('ui_payment_cancel') }}</summary>
                         <form class="af-form" method="post" action="{{ $ui->action('payments/cancel') }}">
                             @include('aFina::manager.partials.form')
