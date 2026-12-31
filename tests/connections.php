@@ -22,6 +22,9 @@ namespace AfinaTests\Connections {
 
         public static ?\Throwable $throw = null;
 
+        /** Runs while the service is being asked, e.g. to change the connection meanwhile. */
+        public static ?\Closure $during = null;
+
         public static function manifest(): ConnectorManifest
         {
             return new ConnectorManifest(
@@ -50,6 +53,7 @@ namespace AfinaTests\Connections {
             self::$health = ['status' => 'active'];
             self::$calls = 0;
             self::$throw = null;
+            self::$during = null;
         }
 
         public function capabilities(ConnectionInterface $connection): array
@@ -69,7 +73,13 @@ namespace AfinaTests\Connections {
                 return ['status' => 'error', 'message' => 'No API key.'];
             }
 
-            return self::$health;
+            $answer = self::$health;
+
+            if (self::$during !== null) {
+                (self::$during)($connection);
+            }
+
+            return $answer;
         }
     }
 }

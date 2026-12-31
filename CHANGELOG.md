@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: a connection check that was still waiting for the service while its credentials were replaced could mark the new, unchecked ones `active` (or refuse good ones). Its
+  outcome is no longer stored; the connection is checked once more with the credentials stored now. `ConnectionRepository::recordCheck()` writes nothing when the check names
+  a `credentials_revision` that is not the current one any more.
 - Added for packages: `ExternalMoneyLedger::bound()`, the counterpart of `unbound()`. Called just before `attach()` when an invoice is linked to its order again, it closes
   the review about the unlinked invoice and counts a credit or write-off again, as the next report of the money would. A package that does not report the money needs it.
 - Added for packages: `MovementState` also tells the day a movement was counted with (`countedDay`), the day shown last (`shownDay`), whether a person took it out of

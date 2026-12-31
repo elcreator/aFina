@@ -247,6 +247,51 @@ it('moves the status by a check like a status transition: new time, no stale rea
         ->and($kept->check->message)->toBe('grant revoked');
 });
 
+it('checks again when the credentials were replaced during the check, so old keys never decide about new ones', function () {
+    $c = afinaFakeConnection();
+    FakeConnector::$calls = 0;
+    // The old key is fine; the key stored meanwhile is not.
+    FakeConnector::$during = function () use ($c) {
+        FakeConnector::$during = null;
+        $this->repo->replaceCredentials($c->id(), $c->credentialsRevision(), ['api_key' => 'second-key-1234']);
+        FakeConnector::$health = ['status' => 'error', 'message' => 'Unknown key.'];
+    };
+    $saved = afinaConnections()->test($c->id());
+
+    expect($saved->connection->status())->toBe('error')
+        ->and($saved->check->message)->toBe('Unknown key.')
+        ->and(FakeConnector::$calls)->toBe(2)
+        ->and($this->repo->lastCheck($c->id()))->toMatchArray(['status' => 'error', 'credentials_revision' => $c->credentialsRevision() + 1]);
+});
+
+it('keeps no outcome when the credentials change during the second check too', function () {
+    $c = afinaFakeConnection();
+    $before = $this->repo->lastCheck($c->id());
+    FakeConnector::$calls = 0;
+    FakeConnector::$health = ['status' => 'error', 'message' => 'Unknown key.'];
+    FakeConnector::$during = fn () => $this->repo->replaceCredentials($c->id(), $this->repo->get($c->id())->credentialsRevision(), ['api_key' => 'key-number-' . FakeConnector::$calls]);
+    $saved = afinaConnections()->test($c->id());
+
+    expect(FakeConnector::$calls)->toBe(2)
+        ->and($saved->connection->status())->toBe('active')
+        ->and($saved->check->checked)->toBeFalse()
+        ->and($saved->check->message)->toContain('changed during the check')
+        ->and($this->repo->lastCheck($c->id()))->toBe($before);
+});
+
+it('keeps the outcome of a check that stored settings itself', function () {
+    $c = afinaFakeConnection();
+    FakeConnector::$calls = 0;
+    FakeConnector::$health = ['status' => 'degraded', 'message' => 'Slow.'];
+    FakeConnector::$during = fn (Connection $now) => $this->repo->upsert(new ConnectionChange($now->provider(), $now->type(), $now->environment(), $now->accountKey(),
+        $now->status(), $now->config() + ['account_snapshot' => 'x'], $now->configRevision()));
+    $saved = afinaConnections()->test($c->id());
+
+    expect($saved->connection->status())->toBe('degraded')
+        ->and($saved->connection->configRevision())->toBe($c->configRevision() + 1)
+        ->and(FakeConnector::$calls)->toBe(1);
+});
+
 it('saves settings without undoing a status moved meanwhile', function () {
     $racy = new class () implements ConnectionSource {
         public ?Closure $onSchemas = null;
