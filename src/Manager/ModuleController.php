@@ -55,7 +55,7 @@ final class ModuleController
             'mails_package', 'mails_order', 'mails_page'],
         'obligations' => ['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'],
         'settings' => ['before', 'change'],
-        'reviews' => ['source', 'code', 'page', 'case', 'details_page'],
+        'reviews' => ['source', 'code', 'page', 'case', 'details_page', 'captures_after'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
@@ -70,7 +70,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'correction_moved', 'correction_released', 'correction_handed_over', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'ledger_opened', 'ledger_open_already', 'ledger_withdrawn', 'ledger_withdrawn_already', 'ledger_rechecked', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
+        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'correction_moved', 'correction_released', 'correction_handed_over', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'ledger_opened', 'ledger_open_already', 'ledger_withdrawn', 'ledger_withdrawn_already', 'ledger_rechecked', 'capture_confirmed', 'capture_confirmed_already', 'capture_reversed', 'capture_reversed_already', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
         'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'setting_applied', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
@@ -425,6 +425,26 @@ final class ModuleController
     public function ledgerRecheck(Request $request): HttpResponse
     {
         return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [$o->ledgerAdmin()->recheck(self::pick($in, ['ledger'])), 'ledger_rechecked', null, [], 'af-ledgers']);
+    }
+
+    /** A person checked a payment counted from a paid status: it is right. */
+    public function captureConfirm(Request $request): HttpResponse
+    {
+        return $this->change($request, 'reviews', static function (Operations $o, array $in) {
+            $done = $o->earlierCaptureAdmin()->confirm(self::pick($in, ['payment', 'reason', 'reference', 'confirm']));
+
+            return [$done, $done['decided'] ? 'capture_confirmed' : 'capture_confirmed_already', null, [], 'af-captures'];
+        });
+    }
+
+    /** A person takes a payment counted from a paid status back. */
+    public function captureReverse(Request $request): HttpResponse
+    {
+        return $this->change($request, 'reviews', static function (Operations $o, array $in) {
+            $done = $o->earlierCaptureAdmin()->reverse(self::pick($in, ['payment', 'order', 'held', 'reason', 'confirm']));
+
+            return [$done, $done['decided'] ? 'capture_reversed' : 'capture_reversed_already', null, [], 'af-captures'];
+        });
     }
 
     /** What an action would do, with the form that runs it. Changes nothing; a POST, so that no input is in an address. */

@@ -7,6 +7,7 @@ use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
 use Elcreator\aFina\Guidance\SettingHelps;
 use Elcreator\aFina\Periods\PeriodReviews;
+use Elcreator\aFina\SCommerce\Payments\ManualMoneyReviews;
 
 /**
  * What each tab of the module shows: the shared reads of {@see Operations}, called with the tab's
@@ -174,7 +175,11 @@ final class Tabs
 
         $ledgers = ($filters['source'] ?? PeriodReviews::KEY) === PeriodReviews::KEY ? $this->operations->ledgerAdmin()->list() : [];
 
-        return ['gone' => $wanted, 'ledgers' => $ledgers, 'list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
+        $after = $filters['captures_after'] ?? '';
+        $captures = ($filters['source'] ?? ManualMoneyReviews::KEY) === ManualMoneyReviews::KEY
+            ? $this->operations->earlierCaptureAdmin()->page(ctype_digit($after) ? (int) $after : 0) : null;
+
+        return ['gone' => $wanted, 'captures' => $captures, 'ledgers' => $ledgers, 'list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
     }
 
     /** @param array<string, string> $filters */

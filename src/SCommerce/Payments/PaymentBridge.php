@@ -95,6 +95,7 @@ final class PaymentBridge
             $app->make(ManualReceipts::class),
             static fn (int $row) => $app->make(ShopPayments::class)->counted($row),
         ));
+        $app->singleton(EarlierCaptures::class, static fn ($app) => new EarlierCaptures($app->make(ManualMoney::class), $app->make(InternalPayments::class)));
         $reviews = static fn (ReviewSources $sources) => $sources->get(ManualMoneyReviews::KEY) === null
             && $sources->add(new ManualMoneyReviews($app->make(ManualMoney::class), $app->bound('translator') ? $app->make('translator') : null));
 
