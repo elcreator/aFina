@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Changed:** `afina.refund_request.approve` and paying operations of `afina.operation.run` are marked for the spend control of eMCP (`SpendsMoney`). With an eMCP that has it, turn on **Allow tools that spend money** and issue a token with `mcp:spend`, or an agent can no longer call them. Nothing changes with an older eMCP.
 - **Changed:** canceling a payment at its provider needs `afina_capture` instead of `afina_manage`, and only a person does it. A role that has only `afina_manage` loses the
   *Cancel payment* button until it gets `afina_capture`; the Administrator role needs that permission granted too. The tool `afina.payment.cancel` stays, but it cancels nothing any more: it answers who can.
 - Added: a payment whose create got no answer (`created`, `unknown`) can be looked up at its provider by a person with `afina_capture`. Found, it goes on as a pending payment; proven never

@@ -79,6 +79,8 @@ explicit even for it.
 Write tools need eMCP's write tools enabled and the `mcp:write` scope; destructive ones also the destructive switch
 and `mcp:destructive`. On an eMCP too old to gate writes they are refused.
 
+**Spending.** `afina.refund_request.approve`, and `afina.operation.run` for an operation that writes money, except a capture, can pay money out. With an eMCP that has `SpendsMoney`, such a call also needs `security.enable_spend_tools` (**Allow tools that spend money**, off by default) and the `mcp:spend` scope, which no older token has: turn it on and issue a new token. An older eMCP asks for the other scopes only.
+
 The refund request decisions are separate tools so that the list stays read-only: an agent with only `afina_view` reads
 requests, and approving or rejecting one needs `afina_refund`, the destructive scope and the owner's confirmation.
 Every decision is logged as `aFina refund request decision`.

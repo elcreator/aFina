@@ -552,6 +552,31 @@ it('runs a money operation only through the destructive gate and leaves normal w
         ->and(array_column($handler->calls, 0))->toBe(['tag', 'tag', 'refund']);
 });
 
+it('tells eMCP which calls spend money: a refund, not a capture or a normal write', function () {
+    $registry = $this->app->make(OperationRegistry::class);
+    $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
+    $registry->register(new OperationDescriptor('capture', 'FINANCIAL_WRITE', 'payments.capture', 1, 'mock', 'capture'));
+    $registry->register(new OperationDescriptor('move', 'FINANCIAL_WRITE', 'payments.move', 1, 'mock'));
+    $registry->register(new OperationDescriptor('tag', 'NORMAL_WRITE', 'customers.tag', 1, 'mock'));
+    $registry->register(new OperationDescriptor('mixed', 'NORMAL_WRITE', 'orders.mixed', 1, 'mock'));
+    $registry->register(new OperationDescriptor('mixed', 'FINANCIAL_WRITE', 'payments.mixed', 1, 'mock', 'refund'));
+    $spends = static fn (mixed $operation, mixed $connector = 'mock', array $more = []) => Tools\OperationRunTool::spends(['connector' => $connector, 'operation' => $operation] + $more);
+
+    expect($spends('refund'))->toBeTrue()
+        ->and($spends(' refund ', ' mock '))->toBeTrue()
+        ->and($spends('move'))->toBeTrue()
+        ->and($spends('mixed', 'mock', ['scope' => 'orders.mixed']))->toBeTrue()
+        ->and($spends('capture'))->toBeFalse()
+        ->and($spends('tag'))->toBeFalse()
+        ->and($spends('refund', 'other'))->toBeFalse()
+        ->and($spends(['refund']))->toBeFalse()
+        ->and(Tools\OperationRunTool::spends([]))->toBeFalse();
+
+    $marked = array_values(array_filter((new Elcreator\aFina\Mcp\ToolProvider())->tools(), static fn (string $class) => is_subclass_of($class, EvolutionCMS\eMCP\Contracts\SpendsMoney::class)));
+    sort($marked);
+    expect($marked)->toBe([Tools\OperationRunTool::class, Tools\RefundRequestApproveTool::class]);
+});
+
 it('refuses writes on an eMCP that cannot gate them', function () {
     $dead = afinaMcpDelivery(afinaMcpEvent(), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD]);
 
@@ -647,7 +672,7 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 
     expect($code)->toBe(0)
         ->and(json_decode(implode("\n", $out), true))->toBe([
-            'missing' => ['WritesSite', 'DestructiveSite', 'RequiresPermission', 'HasDefinitionRevision'],
+            'missing' => ['WritesSite', 'DestructiveSite', 'RequiresPermission', 'HasDefinitionRevision', 'SpendsMoney'],
             'declared' => true,
             'writes' => false,
             'destructive' => false,
