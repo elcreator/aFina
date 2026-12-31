@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: undoing an accepted answer withdraws its confirmation in the decision evidence too, not only its activation. The confirmation itself stays as it was recorded, followed by the
+  withdrawal. Answers undone before this version keep a confirmation that nothing withdrew.
 - **Changed:** `afina.refund_request.approve` and paying operations of `afina.operation.run` are marked for the spend control of eMCP (`SpendsMoney`). With an eMCP that has it, turn on **Allow tools that spend money** and issue a token with `mcp:spend`, or an agent can no longer call them. Nothing changes with an older eMCP.
 - **Changed:** canceling a payment at its provider needs `afina_capture` instead of `afina_manage`, and only a person does it. A role that has only `afina_manage` loses the
   *Cancel payment* button until it gets `afina_capture`; the Administrator role needs that permission granted too. The tool `afina.payment.cancel` stays, but it cancels nothing any more: it answers who can.
