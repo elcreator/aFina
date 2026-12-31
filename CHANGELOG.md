@@ -3,6 +3,16 @@
 ## Unreleased
 
 - **Changed:** `afina.refund_request.approve` and paying operations of `afina.operation.run` are marked for the spend control of eMCP (`SpendsMoney`). With an eMCP that has it, turn on **Allow tools that spend money** and issue a token with `mcp:spend`, or an agent can no longer call them. Nothing changes with an older eMCP.
+- Fixed: a connection check that was still waiting for the service while its credentials were replaced could mark the new, unchecked ones `active` (or refuse good ones). Its
+  outcome is no longer stored; the connection is checked once more with the credentials stored now. `ConnectionRepository::recordCheck()` writes nothing when the check names
+  a `credentials_revision` that is not the current one any more.
+- Added for packages: `ExternalMoneyLedger::bound()`, the counterpart of `unbound()`. Called just before `attach()` when an invoice is linked to its order again, it closes
+  the review about the unlinked invoice and counts a credit or write-off again, as the next report of the money would. A package that does not report the money needs it.
+- Added for packages: `MovementState` also tells the day a movement was counted with (`countedDay`), the day shown last (`shownDay`), whether a person took it out of
+  Finance (`takenOut`) and the question that waits behind an unlinked invoice (`waitingCode`). `ExternalMoneyLedger::tracksDays()` tells whether the ledger watches the days, and
+  `ExternalOrigins::remotesOf()` names the payments of the accounting services a Finance payment came from or was linked to.
+- Added: the review of money from an accounting service that is not counted yet shows the day it would be counted with.
+- Changed: when a service takes a credit or write-off off an invoice that was unlinked before, the ledger keeps that as an event, so linking the invoice again does not count it.
 - Changed: a refund aFina records because an accounting service reversed, moved, lowered or unlinked a payment asks for no credit note any more. The Documents tab
   shows it as *No correction needed* instead of *Money returned without a correction* (`CorrectionPosition::$mirrored`). A package asks
   `Documents\Corrections\MirroredRefunds::follows($event)` before it issues a credit note for a `PaymentRefunded`. aFina goes by its own record of who made the refund, not by the reason.

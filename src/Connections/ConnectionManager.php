@@ -516,35 +516,53 @@ final class ConnectionManager
      */
     public function test(string $id, ?string $actorId = null): ConnectionSaved
     {
-        $connection = $this->get($id);
-        $schema = $this->sources->schema($connection->provider());
-        $secrets = [];
-        $missing = [];
+        // Credentials replaced during the check make its outcome say nothing about the ones stored now: once more with those.
+        for ($attempt = 1; ; $attempt++) {
+            $connection = $this->get($id);
+            [$check, $missing] = $this->observe($connection, $actorId);
+            $checked = $connection->credentialsRevision();
+            $connection = $this->connections->recordCheck($id, $check->toArray()
+                // What was checked: a later change of the settings makes the check say nothing about them.
+                + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $checked], $check->status);
 
-        if ($schema === null) {
-            $check = ConnectionCheck::failed("No installed package offers connections of the provider {$connection->provider()}.");
-        } else {
-            try {
-                $secrets = $connection->hasCredentials() ? $this->connections->credentials($id) : [];
-                $missing = $this->missing($schema, $connection->config(), $secrets);
-                $check = $this->check($connection, $actorId, $secrets);
+            if ($connection->credentialsRevision() === $checked) {
+                return new ConnectionSaved($connection, $check, $missing);
+            }
 
-                if ($missing !== [] && (!$check->checked || !in_array($check->status, ['active', 'degraded'], true))) {
-                    $check = new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked);
-                } else {
-                    // The service accepted the connection: whatever is not stored, its package found elsewhere.
-                    $missing = [];
-                }
-            } catch (CryptException) {
-                $check = ConnectionCheck::failed('The stored credentials cannot be decrypted; check AFINA_SECRET or enter them again.');
+            if ($attempt === 2) {
+                $status = in_array($connection->status(), ConnectionCheck::RESULTS, true) ? $connection->status() : 'error';
+
+                return new ConnectionSaved($connection, new ConnectionCheck($status,
+                    'The credentials were changed during the check, so its outcome was not kept. Check the connection again.', [], false), $missing);
             }
         }
+    }
 
-        $connection = $this->connections->recordCheck($id, $check->toArray()
-            // What was checked: a later change of the settings makes the check say nothing about them.
-            + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $connection->credentialsRevision()], $check->status);
+    /** @return array{ConnectionCheck, list<string>} the outcome of a check and the required settings or secrets not stored; nothing is recorded */
+    private function observe(Connection $connection, ?string $actorId): array
+    {
+        $schema = $this->sources->schema($connection->provider());
 
-        return new ConnectionSaved($connection, $check, $missing);
+        if ($schema === null) {
+            return [ConnectionCheck::failed("No installed package offers connections of the provider {$connection->provider()}."), []];
+        }
+
+        $missing = [];
+
+        try {
+            $secrets = $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [];
+            $missing = $this->missing($schema, $connection->config(), $secrets);
+            $check = $this->check($connection, $actorId, $secrets);
+        } catch (CryptException) {
+            return [ConnectionCheck::failed('The stored credentials cannot be decrypted; check AFINA_SECRET or enter them again.'), $missing];
+        }
+
+        if ($missing !== [] && (!$check->checked || !in_array($check->status, ['active', 'degraded'], true))) {
+            return [new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked), $missing];
+        }
+
+        // The service accepted the connection: whatever is not stored, its package found elsewhere.
+        return [$check, []];
     }
 
     /** @return array<string, mixed>|null the last recorded check */

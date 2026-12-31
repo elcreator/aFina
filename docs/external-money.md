@@ -43,6 +43,18 @@ for (`null` while it never counted), the payment, its ledger kind, the amount an
 (`null`: the website's), or `null` for a movement the ledger never saw. A day reported for a movement aFina has must have begun in that zone. It reads only and takes no lock, so a package can check whether a person is deciding on the money before it
 holds the money back itself; the answer may be stale by the time it acts.
 
+It also tells:
+
+| Property | What it says |
+|---|---|
+| `countedDay` | the day it was counted with; `null` while it counts for no order or has no day. A withdrawn payment keeps it until a person takes the payment out; a withdrawn credit or write-off has none |
+| `shownDay` | the day the service told last |
+| `takenOut` | whether a person took it out of Finance (a credit or write-off: off its order) and it was not counted since, also while it waits as new money. It comes from the event of that decision, so money the service withdrew before it ever counted is `false`. `null`: aFina has no events to tell from |
+| `waitingCode` | the question that opens after the open one about an [unlinked invoice](#an-unlinked-invoice), such as `EXTERNAL_MONEY_CASH_REDATED` |
+
+`tracksDays()` tells whether the ledger watches the day of an adopted payment and asks a person about another one. It is
+false until the migrations ran and never throws.
+
 ## Payments the package captured before
 
 A package that captured a payment itself before it reported money here must not report it with `observe()`: a
@@ -239,6 +251,43 @@ deadlock with it. `$invoice` is the binding the package names in its `AdoptionTa
 reason has at most 64 characters and is kept with the events. When `detach()` answers that the binding is still live, the
 next report of the movement sets it right.
 
+When the invoice is linked to the order again, the package calls `bound()` the same way, just before `attach()`:
+
+```php
+DB::transaction(function () use ($ledger, $references, $invoice, $order, $binding) {
+    $results = $ledger->bound($invoice, $order);
+    $references->attach($binding);
+
+    // A current read: an unlink may have committed while bound() waited for it.
+    $live = array_filter($references->reverse($invoice, true), static fn ($r) => $r->local->localId === $order->localId);
+
+    if ($live === []) {
+        throw new RuntimeException('The invoice was unlinked meanwhile; try again.');
+    }
+});
+```
+
+It does at once what the next unchanged report of each movement would do. A package that does not report the money again
+needs it: otherwise the review stays open and a credit stays off.
+
+| Movement adopted for the order through this invoice | What happens | Result |
+|---|---|---|
+| payment whose review `EXTERNAL_MONEY_UNBOUND` is open | the review closes, or the question behind it opens | `ADOPTED` or `REVIEW` |
+| money a person kept on the order | stays; a later unlink asks again | `ADOPTED`, or `REVIEW` while another question is open |
+| credit or write-off `unbound()` took off | counts again with the amount shown last. What the order owes by now is not checked, as with a report: it was the order's before | `ADOPTED` |
+| withdrawn by the service, before or after the unlink | nothing; a report brings it back | `UNCHANGED` |
+| adopted through an invoice aFina does not know | nothing: only a report tells its invoice, or a person decides | `UNCHANGED` |
+| done before | nothing | `UNCHANGED` |
+
+Money a person took out or off is no longer the order's and is not looked at. `bound()` comes before `attach()` for the
+same reason as `unbound()` before `detach()`, so it cannot see the binding and trusts the package: let an exception of
+`attach()` roll both back. `unbound()`, `bound()` and reports of one order run one after the other, and in the ledger the
+last of an unlink and a link to commit wins. Keep the check after `attach()`: on MySQL `attach()` may still see the binding
+that an unlink ended while `bound()` waited, and then writes nothing. The money would count for an order without its
+invoice, and no later report would take it off.
+
+`bound()` moves no money. When the invoice is linked to another order instead, only a report counts it there.
+
 `unbound()` looks at every movement of the invoice's connection that was adopted for that order through that invoice,
 and answers one `AdoptionResult` for each:
 
@@ -271,7 +320,7 @@ What the next reports do:
 
 - While the invoice stays unlinked, a report changes nothing about it: what was taken off stays off, and a kept payment
   is not asked about again. Another amount or day is recorded as usual.
-- Once the invoice is bound to the order again, the next `observe()` of the movement closes the review, or counts the
+- Once the invoice is bound to the order again without `bound()`, the next `observe()` of the movement closes the review, or counts the
   credit or write-off again, once.
 - Once it is bound to another order, a credit or write-off, and anything a person took off, is classified as new money
   for that order. A payment still on the first order waits for the person: take it out there first.
@@ -279,8 +328,9 @@ What the next reports do:
   still unlinked, `EXTERNAL_MONEY_UNBOUND` opens again.
 
 For package authors: check `method_exists(ExternalMoneyLedger::class, 'unbound')` and `tracksBindings()`, which is false
-until the migration ran; `unbound()` throws a `FinanceException` then, so that no money is left behind unseen. It also
-throws when the environment of the invoice is not the order's.
+until the migration ran; `unbound()` and `bound()` throw a `FinanceException` then, so that no money is left behind
+unseen. They also throw when the environment of the invoice is not the order's, and answer an empty list without the
+ledger's table.
 
 ## Later changes
 
@@ -389,6 +439,9 @@ The accounting date of outside money is fixed once:
 8. The payment in Finance keeps the time zone of its movement (`afina_transactions.day_zone`), so both name the same day;
    for a movement without one, the website's present zone, marked `assumed`. West of UTC such a payment can show the day
    before its movement; no accounting date changes.
+9. The review of money that waits to be counted shows the day it would be counted with now (`day_to_count`): of a payment,
+   the day the payment in Finance gets. Without a day of the service there is none to show; the payment then gets the
+   time of the decision.
 
 Money that still waits for its order is not counted yet: it follows the day the service shows, in the zone it was recorded
 in, until it is.
@@ -446,6 +499,12 @@ Money received, discounts, credit applied and written off are never added into o
 - A payment adopted from a connection is recorded as coming from there. Before an exporter sends a captured payment, it
   asks `mayExport()` with its connection and the payment's id: a payment adopted from that connection is not sent back.
   `adoptedFrom()` names the connection.
+- `remotesOf()` names the payments of the services a Finance payment stands for, as a list of `RemotePayment`
+  (environment, connection, organization, kind, remote id, allocation): adopted as new money, linked by a person or by
+  its reference, or reported with `adoptExisting()`. A receipt of the shop can stand for one in each of several
+  connections, so check how many there are. A payment aFina exported itself gives an empty list; ask `exportedTo()`. After
+  a take-out the origin is still named, with `allocationId` `null`: not known any more. Where a minimisation policy
+  removes `payment_id` from an event, its `source_entity_id` is the same id.
 - `crossed()` tells whether a payment went either way or may have: adopted from the connection, exported there, or
   exported with an open outcome. A failed export does not count. When the service refused a receipt because the invoice
   was paid already, the bank payment that paid it is therefore linked to the receipt or waits as

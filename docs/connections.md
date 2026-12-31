@@ -18,7 +18,8 @@ so the rules are the same everywhere:
   `active`, `degraded`, `needs_reauth` or `error` with the reason. While a required setting or secret is not stored
   and the check fails, it is `pending_auth` with what is missing (the check still runs: a package may take a secret
   from elsewhere, such as an environment variable it names in its own settings). A check never changes a disabled
-  or paused connection. A connector's `checks` (for example the webhook URL to enter at the service) are kept with
+  or paused connection. When the credentials are replaced while a check runs, its outcome is dropped and the
+  connection is checked once more with the new ones. A connector's `checks` (for example the webhook URL to enter at the service) are kept with
   the check and shown as *Check details* on the connection's Edit panel and in `check.checks` / `last_check.checks`
   of the MCP answers (at most 20 scalar values, secret-like text masked). A value under a secret-like key
   (`token`, `api_key`, `password`, `secret`, `auth`, ...) is masked whole unless it is a flag, empty or a status word

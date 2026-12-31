@@ -506,6 +506,9 @@ binding ends, but its row is kept with the time and the code (`ExternalReference
 the [money ledger](../external-money.md#bindings) no longer use it. A repeat answers the stored row unchanged, an
 unknown binding answers null. Money adopted through an unlinked invoice stays on the order: call
 [`ExternalMoneyLedger::unbound()`](../external-money.md#an-unlinked-invoice) just before `detach()`, in one transaction.
+When the invoice is linked to the order again, call `ExternalMoneyLedger::bound()` just before `attach()` in the same way.
+To ask what the ledger knows, use `find()`, `tracksDays()` and `ExternalOrigins::remotesOf()` instead of reading its tables:
+see [Reading a movement](../external-money.md#reading-a-movement) and [Origins](../external-money.md#origins).
 Attaching the binding to the same remote id again revives that row; attaching it to
 another remote id is a new row, while a live binding still never changes its remote id. Call `detach()` on its own or
 in a short transaction that takes no order's money lock afterwards: the money ledger holds that lock while it reads the
