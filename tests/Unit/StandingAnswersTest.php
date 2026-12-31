@@ -430,6 +430,30 @@ it('lets only a person who may manage decide; a viewer sees no reason and an age
     expect($this->answers->ledgers()[0]['standing']['id'])->toBe($standing);
 });
 
+it('reaches the answer of every ledger, however many there are', function () {
+    afinaLedgerSite($this);
+    $first = $this->answers->ledgers()[0]['id'];
+    $row = (array) DB::table('afina_period_ledgers')->where('id', $first)->first();
+
+    foreach (range(100, 319) as $n) {
+        DB::table('afina_period_ledgers')->insert(['id' => $first + $n, 'entity' => "org-{$n}"] + $row);
+    }
+
+    $last = $first + 319;
+    $answer = $this->answers->give($last, 0, 'manager:7', 'closed on paper only')['answer'];
+    $page = fn (int $n) => (string) afinaManagerGet(['tab' => 'reviews', 'ledgers_page' => (string) $n])->getContent();
+
+    // 221 ledgers: org-1 and 220 more, 50 per page.
+    expect($page(1))->toContain('ledgers_page=2')->not->toContain('org-319')
+        ->and($page(5))->toContain('org-319')->toContain('ledgers_page=4')->not->toContain('ledgers_page=6')
+        ->and($page(6))->toContain('ledgers_page=5')
+        ->and(array_column(afinaMcpCall(ReviewsTool::class, ['source' => 'periods'])['data']['open_ledgers'], 'entity'))->toBe(['org-319']);
+
+    $withdrawn = afinaManagerPost('ledgerWithdraw', ['answer' => (string) $answer, 'reason' => 'the year is closed', 'confirm' => '1', 'return' => 'ledgers_page=5']);
+    expect($withdrawn->headers->get('Location'))->toContain('ledgers_page=5')->toContain('notice=ledger_withdrawn')
+        ->and($this->answers->ledgers(true))->toBe([]);
+});
+
 it('shows the Reviews tab without the ledgers until the migration has run', function () {
     afinaLedgerSite($this);
     Schema::drop('afina_period_answers');

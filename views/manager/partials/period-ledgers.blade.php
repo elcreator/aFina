@@ -1,4 +1,4 @@
-{{-- The ledgers postings were planned or reported for, with the standing answer of a person. Needs $ledgers. --}}
+{{-- The ledgers postings were planned or reported for, with the standing answer of a person. Needs $ledgers, a page of LedgerAdmin::list(). --}}
 @php
     $name = fn (array $row) => $ui->t('ui_ledger_name', ['ledger' => trim("{$row['ledger']->provider} {$row['ledger']->entity} {$row['ledger']->ledger}"),
         'environment' => $row['ledger']->environment, 'connection' => $row['ledger']->connectionId === '' ? '-' : $row['ledger']->connectionId]);
@@ -9,7 +9,7 @@
     <table class="af-table">
         <thead><tr><th>{{ $ui->t('ui_ledger') }}</th><th>{{ $ui->t('ui_ledger_reported') }}</th><th>{{ $ui->t('ui_ledger_answer') }}</th><th></th></tr></thead>
         <tbody>
-        @foreach($ledgers as $row)
+        @foreach($ledgers['rows'] as $row)
             <tr>
                 <td>{{ $name($row) }}@if($row['waiting'] > 0)<div class="af-small af-muted">{{ $ui->t('ui_ledger_waiting', ['n' => $row['waiting']]) }}</div>@endif</td>
                 <td class="af-small">{{ $row['reported'] === null ? $ui->t('ui_ledger_not_reported') : $ui->time($row['reported']['at']) . ' · ' . $row['reported']['source'] }}</td>
@@ -61,4 +61,5 @@
         @endforeach
         </tbody>
     </table>
+    @include('aFina::manager.partials.pager', ['param' => 'ledgers_page', 'page' => $ledgers['page'], 'more' => $ledgers['has_more']])
 </section>

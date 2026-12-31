@@ -51,7 +51,7 @@ their periods* in the **Reviews** tab.
 
 - **For one ledger**: connection, environment, legal entity and part of the books. An answer for `test` never counts for `live`.
 - **Without an end date.** It holds until a person withdraws it. The page shows who gave it, when and why; withdrawn
-  answers stay in the list.
+  answers stay in the list. The ledgers are listed 50 per page.
 - **Only a person** with `afina_manage` gives or withdraws it. An agent can neither do nor propose it; `afina.review.list`
   shows it as `open_ledgers`.
 - **It answers only that nobody knows**, and only while the system tells nothing:

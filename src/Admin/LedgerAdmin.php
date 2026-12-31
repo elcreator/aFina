@@ -11,6 +11,8 @@ use Psr\Log\LoggerInterface;
 /** The ledgers with a person's standing answer about their periods. Only a person gives or withdraws one; an agent sees that it stands. */
 final class LedgerAdmin
 {
+    public const PER_PAGE = 50;
+
     public function __construct(private Container $app, private Access $access, private LoggerInterface $log, private ?WriteGate $gate = null)
     {
     }
@@ -18,15 +20,18 @@ final class LedgerAdmin
     /**
      * What people wrote needs afina_manage; anybody else sees only that it exists (null).
      *
-     * @return list<array<string, mixed>> see StandingAnswers::ledgers()
+     * @return array{rows: list<array<string, mixed>>, page: int, has_more: bool} rows: see StandingAnswers::ledgers()
      */
-    public function list(): array
+    public function list(int $page = 1): array
     {
         $this->access->require(Permissions::VIEW);
         $written = $this->access->can(Permissions::MANAGE);
         $act = static fn (?array $act): ?array => $act === null || $written ? $act : ['reason' => null] + $act;
 
-        return array_map(static fn (array $row) => ['standing' => $act($row['standing']), 'history' => array_map($act, $row['history'])] + $row, $this->answers()->ledgers());
+        $rows = $this->answers()->ledgers(false, self::PER_PAGE + 1, ($page - 1) * self::PER_PAGE);
+
+        return ['rows' => array_map(static fn (array $row) => ['standing' => $act($row['standing']), 'history' => array_map($act, $row['history'])] + $row, array_slice($rows, 0, self::PER_PAGE)),
+            'page' => $page, 'has_more' => count($rows) > self::PER_PAGE];
     }
 
     /** @return list<array{provider: string, connection: string, environment: string, entity: string, ledger: string, since: string}> the ledgers that count as open, without who said so and why */
