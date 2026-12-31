@@ -407,6 +407,7 @@ payment of such a provider would wait for ever, and the order could not be paid 
   | `bank_processing` | The same, but the customer finished and the bank processes the money (`pending_stage` `processing`). A provider that can cancel is still asked in this stage |
   | `capture_in_progress` | An approval capture is queued, in flight or sent |
   | `connection_unavailable` | The connection the payment was opened with is not active |
+  | `provider_missing` | The provider's package is not installed or does not load |
   | `not_afina` | aFina does not collect the payment |
   | `create_unclear` | The create has no known outcome; `can_look_up` is true |
   | `create_in_progress` | The checkout or a lookup works on the create; `look_up_after` tells until when |

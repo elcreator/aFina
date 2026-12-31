@@ -45,6 +45,8 @@ interface PaymentSettlements
     public const CAPTURE_IN_PROGRESS = 'capture_in_progress';
     public const CONNECTION_UNAVAILABLE = 'connection_unavailable';
     public const NOT_AFINA = 'not_afina';
+    /** The provider's package is not installed or does not load, so nothing is known of what it can do. */
+    public const PROVIDER_MISSING = 'provider_missing';
     /** The create has no known outcome: it can be looked up, is being worked on, or can never be looked up. */
     public const CREATE_UNCLEAR = 'create_unclear';
     public const CREATE_IN_PROGRESS = 'create_in_progress';

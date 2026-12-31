@@ -144,6 +144,10 @@ final class PaymentLookups implements PaymentSettlements
             return $says(self::CONNECTION_UNAVAILABLE);
         }
 
+        if ($provider === null) {
+            return $says(self::PROVIDER_MISSING);
+        }
+
         if (!$pending) {
             $blocked = !self::unclear($payment) ? [PaymentSettlementException::NO_LOOKUP, null]
                 : self::blocked($payment, $operation, $provider === null ? null : $provider instanceof RecoversCreate);

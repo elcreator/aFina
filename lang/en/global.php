@@ -95,6 +95,7 @@ return [
     'payment_blocked_bank_processing' => 'This payment cannot be canceled: the customer finished it and the bank is processing the money.',
     'payment_blocked_capture_in_progress' => 'This payment cannot be canceled: the customer approved it and its capture is queued, in progress or was sent.',
     'payment_blocked_connection_unavailable' => 'This payment cannot be ended or looked up: its aFina payment connection is not active.',
+    'payment_blocked_provider_missing' => 'This payment cannot be ended or looked up: the package of its provider is not installed or does not load.',
     'payment_blocked_not_afina' => 'This payment cannot be ended here: aFina does not collect it.',
     'payment_blocked_create_unclear' => 'The provider did not confirm that it opened this payment. Look it up to find out.',
     'payment_blocked_create_in_progress' => 'The payment is being opened at the provider right now.',

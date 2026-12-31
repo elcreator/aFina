@@ -269,3 +269,17 @@ it('refuses a check the provider or the connection cannot answer', function () {
         ->and(AfinaOpenEndedProvider::$lookups)->toBe(0)
         ->and(afinaListedPaymentRow($uuid)['can_check'])->toBeFalse();
 });
+
+it('does not say what a provider can do when its package is not there', function () {
+    $uuid = afinaOpenEndedPayment();
+    $this->app->instance(ProviderRegistry::class, new ProviderRegistry());
+
+    foreach (['pending', 'unknown'] as $status) {
+        DB::table('afina_payments')->where('uuid', $uuid)->update(['status' => $status]);
+
+        $row = afinaListedPaymentRow($uuid);
+
+        expect($row)->toMatchArray(['can_cancel' => false, 'cancel_blocked' => 'provider_missing', 'can_check' => false, 'can_look_up' => false, 'payable_until' => null])
+            ->and($row['cancel_blocked_text'])->toContain('package of its provider');
+    }
+});
