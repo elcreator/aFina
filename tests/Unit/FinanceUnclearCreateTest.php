@@ -63,7 +63,7 @@ class AfinaSilentProvider implements PaymentProviderInterface
 }
 
 /** Looks a create up; the answer is scripted per test. */
-class AfinaLookupProvider extends AfinaSilentProvider implements RecoversCreate
+class AfinaCreateLookupProvider extends AfinaSilentProvider implements RecoversCreate
 {
     public const ID = 'lookup';
 
@@ -83,7 +83,7 @@ class AfinaLookupProvider extends AfinaSilentProvider implements RecoversCreate
 }
 
 /** As PayPal: its recovery repeats the create under the same request id, which it can only with the return URLs. */
-final class AfinaRepeatingProvider extends AfinaLookupProvider
+final class AfinaRepeatingProvider extends AfinaCreateLookupProvider
 {
     public const ID = 'repeating';
     public static int $sent = 0;
@@ -121,7 +121,7 @@ final class AfinaUnclearHookRunner implements OperationRunner
 }
 
 /** The buyer's checkout of order 77. */
-function afinaUnclearCheckout(string $provider = AfinaLookupProvider::ID): InitiatedPayment
+function afinaUnclearCheckout(string $provider = AfinaCreateLookupProvider::ID): InitiatedPayment
 {
     $connection = array_values(Container::getInstance()->make(ConnectionRepository::class)->list($provider))[0];
 
@@ -131,7 +131,7 @@ function afinaUnclearCheckout(string $provider = AfinaLookupProvider::ID): Initi
 }
 
 /** A payment whose create answer was lost, ten minutes ago, with the two rows then put into the given states. */
-function afinaUnclear(string $status = 'unknown', string $operation = 'unknown', string $provider = AfinaLookupProvider::ID): string
+function afinaUnclear(string $status = 'unknown', string $operation = 'unknown', string $provider = AfinaCreateLookupProvider::ID): string
 {
     $uuid = afinaUnclearCheckout($provider)->paymentId;
     $payment = afinaFinancePayment($uuid);
@@ -188,14 +188,14 @@ function afinaUnclearFact(string $uuid, FactKind $kind): string
 
 beforeEach(function () {
     $this->app = afinaFinanceBoot();
-    AfinaSilentProvider::$create = AfinaLookupProvider::$recovery = null;
+    AfinaSilentProvider::$create = AfinaCreateLookupProvider::$recovery = null;
     AfinaSilentProvider::$creates = AfinaRepeatingProvider::$sent = 0;
-    AfinaLookupProvider::$lookups = [];
+    AfinaCreateLookupProvider::$lookups = [];
     $this->runner = new AfinaUnclearHookRunner($this->app->make(OperationRunner::class));
     $this->app->instance(OperationRunner::class, $this->runner);
     $this->app->bind(PaymentSettlements::class, PaymentLookups::class);
 
-    foreach ([AfinaSilentProvider::class, AfinaLookupProvider::class, AfinaRepeatingProvider::class] as $class) {
+    foreach ([AfinaSilentProvider::class, AfinaCreateLookupProvider::class, AfinaRepeatingProvider::class] as $class) {
         $this->app->make(ProviderRegistry::class)->registerProvider((new $class())->manifest(), $class);
         $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange($class::ID, 'payment', 'test', 'acct_' . $class::ID, 'active'));
     }
@@ -207,7 +207,7 @@ afterEach(function () {
 
 it('settles or leaves an unclear create by its operation and never sends it', function (string $status, string $operation, ?\Closure $recovery, string $outcome, string $after, ?string $code) {
     $uuid = afinaUnclear($status, $operation);
-    AfinaLookupProvider::$recovery = $recovery;
+    AfinaCreateLookupProvider::$recovery = $recovery;
 
     expect(afinaSettle($uuid))->toBe($outcome)
         ->and(afinaFinancePayment($uuid))->toMatchArray(['status' => $after, 'failure_code' => $code])
@@ -243,10 +243,10 @@ it('asks with the stored payment only: no metadata and no payer', function () {
     $key = afinaFinancePayment($uuid)->create_operation_key;
 
     expect(afinaSettle($uuid))->toBe(PaymentSettlements::ENDED)
-        ->and(AfinaLookupProvider::$lookups)->toHaveCount(1)
-        ->and(get_object_vars(AfinaLookupProvider::$lookups[0]))->toMatchArray(['paymentId' => $uuid, 'metadata' => [], 'payer' => null, 'idempotencyKey' => $key, 'orderLocalId' => '77'])
-        ->and(AfinaLookupProvider::$lookups[0]->money->amount_minor)->toBe(5000)
-        ->and(AfinaLookupProvider::$lookups[0]->context->correlationId)->toBe(AFINA_FINANCE_CORRELATION);
+        ->and(AfinaCreateLookupProvider::$lookups)->toHaveCount(1)
+        ->and(get_object_vars(AfinaCreateLookupProvider::$lookups[0]))->toMatchArray(['paymentId' => $uuid, 'metadata' => [], 'payer' => null, 'idempotencyKey' => $key, 'orderLocalId' => '77'])
+        ->and(AfinaCreateLookupProvider::$lookups[0]->money->amount_minor)->toBe(5000)
+        ->and(AfinaCreateLookupProvider::$lookups[0]->context->correlationId)->toBe(AFINA_FINANCE_CORRELATION);
 });
 
 it('sends nothing at a provider that recovers by repeating the create, and still finds it on the buyer\'s retry', function () {
@@ -260,7 +260,7 @@ it('sends nothing at a provider that recovers by repeating the create, and still
 
 it('records a found payment as the checkout would, and fails one that can no longer be paid', function () {
     $uuid = afinaUnclear();
-    AfinaLookupProvider::$recovery = static fn () => Recovery::found(afinaUnclearRemote()->toArray());
+    AfinaCreateLookupProvider::$recovery = static fn () => Recovery::found(afinaUnclearRemote()->toArray());
 
     expect(afinaSettle($uuid))->toBe(PaymentSettlements::FOUND)
         ->and(afinaFinancePayment($uuid))->toMatchArray(['status' => 'pending', 'remote_payment_id' => 'remote_1', 'pending_stage' => 'awaiting_customer'])
@@ -271,7 +271,7 @@ it('records a found payment as the checkout would, and fails one that can no lon
     DB::table('afina_payments')->delete();
     DB::table('afina_operations')->delete();
     $uuid = afinaUnclear();
-    AfinaLookupProvider::$recovery = static fn () => Recovery::found(afinaUnclearRemote(OutcomeStatus::REJECTED, 'session_expired')->toArray());
+    AfinaCreateLookupProvider::$recovery = static fn () => Recovery::found(afinaUnclearRemote(OutcomeStatus::REJECTED, 'session_expired')->toArray());
 
     expect(afinaSettle($uuid))->toBe(PaymentSettlements::FAILED)
         ->and(afinaFinancePayment($uuid))->toMatchArray(['status' => 'failed', 'failure_code' => 'session_expired', 'failure_outcome' => 'rejected', 'failure_fact_id' => null]);
@@ -317,7 +317,7 @@ it('changes nothing without a lookup, an active connection or a payment aFina op
     $this->app->make(ConnectionRepository::class)->transitionStatus(afinaFinancePayment($uuid)->connection_id, 'disabled');
 
     expect(afinaSettle($uuid))->toBe(PaymentSettlementException::CONNECTION_UNAVAILABLE)
-        ->and(AfinaLookupProvider::$lookups)->toBe([])
+        ->and(AfinaCreateLookupProvider::$lookups)->toBe([])
         ->and(afinaFinancePayment($uuid)->status)->toBe('unknown');
 });
 
@@ -352,8 +352,8 @@ it('leaves a create alone while the provider is answering the checkout', functio
 it('gives way to the buyer or another person who asks the provider at the same moment', function () {
     $uuid = afinaUnclear();
     $during = [];
-    AfinaLookupProvider::$recovery = static function () use (&$during, $uuid) {
-        AfinaLookupProvider::$recovery = null;
+    AfinaCreateLookupProvider::$recovery = static function () use (&$during, $uuid) {
+        AfinaCreateLookupProvider::$recovery = null;
         $during = [afinaSettle($uuid), afinaUnclearCheckout()->status];
 
         return Recovery::absent();
@@ -361,7 +361,7 @@ it('gives way to the buyer or another person who asks the provider at the same m
 
     expect(afinaSettle($uuid))->toBe(PaymentSettlements::ENDED)
         ->and($during)->toBe([PaymentSettlementException::IN_PROGRESS, 'unknown'])
-        ->and(AfinaLookupProvider::$lookups)->toHaveCount(1)
+        ->and(AfinaCreateLookupProvider::$lookups)->toHaveCount(1)
         ->and(AfinaSilentProvider::$creates)->toBe(0)
         ->and(afinaUnclearFailures())->toHaveCount(1);
 });
@@ -421,7 +421,7 @@ it('does not revive an ended payment by a late notice, and sends late money to t
 
 it('believes a notification that settles the payment while the provider is asked', function () {
     $uuid = afinaUnclear();
-    AfinaLookupProvider::$recovery = static function () use ($uuid) {
+    AfinaCreateLookupProvider::$recovery = static function () use ($uuid) {
         afinaUnclearFact($uuid, FactKind::PENDING);
 
         return Recovery::absent();
