@@ -1514,7 +1514,7 @@ return [
     'ui_captures_confirm_check' => 'I checked :amount of order :order',
     'ui_captures_reverse' => 'Reverse',
     'ui_captures_reverse_note' => 'For money that did not come, or came on another day or another way. Finance takes back what the payment still holds, dated today. The old payment stays visible. This cannot be undone.',
-    'ui_captures_reverse_documents' => 'Connected accounting services get this as a refund. If the order has an invoice, aFinaFakturoid and aFinaEfaktura issue a credit note or cancel the invoice by themselves, and aZoho does so when set to automatic. That document is wrong if the sale stands. Ask your accountant first.',
+    'ui_captures_reverse_documents' => 'Connected accounting services get this as a refund. If the order has an invoice, aFinaFakturoid and aFinaEfaktura issue a credit note or cancel the invoice by themselves, and aZoho does so when set to automatic. The buyer may get it by e-mail. That document is wrong if the sale stands. Ask your accountant first.',
     'ui_captures_reverse_consumers' => 'The refund goes to: :consumers',
     'ui_captures_reverse_again' => 'If the money came on another day or another way: after reversing, set the payment status of the order to Canceled in the shop (Pending keeps the amount reserved), then record the payment with the form "How was it paid?" on the order, with the true day. Marking the order Paid again counts nothing.',
     'ui_captures_reverse_check' => 'Reverse :amount of order :order',

@@ -686,12 +686,14 @@ back for a sale taken back:
 | aDolibarr | does not listen to it; it goes by the status of the order |
 
 If the sale stands and only the day, the method or the payment was wrong, that document is wrong, and an issued one cannot be
-deleted from here. aFina's Documents tab shows a `correction_due` as after any refund. Ask your accountant first when the order has
+deleted from here. With [e-mails to buyers](integration/buyer-mail.md) on for corrections, the buyer gets it too. aFina's Documents tab shows a `correction_due` as after any refund. Ask your accountant first when the order has
 an invoice.
 
 **Entering the true payment.** The shop still shows the order as Paid, and its row is not counted again, also when the order is marked Paid once
 more. Reverse here first. Then set the payment status of the order to *Canceled* in the shop: *Pending* keeps the amount
 reserved, so the form does not appear. Then record the money with *How was it paid?* and its true day. It is a new payment and counts once.
+sCommerce's status form changes the latest row of the order. When that is a refund recorded in the shop, not the payment, the
+status form does not free the amount.
 
 Not listed are payments whose shop row is gone and a row of another provider that a manager had set to Paid and later took back:
 nothing tells any more that a paid status made them.

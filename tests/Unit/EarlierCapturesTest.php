@@ -20,6 +20,10 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
+use Elcreator\aFina\Documents\Corrections\CorrectionDuty;
+use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Mcp\Tools\ReviewsTool;
@@ -176,6 +180,16 @@ it('reverses a payment once: one refund now, the capture and its day stay', func
         ->and(afinaEarlierHeld($payment))->toBe(0)
         ->and($this->money->earlier()['rows'])->toBe([])
         ->and(DB::table(ManualMoney::TABLE)->sole()->state)->toBe('reversed');
+});
+
+it('leaves the invoice of the order due for a correction, as any refund does, and tells it no other way', function () {
+    require_once __DIR__ . '/../documents.php';
+    $payment = afinaEarlierPaid();
+    $invoice = $this->app->make(DocumentRegistry::class)->record(afinaDocInvoice(environment: 'live', links: [DocumentLink::order('scommerce', $payment->order_local_id)]))->document->id;
+    $this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'paid on another day');
+    $position = (new CorrectionQueries())->position($invoice);
+
+    expect(array_map(static fn ($duty) => $duty->kind, $position->duties))->toBe([CorrectionDuty::CORRECT])->and($position->mirrored)->toBe([]);
 });
 
 it('does not count the row of a reversed payment again, and counts the true receipt once', function () {
