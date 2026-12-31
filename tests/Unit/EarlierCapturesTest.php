@@ -156,7 +156,8 @@ it('confirms a payment once, keeps who, when and why, and changes nothing in Fin
         ->and($this->money->earlier()['rows'])->toBe([])
         ->and([afinaEarlierEvents(), DB::table('afina_payments')->get()->all(), DB::table('afina_transactions')->get()->all()])->toEqual($before)
         ->and((array) DB::table(ManualMoney::TABLE)->sole())->toMatchArray(['state' => 'confirmed', 'decision' => 'confirmed', 'decided_by' => 'manager:7', 'reason' => 'statement of December',
-            'transaction_ref' => 'VS 17', 'decided_at' => '2027-01-20 10:01:00', 'payment_uuid' => $payment->uuid, 'code' => null, 'amount_minor' => 4990])
+            'transaction_ref' => 'VS 17', 'payment_uuid' => $payment->uuid, 'code' => null, 'amount_minor' => 4990])
+        ->and((string) Carbon::parse(DB::table(ManualMoney::TABLE)->value('decided_at')))->toBe('2027-01-20 10:01:00')
         // An accounting service's copy is matched as before: the confirmation is no receipt with details.
         ->and($this->money->referenceOf($payment->uuid))->toBeNull()
         ->and($this->money->misdated()['rows'])->toBe([])
@@ -289,7 +290,7 @@ it('lets one of two people decide when the other one was faster by a moment', fu
     $raced = false;
     // The other person commits after this one read the payment and before it got the lock of the order.
     DB::listen(function ($query) use (&$raced, $call, $first): void {
-        if (!$raced && str_starts_with($query->sql, 'select * from "afina_payments" where "uuid"')) {
+        if (!$raced && str_starts_with(str_replace('`', '"', $query->sql), 'select * from "afina_payments" where "uuid"')) {
             $raced = true;
             $call($first, 'manager:8');
         }
