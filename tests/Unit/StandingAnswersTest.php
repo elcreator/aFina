@@ -4,8 +4,14 @@ require_once __DIR__ . '/../manager.php';
 require_once __DIR__ . '/../documents.php';
 
 use Carbon\Carbon;
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\LedgerAdmin;
+use Elcreator\aFina\Admin\Operations;
+use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Mcp\Tools\ReviewsTool;
 use Elcreator\aFina\Periods\AccountingDate;
 use Elcreator\aFina\Periods\AccountingDates;
 use Elcreator\aFina\Periods\AgentDecisions;
@@ -20,6 +26,7 @@ use Elcreator\aFina\Periods\PostingPlan;
 use Elcreator\aFina\Periods\PostingRecord;
 use Elcreator\aFina\Periods\StandingAnswers;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Security\Permissions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -33,7 +40,10 @@ beforeEach(function () {
     $this->ledger = new Ledger('zoho', 'live', 'org-1', connectionId: 'c1');
 });
 
-afterEach(fn () => Carbon::setTestNow());
+afterEach(function () {
+    Carbon::setTestNow();
+    unset($_SESSION['_token'], $_SESSION['mgrValidated']);
+});
 
 /** A payment on 31 December in a ledger whose system would take it in a closed period too. */
 function afinaUntold(string $event = 'payment:1', array $with = [], string $day = '2026-12-31', string $zone = 'Europe/Bratislava'): PostingPlan
@@ -336,4 +346,95 @@ it('asks for every posting as before until the migration has run, and the migrat
     $migration->up();
     $this->answers->give($ledger, 0, 'manager:7', 'open');
     expect($this->periods->begin($posting->id)->sending())->toBeTrue();
+});
+
+/** A manager site with one posting that waits because nobody knows; the signed-in person has these permissions. */
+function afinaLedgerSite(object $test, array $permissions = [Permissions::VIEW, Permissions::MANAGE]): PostingRecord
+{
+    $test->app = afinaManagerBoot();
+    Carbon::setTestNow('2027-01-20 10:00:00');
+    (new aFinaServiceProvider($test->app))->register();
+    afinaMcpAs(AFINA_MCP_MANAGER, $permissions);
+    $test->periods = $test->app->make(PeriodRegistry::class);
+    $test->answers = $test->app->make(StandingAnswers::class);
+
+    return $test->periods->plan(afinaUntold());
+}
+
+it('is given and withdrawn on the Reviews tab, with a confirmation that names the ledger', function () {
+    $posting = afinaLedgerSite($this);
+    $page = fn (array $query = []) => html_entity_decode((string) afinaManagerGet(['tab' => 'reviews'] + $query)->getContent(), ENT_QUOTES);
+    $ledger = $this->answers->ledgers()[0]['id'];
+    $form = ['ledger' => (string) $ledger, 'seen' => '0', 'reason' => 'closed on paper only', 'confirm' => '1'];
+
+    expect($page())->toContain('I made sure that the periods of zoho org-1 general (live, connection c1) are open')->toContain('Postings that wait because nobody knows: 1')
+        ->toContain('reviews/ledger/open')->not->toContain('reviews/ledger/recheck')
+        ->and($page(['source' => 'agent_decisions']))->not->toContain('reviews/ledger/open')
+        ->and(afinaManagerPost('ledgerOpen', ['confirm' => ''] + $form)->getStatusCode())->toBe(422)
+        ->and(afinaManagerPost('ledgerOpen', ['reason' => ' '] + $form)->getStatusCode())->toBe(422)
+        ->and($this->answers->ledgers()[0]['standing'])->toBeNull();
+
+    $given = afinaManagerPost('ledgerOpen', $form);
+    expect($given->getStatusCode())->toBe(303)->and($given->headers->get('Location'))->toContain('notice=ledger_opened')->toEndWith('#af-ledgers')
+        ->and(afinaManagerPost('ledgerOpen', $form)->headers->get('Location'))->toContain('notice=ledger_open_already')
+        ->and($page())->toContain('2027-01-20 10:00:00 UTC: counted as open by manager:' . AFINA_MCP_MANAGER . '. Reason: closed on paper only')->toContain('reviews/ledger/withdraw')
+        ->not->toContain('reviews/ledger/recheck')
+        ->and($this->periods->plan(afinaUntold())->ready())->toBeTrue();
+
+    $withdraw = ['answer' => (string) $this->answers->ledgers()[0]['standing']['id'], 'reason' => 'the year is closed', 'confirm' => '1'];
+    expect(afinaManagerPost('ledgerWithdraw', ['confirm' => ''] + $withdraw)->getStatusCode())->toBe(422)
+        ->and(afinaManagerPost('ledgerWithdraw', $withdraw)->headers->get('Location'))->toContain('notice=ledger_withdrawn')
+        ->and(afinaManagerPost('ledgerWithdraw', $withdraw)->headers->get('Location'))->toContain('notice=ledger_withdrawn_already')
+        ->and($page())->toContain('Reason: the year is closed')->toContain('Reason: closed on paper only')
+        ->and(afinaManagerPost('ledgerOpen', $form)->getStatusCode())->toBe(409)
+        ->and(afinaManagerPost('ledgerOpen', ['ledger' => '999'] + $form)->getStatusCode())->toBe(404)
+        ->and($this->periods->begin($posting->id)->waiting())->toBeTrue();
+});
+
+it('offers to check the postings an interrupted run left', function () {
+    $posting = afinaLedgerSite($this);
+    $ledger = $this->answers->ledgers()[0]['id'];
+    DB::table('afina_period_answers')->insert(['ledger_id' => $ledger, 'event' => 'given', 'actor' => 'manager:7', 'reason' => 'x', 'recorded_at' => Carbon::now()]);
+    DB::table('afina_period_ledgers')->update(['answer_id' => DB::table('afina_period_answers')->value('id')]);
+
+    expect((string) afinaManagerGet(['tab' => 'reviews'])->getContent())->toContain('reviews/ledger/recheck')
+        ->and(afinaManagerPost('ledgerRecheck', ['ledger' => (string) $ledger])->headers->get('Location'))->toContain('notice=ledger_rechecked')
+        ->and($this->app->make(PeriodQueries::class)->find($posting->id)->ready())->toBeTrue();
+});
+
+it('lets only a person who may manage decide; a viewer sees no reason and an agent sees only that it stands', function () {
+    afinaLedgerSite($this);
+    $ledger = $this->answers->ledgers()[0]['id'];
+    $this->answers->give($ledger, 0, 'manager:7', 'a private reason');
+    $standing = $this->answers->ledgers()[0]['standing']['id'];
+    $calls = fn (LedgerAdmin $admin) => [fn () => $admin->give(['ledger' => $ledger, 'seen' => $standing, 'reason' => 'x', 'confirm' => true]),
+        fn () => $admin->withdraw(['answer' => $standing, 'reason' => 'x', 'confirm' => true]), fn () => $admin->recheck(['ledger' => $ledger])];
+
+    foreach ($calls((new Operations($this->app, Access::current(Access::MCP)))->ledgerAdmin()) as $call) {
+        expect($call)->toThrow(AdminFailure::class, 'Only a person');
+    }
+
+    $told = afinaMcpCall(ReviewsTool::class, ['source' => 'periods'])['data'];
+    expect($told['open_ledgers'])->toBe([['provider' => 'zoho', 'connection' => 'c1', 'environment' => 'live', 'entity' => 'org-1', 'ledger' => 'general', 'since' => '2027-01-20T10:00:00.000Z']])
+        ->and(json_encode($told))->not->toContain('a private reason')
+        ->and(afinaMcpCall(ReviewsTool::class, ['source' => AgentDecisions::KEY])['data'])->not->toHaveKey('open_ledgers');
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+    $page = (string) afinaManagerGet(['tab' => 'reviews'])->getContent();
+    expect($page)->toContain('Open until you say otherwise')->toContain('(shown to managers who may decide)')->not->toContain('a private reason')->not->toContain('reviews/ledger/');
+
+    foreach ($calls((new Operations($this->app, Access::current(Access::MANAGER)))->ledgerAdmin()) as $call) {
+        expect($call)->toThrow(AdminFailure::class);
+    }
+
+    expect($this->answers->ledgers()[0]['standing']['id'])->toBe($standing);
+});
+
+it('shows the Reviews tab without the ledgers until the migration has run', function () {
+    afinaLedgerSite($this);
+    Schema::drop('afina_period_answers');
+    Schema::table('afina_period_ledgers', fn ($table) => $table->dropColumn('answer_id'));
+
+    expect((string) afinaManagerGet(['tab' => 'reviews'])->getContent())->toContain('payment:1')->not->toContain('af-ledgers')
+        ->and(afinaMcpCall(ReviewsTool::class, [])['data']['open_ledgers'])->toBe([]);
 });

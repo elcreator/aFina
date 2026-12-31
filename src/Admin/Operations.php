@@ -89,6 +89,7 @@ use Elcreator\aFina\Obligations\ObligationState;
 use Elcreator\aFina\Obligations\Obligations;
 use Elcreator\aFina\Periods\AgentHoldNotices;
 use Elcreator\aFina\Periods\AgentNoticeSetting;
+use Elcreator\aFina\Periods\PeriodReviews;
 use Elcreator\aFina\Review\PreviewsReviewAction;
 use Elcreator\aFina\Review\ReviewCase;
 use Elcreator\aFina\Review\ReviewDecision;
@@ -368,7 +369,7 @@ final class Operations
             $source['items'] = array_map(fn (array $item) => $this->itemForAgent($item), $source['items']);
         }
 
-        return $result;
+        return $result + (in_array($this->text($a, 'source', 64), ['', PeriodReviews::KEY], true) ? ['open_ledgers' => $this->ledgerAdmin()->standingForAgent()] : []);
     }
 
     /**
@@ -752,6 +753,12 @@ final class Operations
     public function correctionAdmin(): CorrectionAdmin
     {
         return new CorrectionAdmin($this->app, $this->access, $this->logger(), $this->gate);
+    }
+
+    /** The ledgers and a person's standing answers about their periods, with this manager, channel and gate. */
+    public function ledgerAdmin(): LedgerAdmin
+    {
+        return new LedgerAdmin($this->app, $this->access, $this->logger(), $this->gate);
     }
 
     /** The E-mail tab and its test e-mail, with this manager, channel and gate. */

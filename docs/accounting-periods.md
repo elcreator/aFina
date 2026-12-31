@@ -43,6 +43,37 @@ and ledger, such as `general`, `sales` or `vat`. A report replaces the one befor
 - A day is not converted to another time zone. When the day begins or ends at another moment in the zone of the posting
   than in that of the ledger, also because only one of them changes its clocks that day, a day next to a lock is unknown.
 
+### Open until you say otherwise
+
+Some accounting systems do not tell which periods are closed, and would take an entry in a closed one. aFina then asks
+for every posting (`PERIOD_UNKNOWN`). A person who knows that such a ledger is open can say so once, under *Ledgers and
+their periods* in the **Reviews** tab.
+
+- **For one ledger**: connection, environment, legal entity and part of the books. An answer for `test` never counts for `live`.
+- **Without an end date.** It holds until a person withdraws it. The page shows who gave it, when and why; withdrawn
+  answers stay in the list.
+- **Only a person** with `afina_manage` gives or withdraws it. An agent can neither do nor propose it; `afina.review.list`
+  shows it as `open_ledgers`.
+- **It answers only that nobody knows**, and only while the system tells nothing:
+
+| The period is unknown because | Does the answer count? |
+| --- | --- |
+| nothing was reported (`no_report`), or the report has no open and no locked period (`not_covered`) | yes |
+| the system reports periods, but not this day (`not_covered`) | no: it does tell, so ask it or the accountant |
+| the last open answer of the system is too old (`stale`) | no: the period may have been closed since |
+| the day is next to a lock in another time zone (`other_zone`) | no |
+| the system refused a posting of this ledger on this day, also before the answer was given (`refused_since`) | no |
+
+- It never lifts a reported lock, a refusal, a missing date or the hold of an agent's adjustment, and it decides nothing
+  about a posting on which a person undid an agent. It moves no posting to another day.
+- **Giving it** checks the postings that waited for this alone and wakes their deliveries. If that was interrupted, use
+  *Check the waiting postings again*.
+- **Withdrawing it** makes every posting ask again that is not on its way yet, also one that was ready: it is read once
+  more right before the write. What is on its way or posted stays.
+- Each posting keeps the answer that let it through (`PostingRecord::$period->answer`), also in its history.
+
+`PeriodQueries::state()` still says `unknown` for such a ledger. A package goes by `begin()`, which takes the answer into account.
+
 ## A posting on its way
 
 | Status | Meaning |
@@ -92,6 +123,7 @@ Every decision needs `afina_manage`; one needs a permission more.
 | Link the accountant's entry | yes | yes, on the owner's word; [listed](#decided-by-agents) |
 | Any of them, once a person undid an agent's decision on the posting | yes | never again, also in a review opened later |
 | Confirm or undo what an agent decided | yes | never |
+| Count a ledger as [open until further notice](#open-until-you-say-otherwise), or withdraw that | yes | never |
 | Release a held adjustment before its time | yes, with `afina_release` as well | never |
 
 An agent still reads these reviews: `afina.review.list` marks what it may not decide with `people_only: true`, and

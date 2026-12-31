@@ -70,7 +70,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'correction_moved', 'correction_released', 'correction_handed_over', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
+        'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'correction_moved', 'correction_released', 'correction_handed_over', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'ledger_opened', 'ledger_open_already', 'ledger_withdrawn', 'ledger_withdrawn_already', 'ledger_rechecked', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
         'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'setting_applied', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
@@ -401,6 +401,30 @@ final class ModuleController
 
             return [$done, 'review_acted', null, ['case' => null, 'details_page' => null, 'note' => isset($done['notice']) ? FlashedNotice::keep($done['notice']) : null]];
         }, fn (AdminFailure $e) => isset($request->request->all()['preview_token']) ? $this->previewPage($request, $e) : null);
+    }
+
+    /** A person says that a ledger counts as open until they say otherwise. */
+    public function ledgerOpen(Request $request): HttpResponse
+    {
+        return $this->change($request, 'reviews', static function (Operations $o, array $in) {
+            $done = $o->ledgerAdmin()->give(self::pick($in, ['ledger', 'seen', 'reason', 'confirm']));
+
+            return [$done, $done['given'] ? 'ledger_opened' : 'ledger_open_already', null, [], 'af-ledgers'];
+        });
+    }
+
+    public function ledgerWithdraw(Request $request): HttpResponse
+    {
+        return $this->change($request, 'reviews', static function (Operations $o, array $in) {
+            $done = $o->ledgerAdmin()->withdraw(self::pick($in, ['answer', 'reason', 'confirm']));
+
+            return [$done, $done['withdrawn'] ? 'ledger_withdrawn' : 'ledger_withdrawn_already', null, [], 'af-ledgers'];
+        });
+    }
+
+    public function ledgerRecheck(Request $request): HttpResponse
+    {
+        return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [$o->ledgerAdmin()->recheck(self::pick($in, ['ledger'])), 'ledger_rechecked', null, [], 'af-ledgers']);
     }
 
     /** What an action would do, with the form that runs it. Changes nothing; a POST, so that no input is in an address. */

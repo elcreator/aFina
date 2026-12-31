@@ -6,6 +6,7 @@ use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
 use Elcreator\aFina\Guidance\SettingHelps;
+use Elcreator\aFina\Periods\PeriodReviews;
 
 /**
  * What each tab of the module shows: the shared reads of {@see Operations}, called with the tab's
@@ -171,7 +172,9 @@ final class Tabs
             return ['case' => $case];
         }
 
-        return ['gone' => $wanted, 'list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
+        $ledgers = ($filters['source'] ?? PeriodReviews::KEY) === PeriodReviews::KEY ? $this->operations->ledgerAdmin()->list() : [];
+
+        return ['gone' => $wanted, 'ledgers' => $ledgers, 'list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
     }
 
     /** @param array<string, string> $filters */
