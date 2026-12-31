@@ -650,13 +650,51 @@ shop takes the status back, the review closes by itself (sCommerce's event or th
 `capture` in `config/aFina.php` counts a paid status at once with the order's method, as earlier versions did. Captures
 made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,
 oldest first, a page of up to 200 at a time (`--after` takes the cursor it prints), so an accountant can compare them
-with the bank. The time is told in the time zone kept with the payment. It changes nothing.
+with the bank. The time is told in the time zone kept with the payment. It changes nothing; a person decides on each
+in the Reviews tab, see [Checking earlier captures](#checking-earlier-captures).
 
 Earlier versions compared the day with the UTC day of the recording: money of 31 December entered at 00:30 on 1 January in
 Bratislava was counted on 1 January. `php artisan afina:scommerce:manual-days` lists money recorded by hand that is counted
 on another day than the one entered (`--limit`, `--after`; `--json` prints `rows` and `next`), in the time zone kept with it;
 `zone_from` is `assumed` where that zone is a guess: the website's at the update, or, for a receipt of an earlier form
 counted later, at the counting. It changes nothing: the event is published and may be booked, so a person corrects it.
+
+### Checking earlier captures
+
+The Reviews tab lists the payments counted from a paid status that nobody decided on, under *Payments counted from a paid
+status*: order, amount, method, when it was counted, what is not refunded. A person with `afina_manage` and
+`afina_capture` decides on one payment at a time. There is no action for several, nothing changes by itself and a decision
+cannot be undone. An agent reads the list (`earlier_captures` of `afina.review.list` with `source` `shop_manual_money`) and can
+neither confirm nor reverse.
+
+- **It is right** (confirm): it agrees with the bank. It asks for a reason or a reference and a confirmation. aFina keeps who, when
+  and why in `afina_shop_manual_money` (state `confirmed`). Nothing in Finance changes and no connector is told.
+- **Reverse**: the money did not come, or came on another day or another way. It asks for a reason and a confirmation of the
+  order and the amount; when either changed since the page was shown, nothing happens. Finance records one
+  [internal refund](finance.md#refunds-of-internal-payments) (`reversal:<payment id>`, reason `paid_status_reversed`) of what
+  the payment still holds, dated now, so nothing is written to a past period. The capture and its day stay as they were. The
+  person's words stay in aFina.
+
+**Before you reverse: documents.** Connectors get the ordinary `PaymentRefunded` and cannot tell this reversal from money given
+back for a sale taken back:
+
+| Connector | What it does by itself |
+| --- | --- |
+| aFinaFakturoid | issues a correction of the order's invoice; for a non-VAT payer it cancels an invoice refunded in full |
+| aFinaEfaktura | issues a credit note for the order's invoice |
+| aZoho | nothing while `refund.export` is `off` (the default); a task for the accountant with `accountant`; a credit note with `auto` |
+| aDolibarr | does not listen to it; it goes by the status of the order |
+
+If the sale stands and only the day, the method or the payment was wrong, that document is wrong, and an issued one cannot be
+deleted from here. aFina's Documents tab shows a `correction_due` as after any refund. Ask your accountant first when the order has
+an invoice.
+
+**Entering the true payment.** The shop still shows the order as Paid, and its row is not counted again, also when the order is marked Paid once
+more. Reverse here first. Then set the payment status of the order to *Canceled* in the shop: *Pending* keeps the amount
+reserved, so the form does not appear. Then record the money with *How was it paid?* and its true day. It is a new payment and counts once.
+
+Not listed are payments whose shop row is gone and a row of another provider that a manager had set to Paid and later took back:
+nothing tells any more that a paid status made them.
 
 ### Refunds of shop payments
 
