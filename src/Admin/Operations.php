@@ -66,6 +66,8 @@ use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Payments\PaymentCancelException;
 use Elcreator\aFina\Payments\PaymentCancellations;
+use Elcreator\aFina\Payments\PaymentSettlementException;
+use Elcreator\aFina\Payments\PaymentSettlements;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Payments\RefundRequestException;
 use Elcreator\aFina\Payments\RefundRequestRecord;
@@ -101,6 +103,7 @@ use Elcreator\aFina\Review\TakesProposals;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ResolvesWithNotice;
+use Elcreator\aFina\Security\Actor;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -1097,17 +1100,19 @@ final class Operations
             'id', 'uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
             'ledger_kind', 'method_code', 'status', 'authorized_minor', 'captured_minor', 'refunded_minor', 'disputed_minor', 'remote_payment_id',
             'failure_code', 'failure_fact_id', 'failure_outcome', 'failed_at', 'pending_stage', 'created_at', 'updated_at', 'create_operation_key',
+            'collection_owner', 'account_key', 'create_operation_id',
             ...(Schema::hasColumn('afina_payments', 'poll_next_at') ? ['poll_attempts', 'poll_next_at'] : []),
             ...(Schema::hasColumn('afina_payments', 'cancel_requested_at') ? ['cancel_requested_at', 'cancel_requested_by', 'cancel_reason'] : []),
             ...(Schema::hasColumn('afina_payments', 'late_captured_at')
                 ? ['late_captured_at', 'late_capture_reviewed_at', 'late_capture_reviewed_by', 'late_capture_review', 'late_capture_review_reason'] : []),
-            ...array_intersect(['created_ts', 'late_captured_ts', 'late_capture_reviewed_ts', 'cancel_requested_ts', 'day_zone', 'day_zone_from'],
+            ...array_intersect(['created_ts', 'late_captured_ts', 'late_capture_reviewed_ts', 'cancel_requested_ts', 'day_zone', 'day_zone_from', 'capture_due_at'],
                 Schema::getColumnListing('afina_payments')),
         ]);
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
         $references = $this->orderReferences($rows->all());
         $cancels = $this->app->bound(PaymentCancellations::class) ? $this->app->make(PaymentCancellations::class) : null;
+        $states = $this->app->bound(PaymentSettlements::class) ? $this->app->make(PaymentSettlements::class)->describe($rows->all()) : [];
         // By table name: the kernel reads Finance tables but never imports Finance.
         $refunds = $rows->isEmpty() || !Schema::hasTable('afina_refunds') ? collect() : $this->db()->table('afina_refunds')
             ->whereIn('payment_id', $rows->pluck('id')->all())->orderBy('id')
@@ -1143,8 +1148,19 @@ final class Operations
                     'attempts' => (int) $p->poll_attempts,
                     'next_at' => self::time($p->poll_next_at),
                 ],
-                // Whether its provider can cancel it now (pending only); a queued approval capture still refuses then.
-                'can_cancel' => $p->status === 'pending' && $p->remote_payment_id !== null && $cancels?->cancellable((string) $p->provider) === true,
+                // Whether a person can cancel it at its provider now (pending only).
+                'can_cancel' => $p->status === 'pending' && $p->remote_payment_id !== null && $cancels?->cancellable((string) $p->provider) === true
+                    && ($states[$p->uuid]['blocked'] ?? null) === null,
+                // Why it cannot be ended now: a PaymentSettlements code and its text; null when it can be, or is settled.
+                'cancel_blocked' => $states[$p->uuid]['blocked'] ?? null,
+                'cancel_blocked_text' => ($states[$p->uuid]['blocked'] ?? null) === null ? null
+                    : $this->translated('aFina::global.payment_blocked_' . $states[$p->uuid]['blocked'], [], 'This payment cannot be ended now: ' . $states[$p->uuid]['blocked'] . '.'),
+                // What a person can do in the Payments tab: look up a create without a known outcome, or ask about a pending payment.
+                'can_look_up' => $states[$p->uuid]['look_up'] ?? false,
+                'look_up_after' => self::time($states[$p->uuid]['look_up_after'] ?? null),
+                'can_check' => $states[$p->uuid]['check'] ?? false,
+                // About until when the customer can pay, as the provider's package assumes it.
+                'payable_until' => self::time($states[$p->uuid]['payable_until'] ?? null),
                 // An operator's cancel request: who, when and why (the first request).
                 'cancel' => ($p->cancel_requested_at ?? null) === null ? null : [
                     'at' => self::time(EventTime::told($p, 'cancel_requested_at')),
@@ -1168,7 +1184,7 @@ final class Operations
                 // Why it failed: a code of the provider; `source` create is a refused create(), fact a failure the provider reported.
                 'failure' => $p->failure_code === null || $p->status !== 'failed' ? null : [
                     'reason' => (string) $p->failure_code,
-                    'source' => $p->failure_fact_id === null ? 'create' : 'fact',
+                    'source' => $p->failure_fact_id === null || $p->failure_code === PaymentSettlements::NEVER_ARRIVED ? 'create' : 'fact',
                     'at' => self::utc($p->failed_at),
                 ],
                 'created_at' => self::time(EventTime::told($p, 'created_at')),
@@ -2495,20 +2511,13 @@ final class Operations
     /**
      * Cancels a pending payment at its provider (Finance, a provider with CancelsPayment), e.g. for a customer who pays
      * another way; the next checkout opens a new attempt. Once per payment: calling again replays or looks up the first
-     * outcome. Refused while an approval capture is queued or in flight. Needs afina_manage; audited.
+     * outcome. Refused while an approval capture is queued or in flight. Only a person with afina_capture; audited.
      *
      * @param array<string, mixed> $a payment, reason, confirm
      */
     public function paymentCancel(array $a): array
     {
-        $this->writeGate(true);
-        $this->access->require(Permissions::MANAGE);
-        $id = strtolower($this->required($a, 'payment', 36));
-
-        if (preg_match(self::UUID, $id) !== 1) {
-            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payment.list.');
-        }
-
+        $id = $this->personsPayment($a);
         $reason = $this->reason($a);
         $this->confirmed($a);
 
@@ -2536,6 +2545,85 @@ final class Operations
         }
 
         return ['payment' => $id, 'outcome' => $outcome];
+    }
+
+    /**
+     * Looks up a payment whose create has no known outcome (PaymentSettlements::settle()). It may end the payment, so it
+     * asks for a reason and a confirmation; only a person with afina_capture. Audited.
+     *
+     * @param array<string, mixed> $a payment, reason, confirm
+     */
+    public function paymentLookUp(array $a): array
+    {
+        $id = $this->personsPayment($a);
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        return $this->askAbout($id, 'aFina payment lookup', $reason, static fn (PaymentSettlements $s) => $s->settle($id));
+    }
+
+    /**
+     * Asks the provider about a pending payment now (PaymentSettlements::check()): it only reads, and what the provider
+     * proves is recorded as by the scheduled lookup. Only a person with afina_capture. Audited.
+     *
+     * @param array<string, mixed> $a payment
+     */
+    public function paymentCheck(array $a): array
+    {
+        $id = $this->personsPayment($a);
+
+        return $this->askAbout($id, 'aFina payment check', '', static fn (PaymentSettlements $s) => $s->check($id));
+    }
+
+    /** @param \Closure(PaymentSettlements): string $ask */
+    private function askAbout(string $id, string $message, string $reason, \Closure $ask): array
+    {
+        if (!$this->app->bound(PaymentSettlements::class)) {
+            throw AdminFailure::refused('aFina Finance is not installed on this site.');
+        }
+
+        $outcome = 'error';
+
+        try {
+            $outcome = $ask($this->app->make(PaymentSettlements::class));
+        } catch (PaymentSettlementException $e) {
+            $outcome = 'refused:' . $e->reason;
+            $after = self::time($e->retryAt);
+
+            throw $e->reason === PaymentSettlementException::NOT_FOUND ? AdminFailure::notFound('No payment ' . $id . '.')
+                : new AdminFailure('refused', $this->translated('aFina::global.payment_look_up_refused_' . $e->reason . ($after === null ? '' : '_until'),
+                    ['time' => $after === null ? '' : Carbon::parse($after)->utc()->format('Y-m-d H:i:s') . ' UTC'], $e->getMessage()), 409,
+                    ['refusal' => $e->reason] + ($after === null ? [] : ['retry_at' => $after]));
+        } finally {
+            $this->logger()->info($message, ['payment' => $id, 'actor_id' => $this->access->actorId(), 'outcome' => $outcome]
+                + ($reason === '' ? [] : ['reason' => SecretMask::redact($reason, 200)]));
+        }
+
+        return ['payment' => $id, 'outcome' => $outcome];
+    }
+
+    /**
+     * The payment a person with afina_capture acts on; an agent reads its state in afina.payment.list and never ends one.
+     *
+     * @param array<string, mixed> $a
+     */
+    private function personsPayment(array $a): string
+    {
+        // Before the channel's gate, so an agent learns who can do it whatever that gate allows.
+        if ($this->access->channel === Access::MCP || Actor::isAgent($this->access->actorId())) {
+            throw AdminFailure::refused($this->translated('aFina::global.payment_people_only', [],
+                'Only a person ends or looks up a payment: a manager with afina_capture does it in the Payments tab of the aFina module.'), 403);
+        }
+
+        $this->writeGate(true);
+        $this->access->require(Permissions::CAPTURE);
+        $id = strtolower($this->required($a, 'payment', 36));
+
+        if (preg_match(self::UUID, $id) !== 1) {
+            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payment.list.');
+        }
+
+        return $id;
     }
 
     /**
