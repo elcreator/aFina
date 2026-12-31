@@ -12,6 +12,12 @@ final class PaymentSettlementException extends \RuntimeException
     public const IN_PROGRESS = 'in_progress';
     /** The provider cannot tell what became of a create, or aFina has no record of the one it sent. */
     public const NO_LOOKUP = 'no_lookup';
+    /** Only a pending payment is checked. */
+    public const NOT_PENDING = 'not_pending';
+    /** The provider cannot report the state of a payment. */
+    public const NO_STATUS = 'no_status';
+    /** Its provider was asked less than a minute ago. */
+    public const JUST_ASKED = 'just_asked';
     /** The connection the payment was opened with is no longer the active one. */
     public const CONNECTION_UNAVAILABLE = 'connection_unavailable';
 

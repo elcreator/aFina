@@ -173,13 +173,17 @@ final class PaymentCancels implements PaymentCancellations
             throw new PaymentCancelException(PaymentCancelException::UNSUPPORTED, 'The provider has not answered the payment\'s create yet.');
         }
 
-        $capture = self::operationState(ApprovalCaptures::SCOPE, $payment->uuid);
-
-        // Succeeded: money taken whose facts could not be recorded yet (capture_error); the payment only looks pending.
-        if (($payment->capture_due_at ?? null) !== null
-            || in_array($capture, [OperationState::RUNNING->value, OperationState::UNKNOWN->value, OperationState::SUCCEEDED->value], true)) {
+        if (self::captureHolds($payment, self::operationState(ApprovalCaptures::SCOPE, $payment->uuid))) {
             throw new PaymentCancelException(PaymentCancelException::CAPTURE_IN_PROGRESS, 'An approval capture of this payment is queued, in flight or sent.');
         }
+    }
+
+    /** Whether an approval capture, whose operation has the state $capture, may have taken the money already. */
+    public static function captureHolds(object $payment, ?string $capture): bool
+    {
+        // Succeeded: money taken whose facts could not be recorded yet (capture_error); the payment only looks pending.
+        return ($payment->capture_due_at ?? null) !== null
+            || in_array($capture, [OperationState::RUNNING->value, OperationState::UNKNOWN->value, OperationState::SUCCEEDED->value], true);
     }
 
     private static function operationState(string $scope, string $uuid): ?string

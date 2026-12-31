@@ -119,6 +119,12 @@ final class PendingPayments
             && ($notWithinSeconds <= 0 || !$this->askedSince($row, Carbon::now()->subSeconds($notWithinSeconds))) && $this->ask($row);
     }
 
+    /** Whether its provider was asked within the last $seconds, so refresh() with them would not ask. */
+    public function askedWithin(object $payment, int $seconds): bool
+    {
+        return $this->askedSince($payment, Carbon::now()->subSeconds($seconds));
+    }
+
     /** When it was last asked follows from the pause schedule() set: poll_next_at less that pause. */
     private function askedSince(object $row, Carbon $since): bool
     {

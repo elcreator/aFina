@@ -171,7 +171,7 @@ final class PaymentInitiator
     }
 
     /**
-     * @internal For UnclearCreates: settles the payment's create by the provider's proof, never sending it. The lookup
+     * @internal For PaymentLookups: settles the payment's create by the provider's proof, never sending it. The lookup
      * request is built from the stored payment, so it has no metadata and no payer. Only a settled operation is recorded.
      *
      * @return array{0: string, 1: OperationResult, 2: bool} the payment's status, the operation, whether the provider was asked

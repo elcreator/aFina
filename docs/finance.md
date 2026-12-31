@@ -373,7 +373,7 @@ payment of such a provider would wait for ever, and the order could not be paid 
   `cancel_reason`; `cancel` in `afina.payment.list`, which also gives `can_cancel`); every call is logged. aFina never
   cancels on its own, also not when a checkout replaces an attempt.
 - **A create without a known outcome.** A payment stays `created` or `unknown` when the answer to its create was lost.
-  A person with `afina_capture` can look it up (`Payments\PaymentSettlements::settle()`): aFina runs the payment's own
+  A person with `afina_capture` can look it up in the Payments tab (*Look it up*, with a reason and `confirm`; `Payments\PaymentSettlements::settle()`): aFina runs the payment's own
   create operation, with the provider's `RecoversCreate` built from the stored payment, and never sends the create.
   Only the provider's proof ends a payment, never the word of a person:
   - *found*: the payment gets its remote id and state as from the checkout, and can then be canceled as above; one the
@@ -394,6 +394,25 @@ payment of such a provider would wait for ever, and the order could not be paid 
   return URLs and works only as long as PayPal keeps the id. A person's lookup therefore proves nothing there, only the
   buyer's own retry does in time. After that the payment stays unclear for good. The buyer's next checkout with
   the same method and total asks about the same payment again and fails; another method or another total opens a new one.
+- **Check now.** For a `pending` payment of a provider with `ReportsPaymentStatus`, a person with `afina_capture` can run
+  the status lookup at once (*Check now*, `PaymentSettlements::check()`), at most once a minute. It only reads the
+  provider; what it proves is recorded as by the scheduled lookup, and it counts as one: when nothing changed, the
+  next scheduled lookup waits longer.
+- **Why a payment cannot be ended.** The Payments tab and `afina.payment.list` give a stable code in `cancel_blocked` with
+  its text in `cancel_blocked_text`:
+
+  | Code | Meaning |
+  | --- | --- |
+  | `provider_cannot_cancel` | The provider has no `CancelsPayment`; the payment ends by itself. `payable_until` tells about when, if the package implements `TellsPaymentDeadline`: an assumption, never used to end a payment |
+  | `bank_processing` | The same, but the customer finished and the bank processes the money (`pending_stage` `processing`). A provider that can cancel is still asked in this stage |
+  | `capture_in_progress` | An approval capture is queued, in flight or sent |
+  | `connection_unavailable` | The connection the payment was opened with is not active |
+  | `not_afina` | aFina does not collect the payment |
+  | `create_unclear` | The create has no known outcome; `can_look_up` is true |
+  | `create_in_progress` | The checkout or a lookup works on the create; `look_up_after` tells until when |
+  | `create_no_lookup` | The create has no known outcome and nobody can look it up |
+
+  `can_check` tells whether *Check now* applies. An agent reads all of this and acts on none of it.
 - **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
   payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
   package that sweeps its own; it never reads `afina_payments` itself. Before a package takes other money for an order it

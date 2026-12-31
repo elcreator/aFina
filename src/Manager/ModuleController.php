@@ -75,6 +75,7 @@ final class ModuleController
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy',
+        'payment_look_up_found', 'payment_look_up_ended', 'payment_look_up_failed', 'payment_look_up_unclear', 'payment_check_changed', 'payment_check_unchanged',
         'buyer_mail_test_sent', 'buyer_mail_resent', 'buyer_mail_was_sent'];
 
     public function index(Request $request): HttpResponse
@@ -752,6 +753,24 @@ final class ModuleController
             $result = $o->paymentCancel(self::pick($in, ['payment', 'reason', 'confirm']));
 
             return [$result, 'payment_cancel_' . $result['outcome']];
+        });
+    }
+
+    public function paymentLookUp(Request $request): HttpResponse
+    {
+        return $this->change($request, 'payments', static function (Operations $o, array $in) {
+            $result = $o->paymentLookUp(self::pick($in, ['payment', 'reason', 'confirm']));
+
+            return [$result, 'payment_look_up_' . $result['outcome']];
+        });
+    }
+
+    public function paymentCheck(Request $request): HttpResponse
+    {
+        return $this->change($request, 'payments', static function (Operations $o, array $in) {
+            $result = $o->paymentCheck(self::pick($in, ['payment']));
+
+            return [$result, 'payment_check_' . $result['outcome']];
         });
     }
 

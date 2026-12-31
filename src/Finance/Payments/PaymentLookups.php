@@ -6,7 +6,10 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Contracts\CancelsPayment;
 use Elcreator\aFina\Finance\Contracts\RecoversCreate;
+use Elcreator\aFina\Finance\Contracts\ReportsPaymentStatus;
+use Elcreator\aFina\Finance\Contracts\TellsPaymentDeadline;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Operations\OperationConflictException;
 use Elcreator\aFina\Operations\OperationState;
@@ -17,7 +20,8 @@ use Elcreator\aFina\Support\EventTime;
 use Illuminate\Support\Facades\DB;
 
 /**
- * A person's lookup of a payment whose create has no known outcome (`created` or `unknown`). It runs the payment's own
+ * What a person can find out about a payment that is not settled. Of a pending one: the scheduled status lookup, now
+ * (check()). Of a payment whose create has no known outcome (`created` or `unknown`): settle() runs the payment's own
  * create operation (PaymentInitiator::lookUp()), so its lease keeps the buyer's retry and a second person out, and it
  * never reaches the provider's create().
  *
@@ -25,15 +29,18 @@ use Illuminate\Support\Facades\DB;
  * or status lookup (PaymentJournal, under the row lock record() takes too). An interrupted lookup leaves the operation
  * unknown, or settled and not recorded; the next lookup or checkout goes on from there.
  */
-final class UnclearCreates implements PaymentSettlements
+final class PaymentLookups implements PaymentSettlements
 {
     /** A payment this young may still be between its row and its create call in the buyer's checkout. */
     public const FRESH_MINUTES = 5;
+    /** The pause between two checks, as for a checkout retry. */
+    public const CHECK_SECONDS = 60;
 
     public function __construct(
         private ConnectionRepository $connections,
         private ProviderRegistry $providers,
         private PaymentInitiator $initiator,
+        private PendingPayments $pending,
     ) {
     }
 
@@ -53,7 +60,8 @@ final class UnclearCreates implements PaymentSettlements
 
         $connection = $this->connection($payment)
             ?? throw new PaymentSettlementException(PaymentSettlementException::CONNECTION_UNAVAILABLE, 'The connection the payment was opened with is not active any more.');
-        $this->refuse(self::blocked($payment, self::operation($payment), $this->recovers((string) $payment->provider)));
+        $provider = $this->provider((string) $payment->provider);
+        $this->refuse(self::blocked($payment, self::operation($payment), $provider === null ? null : $provider instanceof RecoversCreate));
 
         try {
             [$status, $operation, $asked] = $this->initiator->lookUp($payment, $connection);
@@ -75,6 +83,97 @@ final class UnclearCreates implements PaymentSettlements
         }
 
         return self::UNCLEAR;
+    }
+
+    public function check(string $paymentId): string
+    {
+        $payment = DB::table('afina_payments')->where('uuid', $paymentId)->first()
+            ?? throw new PaymentSettlementException(PaymentSettlementException::NOT_FOUND, 'No payment ' . mb_substr($paymentId, 0, 64) . '.');
+        $refused = match (true) {
+            $payment->status !== PaymentStatus::PENDING => [PaymentSettlementException::NOT_PENDING, 'Only a pending payment is checked.'],
+            !$this->provider((string) $payment->provider) instanceof ReportsPaymentStatus => [PaymentSettlementException::NO_STATUS, 'The provider cannot report the state of a payment.'],
+            $this->connection($payment) === null => [PaymentSettlementException::CONNECTION_UNAVAILABLE, 'The connection the payment was opened with is not active any more.'],
+            $this->pending->askedWithin($payment, self::CHECK_SECONDS) => [PaymentSettlementException::JUST_ASKED, 'The provider was asked less than a minute ago.'],
+            default => null,
+        };
+
+        if ($refused !== null) {
+            throw new PaymentSettlementException(...$refused);
+        }
+
+        return $this->pending->refresh($paymentId, self::CHECK_SECONDS) ? self::CHANGED : self::UNCHANGED;
+    }
+
+    public function describe(array $payments): array
+    {
+        $payments = array_filter($payments, static fn (object $p) => in_array($p->status, [PaymentStatus::CREATED, PaymentStatus::UNKNOWN, PaymentStatus::PENDING], true));
+
+        if ($payments === []) {
+            return [];
+        }
+
+        // By the unique key of an operation: its target has no index.
+        $key = static fn (object $p): string => $p->status === PaymentStatus::PENDING
+            ? ApprovalCaptures::operationKey((string) $p->connection_id, (string) $p->uuid) : (string) $p->create_operation_key;
+        $operations = DB::table('afina_operations')->whereIn('idempotency_key', array_values(array_map($key, $payments)))->get()->keyBy('idempotency_key');
+        $connections = $out = [];
+
+        foreach ($payments as $p) {
+            $binding = implode('|', [$p->connection_id, $p->environment, $p->account_key]);
+            $connections[$binding] ??= $this->connection($p) ?? false;
+            $out[(string) $p->uuid] = $this->describeOne($p, $operations->get($key($p)), $connections[$binding] ?: null);
+        }
+
+        return $out;
+    }
+
+    /** @return array{blocked: ?string, look_up: bool, look_up_after: ?\DateTimeInterface, check: bool, payable_until: ?\DateTimeInterface} */
+    private function describeOne(object $payment, ?object $operation, ?Connection $connection): array
+    {
+        $provider = $this->provider((string) $payment->provider);
+        $pending = $payment->status === PaymentStatus::PENDING;
+        $says = static fn (?string $blocked, bool $lookUp = false, ?\DateTimeInterface $after = null, ?\DateTimeInterface $until = null): array => [
+            'blocked' => $blocked, 'look_up' => $lookUp, 'look_up_after' => $after,
+            'check' => $pending && $connection !== null && $provider instanceof ReportsPaymentStatus, 'payable_until' => $until];
+
+        if ($payment->collection_owner !== 'afina' || $payment->connection_id === '') {
+            return $says(self::NOT_AFINA);
+        }
+
+        if ($connection === null) {
+            return $says(self::CONNECTION_UNAVAILABLE);
+        }
+
+        if (!$pending) {
+            $blocked = !self::unclear($payment) ? [PaymentSettlementException::NO_LOOKUP, null]
+                : self::blocked($payment, $operation, $provider === null ? null : $provider instanceof RecoversCreate);
+
+            return match ($blocked[0] ?? null) {
+                null => $says(self::CREATE_UNCLEAR, true),
+                PaymentSettlementException::IN_PROGRESS => $says(self::CREATE_IN_PROGRESS, after: $blocked[1]),
+                default => $says(self::CREATE_NO_LOOKUP),
+            };
+        }
+
+        if (PaymentCancels::captureHolds($payment, $operation?->state)) {
+            return $says(self::CAPTURE_IN_PROGRESS);
+        }
+
+        if ($provider instanceof CancelsPayment) {
+            return $says($payment->remote_payment_id === null ? self::CREATE_NO_LOOKUP : null); // also while the bank processes it: the provider decides
+        }
+
+        return ($payment->pending_stage ?? null) === PaymentStatus::PROCESSING ? $says(self::BANK_PROCESSING)
+            : $says(self::NO_CANCEL, until: self::payableUntil($provider, $payment, $connection));
+    }
+
+    private static function payableUntil(?object $provider, object $payment, Connection $connection): ?\DateTimeInterface
+    {
+        try {
+            return $provider instanceof TellsPaymentDeadline ? $provider->payableUntil(PendingPayment::fromRow($payment), $connection) : null;
+        } catch (\Throwable) {
+            return null; // a package's mistake never breaks the page
+        }
     }
 
     /** Whether the outcome of the payment's create, sent by PaymentInitiator, is not known. */
@@ -139,10 +238,11 @@ final class UnclearCreates implements PaymentSettlements
         }
     }
 
-    private function recovers(string $provider): ?bool
+    /** Null when its package is not installed or broken. */
+    private function provider(string $provider): ?object
     {
         try {
-            return $this->providers->provider($provider) instanceof RecoversCreate;
+            return $this->providers->provider($provider);
         } catch (\Throwable) {
             return null;
         }

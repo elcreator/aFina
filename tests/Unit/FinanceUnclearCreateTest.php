@@ -23,7 +23,7 @@ use Elcreator\aFina\Finance\Payments\LateCaptures;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
-use Elcreator\aFina\Finance\Payments\UnclearCreates;
+use Elcreator\aFina\Finance\Payments\PaymentLookups;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationRequest;
@@ -193,7 +193,7 @@ beforeEach(function () {
     AfinaLookupProvider::$lookups = [];
     $this->runner = new AfinaUnclearHookRunner($this->app->make(OperationRunner::class));
     $this->app->instance(OperationRunner::class, $this->runner);
-    $this->app->bind(PaymentSettlements::class, UnclearCreates::class);
+    $this->app->bind(PaymentSettlements::class, PaymentLookups::class);
 
     foreach ([AfinaSilentProvider::class, AfinaLookupProvider::class, AfinaRepeatingProvider::class] as $class) {
         $this->app->make(ProviderRegistry::class)->registerProvider((new $class())->manifest(), $class);
@@ -334,7 +334,7 @@ it('keeps its hands off a very fresh payment whose create the checkout is about 
 
     expect(afinaUnclearCheckout()->status)->toBe('pending')
         ->and($refusal->reason)->toBe(PaymentSettlementException::IN_PROGRESS)
-        ->and($refusal->retryAt->getTimestamp())->toBe(Carbon::now()->addMinutes(UnclearCreates::FRESH_MINUTES)->getTimestamp());
+        ->and($refusal->retryAt->getTimestamp())->toBe(Carbon::now()->addMinutes(PaymentLookups::FRESH_MINUTES)->getTimestamp());
 });
 
 it('leaves a create alone while the provider is answering the checkout', function () {

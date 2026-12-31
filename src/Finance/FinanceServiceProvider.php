@@ -31,7 +31,7 @@ use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Payments\PendingPayments;
 use Elcreator\aFina\Finance\Payments\RefundReconciliation;
 use Elcreator\aFina\Finance\Payments\TreatmentReviews;
-use Elcreator\aFina\Finance\Payments\UnclearCreates;
+use Elcreator\aFina\Finance\Payments\PaymentLookups;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Refunds\RefundRequests;
@@ -110,8 +110,8 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->singleton(ApprovalCaptures::class);
         $this->app->singleton(PaymentCancels::class);
         $this->app->bind(PaymentCancellations::class, PaymentCancels::class);
-        $this->app->singleton(UnclearCreates::class);
-        $this->app->bind(PaymentSettlements::class, UnclearCreates::class);
+        $this->app->singleton(PaymentLookups::class);
+        $this->app->bind(PaymentSettlements::class, PaymentLookups::class);
         // As callAfterResolving(): also when the sources were resolved before Finance registered.
         $this->callAfterResolving(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(LateCaptures::KEY) === null
             && $sources->add(new LateCaptures($app->bound('translator') ? $app->make('translator') : null)));
