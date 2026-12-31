@@ -57,7 +57,7 @@
         @endif
     </section>
 @endforeach
-@includeWhen(($data['ledgers'] ?? []) !== [], 'aFina::manager.partials.period-ledgers', ['ledgers' => $data['ledgers'] ?? []])
+@includeWhen(($data['ledgers']['rows'] ?? []) !== [] || ($data['ledgers']['page'] ?? 1) > 1, 'aFina::manager.partials.period-ledgers', ['ledgers' => $data['ledgers'] ?? null])
 @php($more = collect($list['sources'])->contains(fn ($s) => $s['has_more']))
 @include('aFina::manager.partials.pager', ['page' => $page, 'more' => $more])
 @endif

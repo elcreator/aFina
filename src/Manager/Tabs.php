@@ -172,7 +172,7 @@ final class Tabs
             return ['case' => $case];
         }
 
-        $ledgers = ($filters['source'] ?? PeriodReviews::KEY) === PeriodReviews::KEY ? $this->operations->ledgerAdmin()->list() : [];
+        $ledgers = ($filters['source'] ?? PeriodReviews::KEY) === PeriodReviews::KEY ? $this->operations->ledgerAdmin()->list(max(1, min(100000, (int) ($filters['ledgers_page'] ?? 1)))) : null;
 
         return ['gone' => $wanted, 'ledgers' => $ledgers, 'list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
     }

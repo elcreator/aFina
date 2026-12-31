@@ -55,7 +55,7 @@ final class ModuleController
             'mails_package', 'mails_order', 'mails_page'],
         'obligations' => ['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'],
         'settings' => ['before', 'change'],
-        'reviews' => ['source', 'code', 'page', 'case', 'details_page'],
+        'reviews' => ['source', 'code', 'page', 'case', 'details_page', 'ledgers_page'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];

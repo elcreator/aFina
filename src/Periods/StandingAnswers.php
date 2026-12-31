@@ -26,7 +26,6 @@ final class StandingAnswers
     /** Postings checked in one transaction. */
     public const BATCH = 100;
 
-    private const LEDGERS_SHOWN = 200;
     private const HISTORY_SHOWN = 20;
 
     public function __construct(private PeriodRegistry $registry, private ?string $connection = null)
@@ -115,18 +114,19 @@ final class StandingAnswers
     }
 
     /**
-     * The ledgers with what stands for them and what happened, for the manager.
+     * The ledgers with what stands for them and what happened, for the manager. Without a limit all of them.
      *
      * @return list<array{id: int, ledger: Ledger, reported: ?array{at: string, source: string}, waiting: int, standing: ?array<string, mixed>, seen: int, history: list<array<string, mixed>>}>
      */
-    public function ledgers(bool $standing = false): array
+    public function ledgers(bool $standing = false, ?int $limit = null, int $offset = 0): array
     {
         if (!$this->installed()) {
             return [];
         }
 
         $rows = $this->db()->table(PeriodQueries::LEDGERS)->when($standing, static fn ($q) => $q->whereNotNull('answer_id'))
-            ->orderBy('provider')->orderBy('entity')->orderBy('ledger')->orderBy('id')->limit(self::LEDGERS_SHOWN)->get()->all();
+            ->orderBy('provider')->orderBy('entity')->orderBy('ledger')->orderBy('id')
+            ->when($limit !== null, static fn ($q) => $q->offset($offset)->limit($limit))->get()->all();
         $ids = array_column($rows, 'id');
         $reports = $this->db()->table(PeriodQueries::REPORTS)->whereIn('id', array_filter(array_column($rows, 'report_id')))->get()->keyBy('id');
         $waiting = $this->db()->table(PeriodQueries::POSTINGS)->whereIn('ledger_id', $ids)->where('status', PostingRecord::WAITING)->where('review_code', PeriodRegistry::UNKNOWN)
