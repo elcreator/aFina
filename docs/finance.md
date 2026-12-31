@@ -108,8 +108,8 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   still in flight, for any provider): a captured one, an `unknown` one linked only by remote id, or one its provider's recovery settles on the next attempt stays as it is. A create answer that arrives after such a failure never revives the payment. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
   revive it, and money that arrives after all is still captured; it also fires `afina.PaymentCapturedAfterFailure`
   (see [events](events.md)), since the order may now be paid twice. Each failure publishes one `PaymentFailed`
-  through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind, or `rejected` for a refused
-  create), `reason`, `provider`, `provider_ref` (the fact id; null for `rejected`), `amount_minor`, `currency`,
+  through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind, `rejected` for a refused
+  create, or `canceled` with reason `create_never_arrived`), `reason`, `provider`, `provider_ref` (the fact id; null for `rejected` and `create_never_arrived`), `amount_minor`, `currency`,
   `failed_at`, `ledger_kind`, `method_code`, `environment`, `allocations` (`commerce_source`, `order_local_id`) and
   `fees`; no execution context, provider account or customer data.
   No journal row is written, because no money moved.
@@ -372,6 +372,28 @@ payment of such a provider would wait for ever, and the order could not be paid 
   The first request's operator, time and reason stay on the payment (`cancel_requested_by`, `cancel_requested_at`,
   `cancel_reason`; `cancel` in `afina.payment.list`, which also gives `can_cancel`); every call is logged. aFina never
   cancels on its own, also not when a checkout replaces an attempt.
+- **A create without a known outcome.** A payment stays `created` or `unknown` when the answer to its create was lost.
+  A person with `afina_capture` can look it up (`Payments\PaymentSettlements::settle()`): aFina runs the payment's own
+  create operation, with the provider's `RecoversCreate` built from the stored payment, and never sends the create.
+  Only the provider's proof ends a payment, never the word of a person:
+  - *found*: the payment gets its remote id and state as from the checkout, and can then be canceled as above; one the
+    provider refused, or that can no longer be paid, fails with the provider's code as before;
+  - *never arrived* (the provider proves the create absent, or aFina never handed it over): the payment fails with
+    `failure_code` `create_never_arrived` and one `PaymentFailed` of outcome `canceled`, which does not count towards
+    `finance.max_failed_attempts`; the next checkout opens a new attempt;
+  - *nothing proven*: nothing changes. So it is while the checkout or another lookup works on the create (at the
+    longest until its lease ends), for a payment younger than 5 minutes whose create was not sent yet, for a provider
+    without `RecoversCreate`, for a create whose operation record is gone, and without the active connection.
+
+  A payment ended this way stays ended (`failure_fact_id` `create_never_arrived:<uuid>`): a late pending or approved
+  notice does not revive it, and an approval is not captured, since the order may have a new attempt by then. Nothing
+  is hidden either: a create answer that comes later leaves its remote id on the failed payment, and a capture that
+  arrives after all is recorded and goes to the late capture review above.
+
+  **PayPal** has no lookup by request id: its package repeats the create under the same id, which needs the buyer's
+  return URLs and works only as long as PayPal keeps the id. A person's lookup therefore proves nothing there, only the
+  buyer's own retry does in time. After that the payment stays unclear for good. The buyer's next checkout with
+  the same method and total asks about the same payment again and fails; another method or another total opens a new one.
 - **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
   payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
   package that sweeps its own; it never reads `afina_payments` itself. Before a package takes other money for an order it

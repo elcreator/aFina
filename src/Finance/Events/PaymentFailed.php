@@ -33,13 +33,14 @@ final class PaymentFailed
     }
 
     /**
-     * A create the provider refused, failed at $recordedAt.
+     * A create the provider refused, failed at $recordedAt; or, with outcome `canceled`, one that by its proof never arrived.
      *
      * @param object $payment afina_payments row
      */
-    public static function rejected(object $payment, string $reason, ExecutionContext $context, string $eventId, string $recordedAt): IntegrationEvent
+    public static function rejected(object $payment, string $reason, ExecutionContext $context, string $eventId, string $recordedAt,
+        string $outcome = self::REJECTED): IntegrationEvent
     {
-        return self::build($payment, self::REJECTED, $reason, null, $recordedAt, $payment->method_code, $context, $eventId, $recordedAt);
+        return self::build($payment, $outcome, $reason, null, $recordedAt, $payment->method_code, $context, $eventId, $recordedAt);
     }
 
     /** @param list<PaymentFee> $fees */

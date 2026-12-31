@@ -262,7 +262,7 @@ The registry checks that the class implements the contract of every declared cap
 | --- | --- | --- |
 | `PaymentProviderInterface` (always) | `manifest()`, `health(ConnectionInterface)`, `create(PaymentRequest): PaymentResult` | `create()` is called only through the `OperationRunner`. Read secrets with `$request->credentials->get('secret_key')` and pass `$request->idempotencyKey` on as the provider's idempotency key. Providers return data and never store or publish anything. |
 | `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, `REFUND_PENDING`, ...). |
-| `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
+| `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. See [A person's lookup of a create](#a-persons-lookup-of-a-create). |
 | `CapturesApproval` (optional) | `captureApproval(ApprovalCaptureRequest): ApprovalCaptureResult`, `findApprovalCapture(ApprovalCaptureRequest): ?ApprovalCaptureResult` | For a payer who approves at the provider while the merchant server captures afterwards (a PayPal order). See **Capture after the payer approved** below. |
 | `ReportsPaymentStatus` (optional) | `paymentStatus(PaymentStatusRequest): ProviderFacts` | Reads what became of one pending payment (`$request->payment`, a `PendingPayment` with its remote id and age). See [Pending payment status](#pending-payment-status). |
 | `ReportsRefunds` (optional) | `refundsOf(RefundScanRequest): ProviderFacts` | Lists the refunds one captured payment has at the provider, so one whose notification was lost is recorded. See [Refund lookup](#refund-lookup). |
@@ -311,6 +311,17 @@ Implement `ReportsRefunds` when the provider's API can list the refunds of a pay
   the first a refund is recorded twice; without the second aFina takes its own refund for one made outside.
 - Name the payment by its remote id or by `paymentRef` = `$request->payment->id`, and set `captureRef` when the payment
   has several captures.
+
+### A person's lookup of a create
+
+`recovery()` also serves a person who asks what became of an old create (see [Pending payments](../finance.md#pending-payments)).
+aFina builds that request from the stored payment: `metadata` is empty (no return URLs) and `payer` has no values.
+
+- Send nothing that writes, also not the create again under its idempotency key. When only a repeat could tell, answer
+  `inconclusive()`, as aFinaPayPal does without return URLs.
+- What the request lacks proves nothing about the create, so it is never `failed()` nor `absent()`.
+- `absent()` ends the payment for good here (`create_never_arrived`; the create is not sent again). Answer it only when
+  the provider proves that the create never arrived and no longer can.
 
 ### Cancel on an operator's request
 

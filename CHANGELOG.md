@@ -4,6 +4,9 @@
 
 - **Changed:** canceling a payment at its provider needs `afina_capture` instead of `afina_manage`, and only a person does it. A role that has only `afina_manage` loses the
   *Cancel payment* button until it gets `afina_capture`; the Administrator role needs that permission granted too. The tool `afina.payment.cancel` stays, but it cancels nothing any more: it answers who can.
+- Added: a payment whose create got no answer (`created`, `unknown`) can be looked up at its provider by a person with `afina_capture`. Found, it goes on as a pending payment; proven never
+  to have arrived, it ends with the code `create_never_arrived` (`PaymentFailed`, outcome `canceled`), which does not count as a failed attempt. aFina never sends the create again for it.
+- **For payment packages:** `RecoversCreate::recovery()` now also gets requests with empty `metadata`: a person's read-only lookup, for which it must send nothing that writes.
 - Added for packages: `ExternalMoneyLedger::bound()`, the counterpart of `unbound()`. Called just before `attach()` when an invoice is linked to its order again, it closes
   the review about the unlinked invoice and counts a credit or write-off again, as the next report of the money would. A package that does not report the money needs it.
 - Added for packages: `MovementState` also tells the day a movement was counted with (`countedDay`), the day shown last (`shownDay`), whether a person took it out of

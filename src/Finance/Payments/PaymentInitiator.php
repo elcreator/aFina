@@ -4,15 +4,18 @@ namespace Elcreator\aFina\Finance\Payments;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Addresses\PaymentAddresses;
+use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
+use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Contracts\NeedsPayerContact;
 use Elcreator\aFina\Finance\Contracts\RecoversCreate;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
+use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PayerContact;
@@ -25,12 +28,15 @@ use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
+use Elcreator\aFina\Operations\OperationNotSentException;
 use Elcreator\aFina\Operations\OperationRejectedException;
 use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationResult;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFina\Payments\PaymentSettlements;
 use Elcreator\aFina\Support\EventTime;
 use Elcreator\aFina\Support\RowTimes;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -56,11 +62,14 @@ use Illuminate\Support\Str;
  * complete one (AddressRequiredException). A live attempt goes on as before: the customer may be paying it.
  *
  * A create the provider refuses fails the payment with its error code and publishes
- * one PaymentFailed with outcome `rejected`, like a failure fact does.
+ * one PaymentFailed with outcome `rejected`, like a failure fact does. One a person's lookup proves never arrived
+ * (lookUp()) fails it with outcome `canceled`, which the attempts limit does not count.
  */
 final class PaymentInitiator
 {
     public const SCOPE = 'finance.payment.create';
+    /** What every create_operation_key made here starts with. */
+    public const KEY = 'afina.payment.create:';
     public const ATTEMPT = ':attempt-';
     private const LEDGER_KINDS = ['deposit', 'final', 'manual'];
 
@@ -126,13 +135,84 @@ final class PaymentInitiator
             throw new FinanceException("Provider {$connection->provider()} does not support {$in->money->currency}" . ($in->methodCode === '' ? '.' : " with {$in->methodCode}."));
         }
 
-        $key = 'afina.payment.create:' . $connection->id() . ':' . hash('sha256', Jcs::encode([
+        $key = self::KEY . $connection->id() . ':' . hash('sha256', Jcs::encode([
             $in->commerceSource, $in->orderLocalType, $in->orderLocalId, $in->intent,
         ]));
         $payment = $this->open($key, $in, $connection->provider());
 
         $recovers = $provider instanceof RecoversCreate;
-        $request = new OperationRequest(
+        // Personal data: kept out of the operation body and the payment row, so a changed contact keeps the payment.
+        $payer = self::payer($provider, $payment->method_code, $in->payer);
+        $build = fn (OperationContext $op): PaymentRequest => $this->paymentRequest($op, $payment, $connection, $in->context, $in->metadata, $payer);
+        $answer = null;
+
+        $operation = $this->runner->run(
+            self::operationRequest($payment, $connection, $context, $recovers),
+            function (OperationContext $op) use ($provider, $build, &$answer): array {
+                $answer = $provider->create($build($op));
+
+                return self::outcome($answer);
+            },
+            $recovers ? fn (OperationContext $op) => self::recovered(($provider->recovery($build($op)))($op)) : null,
+        );
+
+        $result = $operation->succeeded() ? PaymentResult::fromArray($operation->result) : null;
+        $status = match ($operation->state) {
+            OperationState::SUCCEEDED => PaymentStatus::PENDING,
+            OperationState::FAILED => PaymentStatus::FAILED,
+            OperationState::UNKNOWN => PaymentStatus::UNKNOWN,
+            default => PaymentStatus::CREATED,
+        };
+
+        // Its lease ran out and the create was settled without this answer: the remote id is kept, so money for it is found.
+        $late = $operation->fenced ? $answer?->remotePaymentId : null;
+
+        return new InitiatedPayment($payment->uuid, $this->record($payment->id, $operation->operationId, $status, $result, $operation->error, $late), $operation, $result);
+    }
+
+    /**
+     * @internal For UnclearCreates: settles the payment's create by the provider's proof, never sending it. The lookup
+     * request is built from the stored payment, so it has no metadata and no payer. Only a settled operation is recorded.
+     *
+     * @return array{0: string, 1: OperationResult, 2: bool} the payment's status, the operation, whether the provider was asked
+     */
+    public function lookUp(object $payment, ConnectionInterface $connection): array
+    {
+        $provider = $this->providers->provider($connection->provider());
+        $recovers = $provider instanceof RecoversCreate;
+        $context = ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR));
+        $payer = self::payer($provider, $payment->method_code, null);
+        $current = static fn (): string => (string) DB::table('afina_payments')->where('id', $payment->id)->value('status');
+        $open = static fn (): bool => in_array($current(), [PaymentStatus::CREATED, PaymentStatus::UNKNOWN], true);
+        $asked = false;
+
+        $operation = $this->runner->run(
+            self::operationRequest($payment, $connection, $context, $recovers),
+            // Reached only by an operation that was never dispatched.
+            static fn () => $open() ? throw new OperationRejectedException(PaymentSettlements::NEVER_ARRIVED) : throw new OperationNotSentException('payment_settled'),
+            $recovers ? function (OperationContext $op) use ($provider, $payment, $connection, $context, $payer, $open, &$asked): mixed {
+                $asked = true;
+                $recovery = self::recovered(($provider->recovery($this->paymentRequest($op, $payment, $connection, $context, [], $payer)))($op));
+
+                // Absent would let the runner send the create again.
+                return !$recovery instanceof Recovery || $recovery->kind !== Recovery::ABSENT ? $recovery
+                    : ($open() ? Recovery::failed(PaymentSettlements::NEVER_ARRIVED) : Recovery::inconclusive('A notification settled the payment meanwhile.'));
+            } : null,
+        );
+
+        $status = match ($operation->state) {
+            OperationState::SUCCEEDED => $this->record($payment->id, $operation->operationId, PaymentStatus::PENDING, PaymentResult::fromArray($operation->result), null),
+            OperationState::FAILED => $this->record($payment->id, $operation->operationId, PaymentStatus::FAILED, null, $operation->error),
+            default => $current(),
+        };
+
+        return [$status, $operation, $asked];
+    }
+
+    /** Built from the stored payment only, so the checkout and a person's lookup are the same operation. */
+    private static function operationRequest(object $payment, ConnectionInterface $connection, ExecutionContext $context, bool $recovers): OperationRequest
+    {
+        return new OperationRequest(
             idempotencyKey: $payment->create_operation_key,
             class: OperationClass::FINANCIAL_WRITE,
             body: [
@@ -153,41 +233,27 @@ final class PaymentInitiator
             causationId: $context->causationId,
             recovery: $recovers ? RecoveryStrategy::QUERY : RecoveryStrategy::NONE,
         );
+    }
 
-        // Personal data: kept out of the operation body and the payment row, so a changed contact keeps the payment.
-        $payer = self::payer($provider, $payment->method_code, $in->payer);
-        $build = fn (OperationContext $op): PaymentRequest => new PaymentRequest(
+    /** @param array<string, mixed> $metadata */
+    private function paymentRequest(OperationContext $op, object $payment, ConnectionInterface $connection, ExecutionContext $context, array $metadata, ?PayerContact $payer): PaymentRequest
+    {
+        return new PaymentRequest(
             $payment->uuid,
             $connection,
-            $in->context,
+            $context,
             $op->operationId,
             $op->idempotencyKey,
-            $in->money,
+            new Money((int) $payment->amount_minor, $payment->currency),
             $payment->commerce_source,
             $payment->order_local_type,
             $payment->order_local_id,
             $payment->ledger_kind,
             $payment->method_code,
             new ScopedCredentials(fn () => $this->connections->credentials($connection->id())),
-            $in->metadata,
+            $metadata,
             $payer,
         );
-
-        $operation = $this->runner->run(
-            $request,
-            fn (OperationContext $op) => self::outcome($provider->create($build($op))),
-            $recovers ? fn (OperationContext $op) => self::recovered(($provider->recovery($build($op)))($op)) : null,
-        );
-
-        $result = $operation->succeeded() ? PaymentResult::fromArray($operation->result) : null;
-        $status = match ($operation->state) {
-            OperationState::SUCCEEDED => PaymentStatus::PENDING,
-            OperationState::FAILED => PaymentStatus::FAILED,
-            OperationState::UNKNOWN => PaymentStatus::UNKNOWN,
-            default => PaymentStatus::CREATED,
-        };
-
-        return new InitiatedPayment($payment->uuid, $this->record($payment->id, $operation->operationId, $status, $result, $operation->error), $operation, $result);
     }
 
     /**
@@ -339,17 +405,23 @@ final class PaymentInitiator
         return $payment;
     }
 
-    private function record(int $paymentId, string $operationId, string $status, ?PaymentResult $result, ?string $error): string
+    private function record(int $paymentId, string $operationId, string $status, ?PaymentResult $result, ?string $error, ?string $lateRemote = null): string
     {
-        return DB::transaction(function () use ($paymentId, $operationId, $status, $result, $error) {
+        return DB::transaction(function () use ($paymentId, $operationId, $status, $result, $error, $lateRemote) {
             $payment = DB::table('afina_payments')->where('id', $paymentId)->lockForUpdate()->first();
             $next = PaymentStatus::advance($payment->status, $status);
             // A failure the provider proved before this create answer arrived stays: the answer never revives it.
             $next = $payment->failure_fact_id !== null && $next === PaymentStatus::PENDING ? $payment->status : $next;
-            $remote = $payment->remote_payment_id ?? $result?->remotePaymentId;
+            $remote = $payment->remote_payment_id ?? $result?->remotePaymentId ?? $lateRemote;
             $now = Carbon::now();
+            // Read from the operation, not from the caller: after a crash the buyer's next checkout may record it.
+            $code = self::failureCode($error);
+            $never = $code === PaymentSettlements::NEVER_ARRIVED;
+            $outcome = $never ? FactKind::CANCELED->value : PaymentFailed::REJECTED;
             $failure = $next === PaymentStatus::FAILED && $payment->failure_code === null
-                ? ['failure_code' => self::failureCode($error), 'failure_outcome' => PaymentFailed::REJECTED, 'failed_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v')]
+                ? ['failure_code' => $code, 'failure_outcome' => $outcome, 'failed_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v')]
+                    // Proven and told to a person: as after a failure fact, no late pending or approved notice revives it.
+                    + ($never ? ['failure_fact_id' => PaymentSettlements::NEVER_ARRIVED . ':' . $payment->uuid] : [])
                 : [];
             // Only when it becomes pending now: a pending fact that landed first already set processing,
             // and a payment pending before the stage existed may have its mandate submitted already.
@@ -357,7 +429,7 @@ final class PaymentInitiator
                 ? ['pending_stage' => PaymentStatus::AWAITING_CUSTOMER] : [];
             $event = $failure === [] ? null : PaymentFailed::rejected($payment, $failure['failure_code'],
                 ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))->withCausation($operationId),
-                IntegrationEvent::newId(), Timestamp::format($now));
+                IntegrationEvent::newId(), Timestamp::format($now), $outcome);
 
             DB::table('afina_payments')->where('id', $paymentId)->update([
                 'status' => $next,

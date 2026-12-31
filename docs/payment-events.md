@@ -14,7 +14,7 @@ anything, with an `InvalidEventException` that names every offending member (`/p
 | `currency` | ISO 4217 code | Required. |
 | `ledger_kind` | `deposit`, `final` or `manual` | Required. A refund keeps the kind of its capture. |
 | `provider` | lowercase id | Required. The provider or internal source, e.g. `stripe`, `giftcard`. |
-| `provider_ref` | string | Required. The provider's id of this money movement; null only in a `PaymentFailed` whose create the provider refused. |
+| `provider_ref` | string | Required. The provider's id of this money movement; null only in a `PaymentFailed` whose create the provider refused or never got (`reason` `create_never_arrived`). |
 | `environment` | `live` or `test` | Required. Fan-out follows it. |
 | `allocations` | list | Required, empty when the money pays no order (a donation). Items: `commerce_source`, `order_local_id`, optional `amount_minor` and `allocation_id`; together never more than `amount_minor`. |
 | `fees` | list | Required, empty when the provider reported none. Items: `amount_minor`, `currency` (may differ from the payment's), `kind` (`processing`, `platform` or another lowercase code) and optional `direction`: `returned` for a fee the provider gave back, absent (or `charged`) for one it charged. Amounts are never negative, so do not add up items without looking at `direction`. |
