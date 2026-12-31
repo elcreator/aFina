@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Changed:** canceling a payment at its provider needs `afina_capture` instead of `afina_manage`, and only a person does it. A role that has only `afina_manage` loses the
+  *Cancel payment* button until it gets `afina_capture`; the Administrator role needs that permission granted too. The tool `afina.payment.cancel` stays, but it cancels nothing any more: it answers who can.
+- Added: a payment whose create got no answer (`created`, `unknown`) can be looked up at its provider by a person with `afina_capture`. Found, it goes on as a pending payment; proven never
+  to have arrived, it ends with the code `create_never_arrived` (`PaymentFailed`, outcome `canceled`), which does not count as a failed attempt. aFina never sends the create again for it.
+- Added: the Payments tab and `afina.payment.list` say why a payment cannot be ended (`cancel_blocked`), and *Check now* asks the provider about a pending payment at once. `can_cancel` is
+  now false while a capture is queued or in flight, and when the connection is not active. No migration.
+- Added for packages: `Finance\Contracts\TellsPaymentDeadline` tells about until when an open payment of a provider without a cancel call can be paid.
+- **For payment packages:** `RecoversCreate::recovery()` now also gets requests with empty `metadata`: a person's read-only lookup, for which it must send nothing that writes.
 - Fixed: a connection check that was still waiting for the service while its credentials were replaced could mark the new, unchecked ones `active` (or refuse good ones). Its
   outcome is no longer stored; the connection is checked once more with the credentials stored now. `ConnectionRepository::recordCheck()` writes nothing when the check names
   a `credentials_revision` that is not the current one any more.

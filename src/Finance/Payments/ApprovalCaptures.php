@@ -217,11 +217,16 @@ final class ApprovalCaptures
             && $connection->accountKey() === $payment->account_key ? $connection : null;
     }
 
+    public static function operationKey(string $connectionId, string $paymentUuid): string
+    {
+        return 'afina.payment.capture:' . $connectionId . ':' . $paymentUuid;
+    }
+
     /** Built from the stored payment only, so every trigger of the payment hashes the same. */
     private function operationRequest(object $payment, Connection $connection): OperationRequest
     {
         return new OperationRequest(
-            idempotencyKey: 'afina.payment.capture:' . $connection->id() . ':' . $payment->uuid,
+            idempotencyKey: self::operationKey($connection->id(), $payment->uuid),
             class: OperationClass::FINANCIAL_WRITE,
             body: [
                 'payment_id' => $payment->uuid,
