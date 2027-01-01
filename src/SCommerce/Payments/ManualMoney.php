@@ -15,6 +15,7 @@ use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\Support\BusinessZone;
 use Elcreator\aFina\Support\EventTime;
 use Elcreator\aFina\Support\SiteDay;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -174,6 +175,18 @@ final class ManualMoney
     {
         return $this->installed() && DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', $rowId)
             ->whereIn('state', [self::HELD, self::DECLINED])->exists();
+    }
+
+    /**
+     * Blanks what people wrote about money of erased orders. The reference stays, as evidence and to match an accounting copy.
+     *
+     * @param list<string> $orders
+     */
+    public static function forget(Connection $db, array $orders): void
+    {
+        if ($orders !== [] && $db->getSchemaBuilder()->hasTable(self::TABLE)) {
+            $db->table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->whereIn('order_local_id', array_values(array_unique($orders)))->whereNotNull('reason')->update(['reason' => null]);
+        }
     }
 
     /** A paid status to decide on; nothing when it is there already. */

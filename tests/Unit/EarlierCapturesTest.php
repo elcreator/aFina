@@ -21,6 +21,8 @@ use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Mcp\Tools\ReviewsTool;
+use Elcreator\aFina\Privacy\SubjectData;
+use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\SCommerce\Payments\EarlierCaptures;
 use Elcreator\aFina\SCommerce\Payments\ManualMoney;
@@ -279,6 +281,20 @@ it('lets only a person with both permissions decide; an agent reads the list', f
     $this->earlier->confirm($payment->uuid, 'manager:7', 'a private reason');
     expect((string) afinaManagerGet(['tab' => 'reviews'])->getContent())->toContain('confirmed by manager:7')->not->toContain('a private reason');
 });
+
+it('blanks what people wrote about the money of an order when its data is erased, and keeps the reference', function (bool $byEmail) {
+    $mine = afinaEarlierPaid();
+    $other = afinaEarlierPaid();
+    $this->earlier->confirm($mine->uuid, 'manager:7', 'Jana Nova paid at the desk', 'VS 17');
+    $this->earlier->confirm($other->uuid, 'manager:7', 'seen in the bank');
+    // A buyer named by e-mail has the orders whose last state names them.
+    DB::table('afina_source_state')->where('local_type', 'order')->where('local_id', $mine->order_local_id)->update(['last_snapshot' => json_encode(['customer_email' => 'jana@example.test'])]);
+    (new SubjectData())->erase($byEmail ? new SubjectSelector([], ['jana@example.test']) : new SubjectSelector([['type' => 'order', 'id' => $mine->order_local_id]]), 'manager:7', 'asked for it');
+
+    expect(DB::table(ManualMoney::TABLE)->where('payment_uuid', $mine->uuid)->sole())->reason->toBeNull()->transaction_ref->toBe('VS 17')->state->toBe('confirmed')->decided_by->toBe('manager:7')
+        ->and(DB::table(ManualMoney::TABLE)->where('payment_uuid', $other->uuid)->value('reason'))->toBe('seen in the bank')
+        ->and($this->money->earlier()['rows'])->toBe([]);
+})->with(['by order' => false, 'by e-mail' => true]);
 
 it('lists them without a decision until the migration has run', function () {
     $payment = afinaEarlierPaid();

@@ -1508,7 +1508,7 @@ return [
     'ui_captures_confirm' => 'It is right',
     'ui_captures_confirm_note' => 'Money, day and method agree with the bank. Nothing changes in Finance and nothing is sent. This cannot be undone.',
     'ui_captures_wrong' => 'If one does not agree with the bank, do not confirm it: it stays in this list. Ask your accountant how to correct it. aFina cannot correct it yet. A refund recorded in the shop only to correct it reaches your accounting as money given back, and the invoice of the order may be credited.',
-    'ui_captures_reference' => 'Reference, such as the bank statement line',
+    'ui_captures_reference' => 'Reference, such as the bank statement line, without a name',
     'ui_captures_reason' => 'Reason (not needed with a reference)',
     'ui_captures_confirm_check' => 'I checked :amount of order :order',
     'ui_captures_decided' => 'Latest decisions',

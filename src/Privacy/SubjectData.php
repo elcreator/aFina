@@ -19,6 +19,8 @@ use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Reconciliation\UnlinkedEntities;
+use Elcreator\aFina\SCommerce\OrderMapper;
+use Elcreator\aFina\SCommerce\Payments\ManualMoney;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Illuminate\Container\Container;
@@ -49,7 +51,7 @@ use Illuminate\Support\Str;
  * history; the one of a document or order stays, since it holds personal texts as keyed fingerprints only.
  *
  * An e-mail to the buyer stays in the ledger, so it is not sent again; its masked address and the hash of it are removed.
- * So they are from the records of e-mails other packages sent.
+ * So they are from the records of e-mails other packages sent. What a person wrote when they decided on money of an order is blanked.
  *
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
@@ -589,6 +591,7 @@ final class SubjectData
             }
             // Its orders, so that no e-mail about one is decided later. Not those of package_mails: a gift may be about somebody else's order.
             $typed = [...$locals, ...array_map(static fn (array $r) => [(string) $r['local_type'], (string) $r['local_id'], (string) $r['source']], [...$rows['source_state'], ...$rows['buyer_mails']])];
+            ManualMoney::forget($db, array_column(array_filter($typed, static fn (array $l) => $l[0] === 'order' && in_array($l[2], ['', OrderMapper::SOURCE], true)), 1));
             $this->erasures->remember($erasureId, [...$identifiers, ...array_map(static fn (array $l) => Erasures::local(...$l), $typed), ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
             $erasedAt = Carbon::now()->getTimestamp();
 
