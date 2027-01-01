@@ -14,6 +14,11 @@ positions follow commit order without gaps. The cost is that concurrent publishe
 publish late in the source transaction. `aggregate_seq` counts per `(source, source_entity_type, source_entity_id)`.
 Each record carries the residency label from the `residency` setting.
 
+Besides the payment, document and subscription contracts aFina publishes events about what people decided:
+[`PaymentTreatmentDecided`](payment-events.md#a-treatment-decided-later) and
+[`CorrectionDecided`](legal-documents.md#the-event-of-a-decision). Each has an entity of its own, so it never waits for the
+events of the payment or document.
+
 ## Events for external listeners
 
 aFina fires and answers a few string events with array payloads for packages it does not depend on, such as an edge

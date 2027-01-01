@@ -12,7 +12,7 @@ final class FlashedNotice
     private const KEY = 'afina_flashed_notices';
     private const MAX = 5;
 
-    /** @param array{level: string, text: string} $notice */
+    /** @param array{level: string, text: string, link?: array{label: string, url: string}} $notice */
     public static function keep(array $notice): string
     {
         $id = 'n' . bin2hex(random_bytes(8)); // never all digits, which PHP would renumber as a key
@@ -21,7 +21,7 @@ final class FlashedNotice
         return $id;
     }
 
-    /** @return array{level: string, text: string}|null */
+    /** @return array{level: string, text: string, link?: array{label: string, url: string}}|null */
     public static function take(mixed $id): ?array
     {
         $all = self::all();
@@ -35,7 +35,7 @@ final class FlashedNotice
         return $all[$id];
     }
 
-    /** @return array<string, array{level: string, text: string}> */
+    /** @return array<string, array{level: string, text: string, link?: array{label: string, url: string}}> */
     private static function all(): array
     {
         return is_array($_SESSION[self::KEY] ?? null) ? $_SESSION[self::KEY] : [];

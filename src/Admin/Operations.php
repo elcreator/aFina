@@ -1856,7 +1856,7 @@ final class Operations
      * inputs, while the preview still reads the same.
      *
      * @param array<string, mixed> $a source, id, action, inputs (by key, for an action that declares fields), preview_token, reason, confirm
-     * @return array{source: string, id: string, status: string, action: string, notice?: array{level: string, text: string}}
+     * @return array{source: string, id: string, status: string, action: string, notice?: array{level: string, text: string, link?: array{label: string, url: string}}}
      */
     public function reviewAct(array $a, bool $agent = false): array
     {
@@ -1921,6 +1921,7 @@ final class Operations
 
         if ($notice !== null && $agent) {
             $notice['text'] = $this->translated($notice['text'], [], $notice['text']);
+            isset($notice['link']) && $notice['link']['label'] = $this->translated($notice['link']['label'], [], $notice['link']['label']);
         }
 
         return ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action] + ($notice === null ? [] : ['notice' => $notice]);

@@ -226,7 +226,57 @@ and nothing is stored, so of two people deciding at once only the first is recor
 issues a document. Agents cannot take them: there is no MCP tool. A package can link a person to a correction with
 the tab's `number` filter and the anchor `#correction-<id>`.
 
-Not covered yet: agents and events do not show corrections; a correction is not checked against
+#### The event of a decision
+
+Every decision of this tab publishes `CorrectionDecided` (v1), source `afina`, entity type `document_correction`, entity id
+the correction's id, no connection. It is stored in the transaction of the decision: neither exists without the other. A
+decision that is refused, or sent again from the same page, publishes nothing. What a package itself does through
+`CorrectionLedger` publishes nothing either.
+
+| Member | Meaning |
+| --- | --- |
+| `decision_id`, `decision` | The decision, and its kind: `settle`, `record` (issued by hand), `abandon` (none will be issued), `move` or `release` |
+| `correction_id`, `correction_source` | The correction decided about, and the `source` of the package that made it |
+| `document_id`, `correcting_document_id` | The corrected document, and the correcting one when aFina holds it |
+| `environment` | Of the document; the event reaches consumers of that environment only |
+| `amount_minor`, `currency` | What was decided about, without a sign: the amount settled, moved or released, or all of a correction recorded or abandoned |
+| `settlement_id`, `settlement_kind` | `settle`: the new settlement (`refund`, `external_refund` or `applied`). `move`, `release`: the one the withdrawn correction held |
+| `refund_id` | The aFina refund that settlement is, or was identified as in whole or in part |
+| `target_correction_id`, `target_settlement_id` | `move` only: the correction that took the money over, and its new settlement |
+| `handed_over_minor` | `release` only: how much of the amount went to external settlement; 0 for none |
+| `reason_code` | `abandon` only: one of `CorrectionDecisions::ABANDON_REASONS` |
+| `decided_by`, `decided_at` | `person` or `agent`, and when. Who, why and the evidence stay in aFina |
+
+- **No money moved with it.** It is no `PaymentRefunded` and no reason to issue a credit note. `handed_over_minor` does not say
+  that the money was returned: aFina follows it no further.
+- **A move is one event, about the withdrawn correction.** A package whose correction took the money over finds itself in
+  `target_correction_id`, not in the entity id; a release names no correction, because the money belongs to none.
+- **It says that something changed, not how it stands.** Read the correction with `CorrectionQueries::find()`: a later decision
+  may be stored already.
+
+A package that made the correction subscribes to the type and leaves the others alone:
+
+```php
+public function eventTypes(): array
+{
+    return [CorrectionDecided::TYPE];
+}
+
+public function handle(IntegrationEvent $event): DeliveryOutcome
+{
+    foreach (array_filter([$event->payload['correction_id'], $event->payload['target_correction_id'] ?? null]) as $id) {
+        $correction = app(CorrectionQueries::class)->find($id);
+
+        if ($correction?->source === 'aexample') {
+            $this->refresh($correction);
+        }
+    }
+
+    return DeliveryOutcome::succeeded();
+}
+```
+
+Not covered yet: agents do not see corrections; a correction is not checked against
 locked [accounting periods](accounting-periods.md); amounts in another currency than the original's are refused, never
 converted; treatments are VAT rate and category only, so other [tax components](taxes.md) are not corrected apart; a package that calls
 the ledger itself names any actor. A

@@ -5,6 +5,7 @@ require_once __DIR__ . '/../manager.php';
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Manager\FlashedNotice;
+use Elcreator\aFina\Manager\ModuleController;
 use Elcreator\aFina\Mcp\Tools\ReviewActTool;
 use Elcreator\aFina\Mcp\Tools\ReviewsTool;
 use Elcreator\aFina\Reconciliation\CaseAction;
@@ -18,6 +19,7 @@ use Elcreator\aFina\Review\ReviewCase;
 use Elcreator\aFina\Review\ReviewDecision;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aFina\Review\ReviewLink;
 use Elcreator\aFina\Review\ReviewNotice;
 use Elcreator\aFina\Review\ReviewPreview;
 use Elcreator\aFina\Review\ReviewSources;
@@ -349,6 +351,39 @@ it('keeps only the last few notices of a session', function () {
         ->and(FlashedNotice::take($ids[6]))->toBeNull()
         ->and(FlashedNotice::take($ids[2]))->toBe(['level' => 'info', 'text' => 'n3'])
         ->and(FlashedNotice::take(['x']))->toBeNull();
+});
+
+it('shows the link of a notice with its text, escaped, and gives it to an agent', function () {
+    $link = ReviewLink::screen('Settle <b>it</b>', 'documents', ['number' => 'FA "1"&x=2'], 'correction-7');
+    $this->source->notice = new ReviewNotice(ReviewNotice::INFO, 'Next step.', $link);
+    parse_str((string) parse_url((string) afinaManagerPost('reviewAct', ['action' => 'leave'] + $this->base + $this->yes)->headers->get('Location'), PHP_URL_QUERY), $query);
+
+    expect($link->url)->toBe('?tab=documents&number=FA%20%221%22%26x%3D2#correction-7')
+        ->and((string) afinaManagerGet($query)->getContent())
+        ->toMatch('~Next step\. <a href="[^"?]*/modules/[0-9a-f]{32}\?tab=documents&amp;number=FA%20%221%22%26x%3D2#correction-7">Settle &lt;b&gt;it&lt;/b&gt;</a>~');
+
+    $this->source->notice = new ReviewNotice(ReviewNotice::INFO, 'Next step.', ReviewLink::screen('aFina::global.tab_documents', 'documents'));
+
+    expect(afinaMcpCall(ReviewActTool::class, ['action' => 'leave', 'confirm' => true] + $this->base)['data']['notice'])
+        ->toBe(['level' => 'info', 'text' => 'Next step.', 'link' => ['label' => 'Documents', 'url' => '?tab=documents']])
+        ->and((new ReviewNotice(ReviewNotice::INFO, 'x'))->toArray())->toBe(['level' => 'info', 'text' => 'x']);
+});
+
+it('links a notice to every screen and filter of aFina and to nothing else', function () {
+    foreach (ModuleController::TABS as $tab) {
+        expect(ReviewLink::screen('x', $tab, array_fill_keys(ModuleController::FILTERS[$tab], '1'), 'a-1')->isScreen())->toBeTrue();
+    }
+
+    foreach (['https://example.com/?tab=documents', '?tab=elsewhere', '?tab=&number=1', '?tab=', '?tab=documents&notice=retried', '?tab=documents&number[]=1', '?tab=documents&tab=plans',
+        '?tab=documents&source=x', '?tab=documents#', '?tab=documents#a/b', '?tab=documents&number=' . str_repeat('1', 192)] as $url) {
+        expect(fn () => new ReviewNotice('info', 'x', new ReviewLink('x', $url)))->toThrow(InvalidArgumentException::class, 'screen of aFina');
+    }
+
+    expect(fn () => new ReviewLink('x', '?tab[]=documents'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => ReviewLink::screen('x', 'plans'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => ReviewLink::screen('x', 'documents', ['tab' => 'plans', 'note' => 'n1']))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => ReviewLink::screen(' ', 'documents'))->toThrow(InvalidArgumentException::class)
+        ->and(in_array('notice_link', ReviewSources::FEATURES, true))->toBeTrue();
 });
 
 it('refuses a notice, a preview or a table that says nothing', function () {

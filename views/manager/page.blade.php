@@ -52,7 +52,7 @@
         <div class="af-alert af-ok" role="status">{{ $ui->t('notice_' . $notice, ['n' => $count ?? 0]) }}</div>
     @endif
     @isset($note)
-        <div class="af-alert {{ ['success' => 'af-ok', 'warning' => 'af-warn'][$note['level']] ?? 'af-info' }}" role="{{ $note['level'] === 'warning' ? 'alert' : 'status' }}">{{ $ui->label($note['text']) }}</div>
+        <div class="af-alert {{ ['success' => 'af-ok', 'warning' => 'af-warn'][$note['level']] ?? 'af-info' }}" role="{{ $note['level'] === 'warning' ? 'alert' : 'status' }}">{{ $ui->label($note['text']) }}@isset($note['link']) <a href="{{ $ui->moduleUrl . $note['link']['url'] }}">{{ $ui->label($note['link']['label']) }}</a>@endisset</div>
     @endisset
     @if($failure)
         @php($problem = $ui->failure($failure))
