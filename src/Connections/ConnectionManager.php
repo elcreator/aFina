@@ -523,13 +523,20 @@ final class ConnectionManager
             $asked = $connection = $this->get($id);
             [$check, $missing] = $this->observe($connection, $actorId);
             $checked = $connection->credentialsRevision();
-            $connection = $this->connections->recordCheck($id, $check->toArray()
-                // What was checked: a later change of the settings makes the check say nothing about them.
-                + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $checked], $check->status);
+            // One step: an automatic test that ends meanwhile sees none of this or finds its claim gone.
+            $connection = $this->connections->withLock($id, function () use ($id, $asked, $check, $checked): Connection {
+                $stored = $this->connections->recordCheck($id, $check->toArray()
+                    // What was checked: a later change of the settings makes the check say nothing about them.
+                    + ['config_revision' => $asked->configRevision(), 'credentials_revision' => $checked], $check->status);
+
+                if ($stored->credentialsRevision() === $checked) {
+                    $this->checks->byHand($asked, $check);
+                }
+
+                return $stored;
+            });
 
             if ($connection->credentialsRevision() === $checked) {
-                $this->checks->byHand($asked, $check);
-
                 return new ConnectionSaved($connection, $check, $missing);
             }
 
