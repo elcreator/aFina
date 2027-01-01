@@ -60,6 +60,9 @@ final class ModuleController
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
 
+    /** A longer value of a filter is cut, in characters. */
+    public const MAX_FILTER = 191;
+
     /** A change on these tabs may settle a finding of the setup checks. */
     private const SETTING_TABS = ['connections', 'mappings', 'issuers', 'reviews', 'consumers'];
 
@@ -1128,7 +1131,7 @@ final class ModuleController
             $value = trim((string) self::scalar($query[$key] ?? ''));
 
             if ($value !== '') {
-                $out[$key] = mb_substr($value, 0, 191);
+                $out[$key] = mb_substr($value, 0, self::MAX_FILTER);
             }
         }
 

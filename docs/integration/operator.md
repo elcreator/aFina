@@ -171,7 +171,7 @@ named argument:
 $peopleOnly = defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true);
 ```
 
-The features are `preview`, `table`, `paged_details`, `number_input`, `notice`, `people_only`, `proposals` and `written_details`.
+The features are `preview`, `table`, `paged_details`, `number_input`, `notice`, `people_only`, `proposals`, `written_details` and `notice_link`.
 
 **Preview.** `new ReviewAction(..., preview: true)` is shown before it runs. Implement `Review\PreviewsReviewAction`:
 
@@ -228,6 +228,17 @@ public function resolveWithNotice(ReviewDecision $decision): ?ReviewNotice
 
 The level is `success`, `info` or `warning`. The manager sees the notice once after the redirect, and an agent gets it as
 `notice` in the answer. No customer data in it.
+
+A notice may link to the screen where the work goes on (feature `notice_link`), such as the correction to settle next:
+
+```php
+return new ReviewNotice(ReviewNotice::INFO, 'aExample::global.credit_recorded',
+    ReviewLink::screen('aExample::global.settle_it', 'documents', ['number' => $number], 'correction-' . $correctionId));
+```
+
+The target is a tab of aFina (`ModuleController::TABS`), filters of that tab (`ModuleController::FILTERS`) and an anchor. Any other
+address, another package's tab too, is refused with an `InvalidArgumentException`, so build the notice before the decision is
+stored. The link only opens a page. An agent gets it as `link` (`label`, `url` from the module's root) of the `notice`.
 
 **Table.** `new ReviewCase($item, table: new ReviewTable($columns, $rows, $title))` shows plain rows, such as the lines of an
 invoice, on the page of the review and in `afina.review.list` with `case`. A row has a cell for every column, a string or
