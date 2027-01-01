@@ -70,6 +70,26 @@
                     @endforeach
                 </dl>
             @endif
+            @if(($edit['webhook'] ?? null) !== null)
+                <h3>{{ $ui->t('ui_connection_webhook') }}</h3>
+                @if($edit['webhook']['url'] === null)
+                    <p class="af-note">{{ $ui->t('ui_connection_webhook_no_site', ['setting' => $edit['webhook']['missing_setting']]) }}</p>
+                @else
+                    <div class="af-form">
+                        <label>{{ $ui->t('ui_connection_webhook_address') }}<input type="text" id="af-webhook-address" readonly size="80" value="{{ $edit['webhook']['url'] }}"></label>
+                        <button type="button" class="af-btn is-plain" onclick="navigator.clipboard.writeText(document.getElementById('af-webhook-address').value)">{{ $ui->t('ui_oauth_copy') }}</button>
+                    </div>
+                    <p class="af-note">{{ $ui->t('ui_connection_webhook_note', ['setting' => \Elcreator\aFina\Webhooks\WebhookEndpoints::SITE_URL_SETTING]) }}</p>
+                @endif
+                @if($edit['webhook']['events'] !== [])
+                    <p>{{ $ui->t('ui_connection_webhook_events') }}</p>
+                    <ul class="af-small">
+                        @foreach($edit['webhook']['events'] as $event)
+                            <li><code style="user-select:all">{{ $event }}</code></li>
+                        @endforeach
+                    </ul>
+                @endif
+            @endif
             @if($ec['managed_by'] === 'config')
                 <p class="af-note">{{ $ui->t('ui_connection_managed_config', ['key' => (string) $ec['config_key']]) }}</p>
             @else

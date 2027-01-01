@@ -17,7 +17,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
 - **Connections**: provider, environment, status (with the last check's reason, the reason and time of its last
   change by the connector and the end of a rate-limit window still in the future), sync mode and whether
   credentials are present, never the credentials or settings. *Add connection* and *Edit* (see **Creating
-  connections**); connections managed in config are read-only. An OAuth connection's card has *Connect* and the
+  connections**); connections managed in config are read-only. *Edit* also shows the webhook address to enter at the
+  service, with the events to subscribe to where the package names them. An OAuth connection's card has *Connect* and the
   redirect URI (see **Connecting with OAuth**). With the sCommerce payment bridge active, the aFina
   payment methods of the checkout and
   "Add payment method to sCommerce" for each live payment connection.

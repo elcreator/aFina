@@ -7,9 +7,12 @@ use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ValidatingConnectionSource;
+use Elcreator\aFina\Connections\WebhookConnectionSource;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Guidance\SettingHelp;
+use Elcreator\aFina\Webhooks\WebhookEndpoint;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -17,7 +20,7 @@ use Illuminate\Support\Facades\Schema;
  * credentials), `test` next to `live` when the provider has a sandbox, {@see ConnectionTester}
  * as the check, and payments that still refer to a connection keep it from being deleted.
  */
-final class FinanceConnectionSource implements ValidatingConnectionSource
+final class FinanceConnectionSource implements ValidatingConnectionSource, WebhookConnectionSource
 {
     public const TYPE = 'payment';
 
@@ -74,6 +77,24 @@ final class FinanceConnectionSource implements ValidatingConnectionSource
         $health = ($this->tester)()->test($connection->id(), $actorId);
 
         return new ConnectionCheck($health->ok ? 'active' : 'error', $health->message, array_filter($health->checks, static fn ($v) => is_scalar($v) || $v === null));
+    }
+
+    public function webhookEndpoint(Connection $connection): ?WebhookEndpoint
+    {
+        $id = $connection->provider();
+
+        if (!$this->providers->has($id) || !$this->providers->manifest($id)->has(ProviderManifest::CAPABILITY_WEBHOOKS)) {
+            return null;
+        }
+
+        try {
+            $provider = $this->providers->webhookProvider($id);
+        } catch (\Throwable) {
+            // A provider that cannot be built names no events; its address is known all the same.
+            $provider = null;
+        }
+
+        return WebhookEndpoint::of(WebhookReceiver::ROUTE, $provider, $connection);
     }
 
     public function deleteBlockers(Connection $connection): array

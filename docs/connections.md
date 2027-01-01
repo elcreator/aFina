@@ -24,6 +24,12 @@ so the rules are the same everywhere:
   of the MCP answers (at most 20 scalar values, secret-like text masked). A value under a secret-like key
   (`token`, `api_key`, `password`, `secret`, `auth`, ...) is masked whole unless it is a flag, empty or a status word
   such as `ok`, `missing`, `invalid` or a check status.
+- *Edit* shows the **webhook address** of the connection with a *Copy* button as soon as the connection exists, for
+  payment providers with webhooks and for connectors that registered a webhook verifier, whatever the status and also
+  for connections managed in config. Below it are the events to subscribe to, where the package names them
+  (`Webhooks\NamesWebhookEvents`). aFina registers no webhook at the service. The address starts with
+  `scommerce.site_url`, else the CMS `site_url`; when neither is an absolute http(s) address, the page names the setting
+  to fill in and shows no address. The agent tools do not answer with the address.
 - A package whose service tells bare days may ask for the [time zone it works in](provider-time-zones.md) (`time_zone`).
 - Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
 - A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: *Edit* of a connection shows its webhook address with a *Copy* button as soon as the connection exists, for payment providers and connectors that receive webhooks.
+  While the address of the site is unknown, it names the setting to fill in (`scommerce.site_url`) instead. aFina still registers no webhook at a service.
+- Added for packages: a payment provider or a connector's webhook verifier that implements `Webhooks\NamesWebhookEvents` has its events listed next to that address. A
+  package with a webhook route of its own implements `Connections\WebhookConnectionSource`.
 - **Changed:** `afina.refund_request.approve` and paying operations of `afina.operation.run` are marked for the spend control of eMCP (`SpendsMoney`). With an eMCP that has it, turn on **Allow tools that spend money** and issue a token with `mcp:spend`, or an agent can no longer call them. Nothing changes with an older eMCP.
 - **Changed:** canceling a payment at its provider needs `afina_capture` instead of `afina_manage`, and only a person does it. A role that has only `afina_manage` loses the
   *Cancel payment* button until it gets `afina_capture`; the Administrator role needs that permission granted too. The tool `afina.payment.cancel` stays, but it cancels nothing any more: it answers who can.

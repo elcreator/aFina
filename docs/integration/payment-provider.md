@@ -481,6 +481,21 @@ from verified provider facts, never from the answer to `create()` alone.
   test suite that registers only `FinanceServiceProvider` binds `new WebhookUrls(fn () => 'https://shop.example')`
   itself. A connector (not a payment provider) uses `Webhooks\WebhookUrls::connector()`
   for `afina/webhooks/{publicId}`.
+- **Address and events on the connection page.** A connection of a provider with the capability `webhooks` shows its
+  notification URL with a *Copy* button under *Edit*; point your Quick start there instead of having the owner put the
+  address together. To list the events to subscribe to next to it, the provider class (for a connector, its
+  `ConnectorWebhookVerifierInterface`) also implements `Webhooks\NamesWebhookEvents`:
+
+  ```php
+  public function webhookEvents(ConnectionInterface $connection): array
+  {
+      return self::HANDLED_EVENTS; // the constant normalize() goes by, so the two never differ
+  }
+  ```
+
+  It runs when the page is shown, so never call the network. Names that are empty, longer than 200 characters or not
+  printable ASCII are left out, and at most 200 are shown. If it throws, only the list is missing. A package with a
+  webhook route of its own implements `Connections\WebhookConnectionSource` on its connection source.
 - **Client IP.** `WebhookRequest::$clientIp` is `request()->ip()` of the notification, so the site's trusted proxy
   setup decides it; forwarded headers from an untrusted peer are ignored. It is null when unknown (a direct
   `WebhookReceiver::receive()` call without it): a provider that whitelists source IPs throws

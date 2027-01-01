@@ -110,6 +110,7 @@ the site and its cron run as. `php artisan afina:secret:create` does the same la
 1. Add the scheduler cron line (see below), and give `afina:deliver` its own cron line or a supervisor.
 2. Open **Modules → aFina** in the manager: the Overview tab shows whether the workers run.
 3. Install a provider or consumer package and create its connection under [Connections](docs/connections.md#creating-connections).
+   If the service sends webhooks, copy the webhook address from the connection's *Edit* page.
 4. Package authors start with [Integrating a package](docs/integration.md).
 
 The CMS scheduler must run every minute, and `afina:deliver` needs its own cron line or a supervisor. The commands and cron lines
