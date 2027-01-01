@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: on the Setup tab, an accepted [accountant's answer](docs/setup-checks.md#asking-an-accountant) has buttons to undo it, with a preview of what that
+  changes, and to record that you disagree, which changes no setting. Both need `afina_manage`. No agent tool does either.
 - Added: aFina [tests every connection by itself](docs/connections.md#automatic-tests), read-only, once every 7 days (`connection_checks.interval_days`; `connection_checks.enabled` switches
   it off). A failed test is repeated after 1 hour, 6 hours, then daily, and **never changes the status or stops a payment**. A warning appears only after at least 3 failed tries over 3 days,
   or after a login was refused twice. A success takes a connection out of `error`, as a test by hand does.

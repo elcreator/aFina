@@ -24,6 +24,9 @@
         @if($answer['late_change'] !== null)
             <p class="af-alert af-warn">{{ $ui->t('ui_questions_late_change') }} <a href="{{ $ui->url(['tab' => 'settings', 'change' => $answer['late_change']]) }}">{{ $ui->t('ui_questions_change', ['id' => $answer['late_change']]) }}</a></p>
         @endif
+        @if($answer['disagreed'])
+            <p class="af-alert af-warn" data-disagreed>{{ $ui->t('ui_questions_disagreed') }}</p>
+        @endif
         @if($answer['own'])
             <p class="af-alert af-info">{{ $ui->t('questionnaire_own_answer') }}</p>
         @elseif($hold['active'] ?? false)
@@ -68,6 +71,40 @@
                 <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
                 <button type="submit" class="af-btn is-danger">{{ $ui->t('ui_questions_reject') }}</button>
             </form>
+        @endif
+
+        @if($answer['undo_error'] !== null)
+            <p class="af-alert af-error" role="alert">{{ $answer['undo_error'] }}</p>
+        @elseif(($undo = $answer['undo']) !== null)
+            @php($sent = (string) ($old['answer'] ?? '') === (string) $answer['id'])
+            <details class="af-act" data-undo="{{ $undo['blocked'] ? 'blocked' : $undo['mode'] }}" @if($sent) open @endif><summary>{{ $ui->t('ui_questions_undo') }}</summary>
+                <p class="af-alert {{ $undo['blocked'] ? 'af-warn' : 'af-info' }}">{{ $undo['notice'] }}
+                    <a href="{{ $ui->url(['tab' => 'settings', 'change' => $undo['change']]) }}">{{ $ui->t('ui_questions_change', ['id' => $undo['change']]) }}</a>
+                    @if($undo['blocked'] && $undo['later']['change'] !== null) · <a href="{{ $ui->url(['tab' => 'settings', 'change' => $undo['later']['change']]) }}">{{ $ui->t('ui_questions_change', ['id' => $undo['later']['change']]) }}</a>@endif</p>
+                @if(!$undo['blocked'])
+                    @if($undo['preview'] !== null)
+                        @include('aFina::manager.partials.setting-preview-items', ['items' => $undo['preview']['items']])
+                    @endif
+                    <form class="af-form" method="post" action="{{ $ui->action('setup/questions/undo') }}" data-review="undo">
+                        @include('aFina::manager.partials.form')
+                        <input type="hidden" name="answer" value="{{ $answer['id'] }}">
+                        <input type="hidden" name="token" value="{{ $undo['token'] }}">
+                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500" value="{{ $sent ? ($old['reason'] ?? '') : '' }}"></label>
+                        <button type="submit" class="af-btn is-danger">{{ $ui->t('ui_questions_undo') }}</button>
+                    </form>
+                @endif
+            </details>
+        @endif
+        @if($answer['can_disagree'])
+            <details class="af-act"><summary>{{ $ui->t('ui_questions_disagree') }}</summary>
+                <form class="af-form" method="post" action="{{ $ui->action('setup/questions/disagree') }}" data-review="disagree">
+                    @include('aFina::manager.partials.form')
+                    <input type="hidden" name="answer" value="{{ $answer['id'] }}">
+                    <p class="af-small">{{ $ui->t('ui_questions_disagree_note') }}</p>
+                    <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+                    <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_questions_disagree') }}</button>
+                </form>
+            </details>
         @endif
     @endif
 </div>

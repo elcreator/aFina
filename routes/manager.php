@@ -50,6 +50,8 @@ Route::post('/setup/questions/print', [ModuleController::class, 'questionsPrint'
 Route::post('/setup/questions/offline', [ModuleController::class, 'questionsOffline'])->name('afina.manager.questions_offline');
 Route::post('/setup/questions/accept', [ModuleController::class, 'questionsAccept'])->name('afina.manager.questions_accept');
 Route::post('/setup/questions/reject', [ModuleController::class, 'questionsReject'])->name('afina.manager.questions_reject');
+Route::post('/setup/questions/undo', [ModuleController::class, 'questionsUndo'])->name('afina.manager.questions_undo');
+Route::post('/setup/questions/disagree', [ModuleController::class, 'questionsDisagree'])->name('afina.manager.questions_disagree');
 Route::post('/obligations/fulfil', [ModuleController::class, 'obligationFulfil'])->name('afina.manager.obligation_fulfil');
 Route::post('/obligations/reopen', [ModuleController::class, 'obligationReopen'])->name('afina.manager.obligation_reopen');
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');

@@ -204,8 +204,14 @@ first gives the settings preview and applies it only with its token; recording t
 (`advice_only`). The list names nobody; one request, asked for by its id, shows the names and texts, which then go to the
 AI provider. No tool answers for the accountant, enters offline advice, edits or revokes a request, or undoes an answer.
 
-The page where the accountant answers and buttons to undo an answer or flag it (steps 5 and 6) are not there yet: the
-kernel calls are.
+**Undo and disagree on the Setup tab (steps 5 and 6).** An answer whose acceptance changed a setting has *Undo this
+answer*: it shows what undoing does to the setting, asks for a reason and carries the token of what is shown. When that
+is stale by the time of the click, nothing happens and the page shows a fresh preview. After a later edit of the setting
+there is no button, only what blocks the undo. An accepted answer has *I disagree with this answer*, which says that it
+changes no setting, and shows that the disagreement is recorded. It is offered once, and not after an undo. Both are for
+people with `afina_manage`; those who only view aFina see neither.
+
+The page where the accountant answers is not there yet: the kernel calls are.
 
 | Who | Needs |
 | --- | --- |
