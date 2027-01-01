@@ -40,7 +40,7 @@ final class ConnectionRepository
      * The connection an automatic test is asking about in this process, see observing(). Static, as a package may
      * hold a repository of its own.
      *
-     * @var array{id: string, refused: bool, moved: ?array{from: array<string, mixed>, to: array<string, mixed>}}|null
+     * @var array{id: string, refused: bool, as: ?string}|null
      */
     private static ?array $observed = null;
 
@@ -141,13 +141,15 @@ final class ConnectionRepository
                 throw new ConnectionException("Connection {$row->id} is managed in the UI.");
             }
 
+            // A check that stores settings gives back the status it was shown.
+            $status = $change->status === self::seenAs($row) ? $row->status : $change->status;
             $update = [
-                'status' => $change->status,
+                'status' => $status,
                 'config_revision' => (int) $row->config_revision + 1,
                 'updated_at' => Carbon::now(),
             ];
 
-            if ($change->status !== $row->status) {
+            if ($status !== $row->status) {
                 // A reason from an earlier transitionStatus() would describe a status that no longer holds.
                 $update['status_reason'] = null;
                 $update['status_changed_at'] = self::utc(Carbon::now());
@@ -256,9 +258,7 @@ final class ConnectionRepository
                     return $connection;
                 }
 
-                $from = $this->statusColumns($id);
-                $this->moveStatus($id, $to, $reason);
-                self::$observed['moved'] = ['from' => $from, 'to' => $this->statusColumns($id)];
+                self::$observed['as'] = $to;
 
                 return $this->get($id);
             }
@@ -272,7 +272,8 @@ final class ConnectionRepository
     /**
      * Runs the check of a package for an automatic test, which must never stop a connection: a status the package sets
      * from within it (an OAuth refresh that was refused, a check that reports by itself) is not kept. A connection
-     * in `error` may leave it while it is asked and is put back, unless someone else tested or changed it meanwhile.
+     * in `error` may leave it while it is asked, for this process only: the stored status stays `error`, so no other
+     * worker uses the connection and a run that dies leaves nothing behind.
      *
      * @template T
      * @param callable(): T $check
@@ -281,31 +282,19 @@ final class ConnectionRepository
     public function observing(Connection $connection, callable $check): array
     {
         $outer = self::$observed;
-        self::$observed = ['id' => $connection->id(), 'refused' => false, 'moved' => null];
+        self::$observed = ['id' => $connection->id(), 'refused' => false, 'as' => null];
 
         try {
             return [$check(), self::$observed['refused']];
         } finally {
-            $moved = self::$observed['moved'];
             self::$observed = $outer;
-
-            if ($moved !== null) {
-                $this->db()->transaction(function (DbConnection $db) use ($connection, $moved): void {
-                    $db->table(self::TABLE)->where('id', $connection->id())->lockForUpdate()->first(['id']);
-
-                    if ($this->statusColumns($connection->id()) === $moved['to']) {
-                        unset($moved['from']['health']);
-                        $db->table(self::TABLE)->where('id', $connection->id())->update($moved['from']);
-                    }
-                });
-            }
         }
     }
 
-    /** @return array<string, mixed> the status as stored, and the last recorded check, by which a test by hand shows */
-    private function statusColumns(string $id): array
+    /** The status an automatic test of this process sees instead of the stored `error`; null for the stored one. */
+    private static function seenAs(object $row): ?string
     {
-        return (array) $this->db()->table(self::TABLE)->where('id', $id)->first(['status', 'status_reason', 'status_changed_at', 'health']);
+        return $row->status === 'error' && (self::$observed['id'] ?? null) === $row->id ? self::$observed['as'] : null;
     }
 
     /** Status, scrubbed reason and time of change in one write; the caller holds the row lock. */
@@ -749,7 +738,7 @@ final class ConnectionRepository
             $row->type,
             $row->environment,
             $row->account_key,
-            $row->status,
+            self::seenAs($row) ?? $row->status,
             $row->config === null ? [] : json_decode($row->config, true, 512, JSON_THROW_ON_ERROR),
             (int) $row->config_revision,
             (int) $row->credentials_revision,
