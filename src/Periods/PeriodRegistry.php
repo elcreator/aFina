@@ -45,7 +45,7 @@ final class PeriodRegistry
     public const LOCKED = 'PERIOD_LOCKED';
     /** It refused the posting, whatever the check had said. */
     public const REFUSED = 'PERIOD_REFUSED';
-    /** Nobody knows whether the period is open, and the accounting system would not refuse. */
+    /** Nobody knows whether the period is open, the accounting system would not refuse, and no standing answer covers it. */
     public const UNKNOWN = 'PERIOD_UNKNOWN';
     /** A person undid an agent's decision and nothing else stands against the posting. It never goes on by itself then. */
     public const UNDONE = 'DECISION_UNDONE';
@@ -425,6 +425,32 @@ final class PeriodRegistry
         return (string) $known->action;
     }
 
+    /**
+     * Checks the next postings of a ledger that wait because nobody knows its period, in one transaction, and wakes the
+     * deliveries of those that go on. Only while a person's standing answer is there.
+     *
+     * @param int $after the last posting checked before
+     * @return int|null the last one checked now; null when none is left
+     * @internal for StandingAnswers
+     */
+    public function recheckUnknown(int $ledgerId, int $after, int $limit): ?int
+    {
+        return $this->db()->transaction(function (DbConnection $db) use ($ledgerId, $after, $limit): ?int {
+            $ledger = $db->table(PeriodQueries::LEDGERS)->where('id', $ledgerId)->lockForUpdate()->first();
+
+            if (($ledger->answer_id ?? null) === null) {
+                return null;
+            }
+
+            $rows = $db->table(PeriodQueries::POSTINGS)->where('ledger_id', $ledgerId)->where('status', PostingRecord::WAITING)->where('review_code', self::UNKNOWN)
+                ->where('id', '>', $after)->orderBy('id')->limit($limit)->lockForUpdate()->get()->all();
+            $checked = array_map(fn (object $row) => $this->evaluate($db, $ledger, $row), $rows);
+            $this->wake($db, array_filter($checked, static fn (object $row) => $row->status === PostingRecord::READY));
+
+            return count($rows) < $limit ? null : (int) end($rows)->id;
+        });
+    }
+
     /** The day a person chose for an adjustment. */
     private function chosen(DbConnection $db, object $ledger, object $row, string $day): AccountingDate
     {
@@ -474,13 +500,15 @@ final class PeriodRegistry
         $date = PeriodQueries::postingDate($row);
         $missing = AccountingDates::fromArray(PeriodQueries::decode($row->dates))->missing(PeriodQueries::decode($row->required));
         $check = $date === null ? new PeriodCheck(Period::UNKNOWN) : $this->queries->check($db, $ledger, $date, true);
+        $asks = !$row->refuses_locked && $row->route === null;
+        $check = $date === null || !$asks || $missing !== [] || $row->rejection_open ? $check : $this->queries->answered($db, $ledger, $row, $date, $check);
         $day = ['posting_date' => $date?->date, 'time_zone' => $date?->timeZone];
         [$code, $findings] = match (true) {
             $missing !== [] => [self::DATE_MISSING, ['missing' => implode(', ', $missing)]],
             (bool) $row->rejection_open => [self::REFUSED, $day + ['refused_date' => $row->rejected_date, 'refusal' => $row->rejection, 'refused_at' => $row->rejected_at]],
             // Also after a decision: this report is newer, or the decision would have been refused.
             $check->locked() => [self::LOCKED, $day + ['locked_from' => $check->period?->from, 'locked_until' => $check->period?->until]],
-            !$check->open() && !$row->refuses_locked && $row->route === null => [self::UNKNOWN, $day + ['why' => $check->why]],
+            !$check->open() && $asks && $check->answer === null => [self::UNKNOWN, $day + ['why' => $check->why]],
             (bool) ($row->undecided ?? false) => [self::UNDONE, $day],
             PeriodQueries::held($row) => [self::HELD, []],
             default => [null, []],
@@ -488,7 +516,8 @@ final class PeriodRegistry
         $this->review($db, $row, $code === self::HELD ? null : $code, array_filter($findings, static fn ($v) => $v !== null));
 
         return $this->update($db, $row, ['status' => $code === null ? PostingRecord::READY : PostingRecord::WAITING, 'review_code' => $code, 'period' => self::json([
-            'state' => $check->state, 'why' => $check->why, 'period' => $check->period?->toArray(), 'checked_at' => $check->checkedAt, 'source' => $check->source])]);
+            'state' => $check->state, 'why' => $check->why, 'period' => $check->period?->toArray(), 'checked_at' => $check->checkedAt, 'source' => $check->source]
+            + ($check->answer === null ? [] : ['answer' => $check->answer]))]);
     }
 
     /** @param array<string, string> $findings */

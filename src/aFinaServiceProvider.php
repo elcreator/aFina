@@ -355,6 +355,7 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.periods', []),
         ));
         $this->app->singleton(Periods\PeriodRegistry::class, static fn ($app) => new Periods\PeriodRegistry($app->make(Periods\PeriodQueries::class)));
+        $this->app->bind(Periods\StandingAnswers::class, static fn ($app) => new Periods\StandingAnswers($app->make(Periods\PeriodRegistry::class)));
         $this->app->bind(Periods\AgentHoldNotices::class, static fn ($app) => new Periods\AgentHoldNotices(
             $app->make(Periods\AgentNoticeSetting::class),
             $app->make(Review\DigestMailer::class),

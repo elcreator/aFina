@@ -664,8 +664,8 @@ final class Questionnaires
     /**
      * Takes back the setting change an accepted answer made, as previewed by undoPreview(): a change in force is
      * reverted with `reverts`, a planned one is cancelled. Then the answer counts as undone, its advice record is
-     * withdrawn and the decision evidence withdraws the activation, all in one transaction. The same call again changes
-     * nothing; an undo that stopped after the setting changed is finished by calling it again.
+     * withdrawn and the decision evidence withdraws the confirmation and the activation, all in one transaction. The same
+     * call again changes nothing; an undo that stopped after the setting changed is finished by calling it again.
      *
      * @return array{status: string, mode: string, change: int, revert: ?int, duplicate: bool}
      * @throws QuestionnaireException EDITED_LATER, STALE, INVALID; SettingException from the settings history, nothing recorded then
@@ -706,10 +706,11 @@ final class Questionnaires
         $evidence = $this->evidence();
         // Read before the withdrawal is appended: it is of the same kind.
         $activation = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, DecisionEvidence::ACTIVATION);
+        $confirmation = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, DecisionEvidence::CONFIRMATION, self::ACCEPTED);
         $live = $this->liveConnection($row);
         $setting = $live === null ? [] : $evidence->settingOf((string) $answer->subject, $live);
 
-        return $this->db()->transaction(function (DbConnection $db) use ($row, $answer, $answerId, $change, $revert, $how, $actor, $reason, $evidence, $activation, $setting) {
+        return $this->db()->transaction(function (DbConnection $db) use ($row, $answer, $answerId, $change, $revert, $how, $actor, $reason, $evidence, $activation, $confirmation, $setting) {
             $current = $this->locked($db, (int) $row->id);
 
             if (($done = $this->undoneOf($answerId)) !== null) {
@@ -719,10 +720,17 @@ final class Questionnaires
             $withdrawn = $this->withdrawAdvice($row, $answer, $actor, $reason);
             $this->event($db, (int) $row->id, $answerId, self::UNDONE, (int) $current->revision, $actor, $reason,
                 ['change' => $change->id, 'revert' => $revert?->id, 'mode' => $how, 'advice' => $withdrawn ? 'withdrawn' : 'kept']);
-            $evidence->append($db, $this->scopeOf($row) + $setting + ['kind' => DecisionEvidence::ACTIVATION, 'outcome' => DecisionEvidence::WITHDRAWN,
-                'role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => (string) $answer->subject, 'reason' => $reason, 'change_id' => $revert?->id ?? $change->id,
-                'prior_id' => $activation, 'relation' => $activation === null ? null : DecisionEvidence::WITHDRAWS, 'source_type' => DecisionEvidence::SOURCE_ANSWER,
-                'source_id' => (string) $answer->id], DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':undone');
+            $common = $this->scopeOf($row) + $setting + ['outcome' => DecisionEvidence::WITHDRAWN, 'role' => DecisionEvidence::roleOf($actor), 'actor' => $actor,
+                'subject' => (string) $answer->subject, 'reason' => $reason, 'source_type' => DecisionEvidence::SOURCE_ANSWER, 'source_id' => (string) $answer->id];
+
+            // A change that landed after another review was never confirmed.
+            if ($confirmation !== null) {
+                $evidence->append($db, $common + ['kind' => DecisionEvidence::CONFIRMATION, 'prior_id' => $confirmation, 'relation' => DecisionEvidence::WITHDRAWS],
+                    DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':confirmation_undone');
+            }
+
+            $evidence->append($db, $common + ['kind' => DecisionEvidence::ACTIVATION, 'change_id' => $revert?->id ?? $change->id, 'prior_id' => $activation,
+                'relation' => $activation === null ? null : DecisionEvidence::WITHDRAWS], DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':undone');
 
             return ['status' => self::UNDONE, 'mode' => $how, 'change' => $change->id, 'revert' => $revert?->id, 'duplicate' => false];
         });
@@ -745,7 +753,8 @@ final class Questionnaires
         }
 
         $evidence = $this->evidence();
-        $basis = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, DecisionEvidence::CONFIRMATION);
+        // The acceptance itself, also when an undo withdrew it since.
+        $basis = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, DecisionEvidence::CONFIRMATION, self::ACCEPTED);
 
         return $this->db()->transaction(function (DbConnection $db) use ($row, $answer, $answerId, $actor, $reason, $evidence, $basis) {
             $current = $this->locked($db, (int) $row->id);
