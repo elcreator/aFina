@@ -22,7 +22,7 @@ beforeEach(function () {
     $this->app = afinaDocumentsWire(afinaManagerBoot());
     afinaDecisionSetup($this);
     /** The payloads published so far, without the ids and times every event has. */
-    $this->told = static fn (): array => array_map(static fn ($r) => array_diff_key((array) $r->event->payload, ['decision_id' => 1, 'decided_at' => 1]), afinaDecisionEvents());
+    $this->told = static fn (): array => array_map(static fn ($r) => array_diff_key((array) $r->event->payload, ['decision_id' => 1, 'decided_at' => 1]), afinaCorrectionDecidedEvents());
 });
 
 afterEach(function () {
@@ -30,13 +30,13 @@ afterEach(function () {
 });
 
 /** @return list<object> */
-function afinaDecisionEvents(): array
+function afinaCorrectionDecidedEvents(): array
 {
     return array_values(array_filter((new EventStore())->after(0), static fn ($r) => $r->event->event_type === CorrectionDecided::TYPE));
 }
 
 /** What every event about this correction has. */
-function afinaDecisionCommon(object $test, CorrectionRecord $correction, array $more): array
+function afinaCorrectionDecidedCommon(object $test, CorrectionRecord $correction, array $more): array
 {
     return ['correction_id' => $correction->id, 'correction_source' => 'efaktura', 'document_id' => $test->invoice, 'environment' => 'test', 'currency' => 'EUR', 'decided_by' => 'person'] + $more;
 }
@@ -48,7 +48,7 @@ it('tells how a person settled a credit: a refund, money outside aFina, or the d
     $two = $this->decisions->settleOutside($credit->id, 500, '2027-01-14', 'Statement 1', ($this->seen)($credit->id), 'manager:7');
     DB::table('afina_payments')->update(['captured_minor' => 10000]);
     $three = $this->decisions->applyToDocument($credit->id, ($this->seen)($credit->id), 'manager:7');
-    $common = afinaDecisionCommon($this, $credit, ['decision' => 'settle']);
+    $common = afinaCorrectionDecidedCommon($this, $credit, ['decision' => 'settle']);
 
     expect(($this->told)())->toEqual([
         $common + ['amount_minor' => 1000, 'settlement_id' => $one->id, 'settlement_kind' => Settlement::REFUND, 'refund_id' => $refund],
@@ -57,7 +57,7 @@ it('tells how a person settled a credit: a refund, money outside aFina, or the d
     ]);
 
     // The event, its row and history() are the same decision at the same moment.
-    $event = afinaDecisionEvents()[0]->event;
+    $event = afinaCorrectionDecidedEvents()[0]->event;
     $row = DB::table('afina_document_correction_decisions')->orderBy('id')->first();
 
     expect([$event->source, $event->source_entity_type, $event->source_entity_id, $event->payload['decision_id']])->toBe(['afina', 'document_correction', $credit->id, $row->uuid])
@@ -74,8 +74,8 @@ it('tells that a reserved correction was issued by hand, and that none is due', 
     $this->decisions->abandon($dropped->id, 'no_correction_due', ($this->seen)($dropped->id), 'manager:7');
 
     expect(($this->told)())->toEqual([
-        afinaDecisionCommon($this, $issued, ['decision' => 'record', 'amount_minor' => 2460, 'correcting_document_id' => $note]),
-        afinaDecisionCommon($this, $dropped, ['decision' => 'abandon', 'amount_minor' => 1230, 'reason_code' => 'no_correction_due']),
+        afinaCorrectionDecidedCommon($this, $issued, ['decision' => 'record', 'amount_minor' => 2460, 'correcting_document_id' => $note]),
+        afinaCorrectionDecidedCommon($this, $dropped, ['decision' => 'abandon', 'amount_minor' => 1230, 'reason_code' => 'no_correction_due']),
     ]);
 });
 
@@ -86,7 +86,7 @@ it('tells which correction took the money of a withdrawn one over, and what a re
     $new = $this->ledger->record(afinaDecisionCredit($this, 'cn-new', 2439, 561));
     $moved = $this->decisions->move($old->id, $held, $new->id, ($this->seen)($old->id), 'manager:7');
     $this->decisions->release($old->id, $held, ($this->seen)($old->id), 'manager:7');
-    $common = afinaDecisionCommon($this, $old, ['correcting_document_id' => $old->documentId, 'settlement_id' => $held, 'settlement_kind' => Settlement::REFUND, 'refund_id' => $refund]);
+    $common = afinaCorrectionDecidedCommon($this, $old, ['correcting_document_id' => $old->documentId, 'settlement_id' => $held, 'settlement_kind' => Settlement::REFUND, 'refund_id' => $refund]);
 
     expect(($this->told)())->toEqual([
         $common + ['decision' => 'move', 'amount_minor' => 3000, 'target_correction_id' => $new->id, 'target_settlement_id' => $moved->id],
@@ -110,7 +110,7 @@ it('carries nothing a person or package wrote, and only that an agent decided', 
 
     expect(array_column(($this->told)(), 'decided_by'))->toBe(['agent', 'person']);
 
-    foreach (afinaDecisionEvents() as $record) {
+    foreach (afinaCorrectionDecidedEvents() as $record) {
         expect(json_encode($record->event->toArray()))->not->toContain('Jana')->not->toContain('jana')->not->toContain('mcp:')->not->toContain('manager:')->not->toContain('statement 1')
             ->not->toContain('2027-01-14');
     }
@@ -122,7 +122,7 @@ it('publishes nothing for a decision sent again or refused', function () {
     $settle = fn (string $seen) => afinaDecisionRefused(fn () => $this->decisions->settleOutside($credit->id, 500, '2027-01-14', 'Statement 1', $seen, 'manager:7'));
 
     expect([$settle($seen), $settle($seen), $settle(($this->seen)($credit->id))])->toBe(['accepted', 'changed', 'already_recorded'])
-        ->and(afinaDecisionEvents())->toHaveCount(1);
+        ->and(afinaCorrectionDecidedEvents())->toHaveCount(1);
 });
 
 it('stores neither the decision nor what it changed when its event cannot be stored', function (Closure $decisions, string $error) {
@@ -132,12 +132,12 @@ it('stores neither the decision nor what it changed when its event cannot be sto
     expect(fn () => $failing->settleOutside($credit->id, 500, '2027-01-14', 'Statement 1', ($this->seen)($credit->id), 'manager:7'))->toThrow($error)
         ->and(($this->find)($credit->id)->settlements)->toBe([])
         ->and(DB::table('afina_document_correction_decisions')->count())->toBe(0)
-        ->and(afinaDecisionEvents())->toBe([]);
+        ->and(afinaCorrectionDecidedEvents())->toBe([]);
 
     // Nothing is left behind: the same form goes through afterwards.
     $this->decisions->settleOutside($credit->id, 500, '2027-01-14', 'Statement 1', ($this->seen)($credit->id), 'manager:7');
 
-    expect(afinaDecisionEvents())->toHaveCount(1);
+    expect(afinaCorrectionDecidedEvents())->toHaveCount(1);
 })->with([
     'the outbox fails' => [fn () => new CorrectionDecisions(publisher: new class implements EventPublisher {
         public function publish(IntegrationEvent $event): PublishResult
@@ -155,7 +155,7 @@ it('goes with the transaction around it', function () {
     $this->decisions->settleOutside($credit->id, 500, '2027-01-14', 'Statement 1', ($this->seen)($credit->id), 'manager:7');
     DB::rollBack();
 
-    expect(afinaDecisionEvents())->toBe([])->and(($this->find)($credit->id)->settlements)->toBe([]);
+    expect(afinaCorrectionDecidedEvents())->toBe([])->and(($this->find)($credit->id)->settlements)->toBe([]);
 });
 
 it('reaches the consumers of its type and of the environment of the document', function () {
