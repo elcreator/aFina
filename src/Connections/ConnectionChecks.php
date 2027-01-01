@@ -269,7 +269,11 @@ final class ConnectionChecks
             'message' => $message === '' ? null : $message] + $revisions;
         $streak = ['failures' => 0, 'first_failed_ts' => null, 'failed_ts' => null, 'refusals' => 0, 'refused_ts' => null];
 
-        if ($result === self::OK || $result === self::UNTESTABLE) {
+        if ($result === self::UNTESTABLE && (int) $row->failures > 0 && self::sameRevisions($row, $about)) {
+            // Nothing was learned, so the failures before it still stand.
+            $streak = [];
+            $values['next_ts'] = $now + (self::PAUSES[(int) $row->failures] ?? self::DAY);
+        } elseif ($result === self::OK || $result === self::UNTESTABLE) {
             // A little early, so connections tested together do not stay together.
             $values['next_ts'] = $now + $days * self::DAY - random_int(0, intdiv($days * self::DAY, 10));
 

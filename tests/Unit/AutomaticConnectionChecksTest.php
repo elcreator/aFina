@@ -193,6 +193,39 @@ it('keeps no status a package sets during the test, and takes needs_reauth for a
     expect($this->repo->get($this->id)->status())->toBe('needs_reauth');
 });
 
+it('never undoes a pause made during the test, whatever the package sets or stores', function (string $status, Closure $package) {
+    $before = ($this->row)()->checked_ts;
+    FakeConnector::$during = function ($c) use ($status, $package) {
+        $this->app['db']->table('afina_connections')->where('id', $c->id())->update(['status' => $status]);
+        $package->call($this, $c);
+    };
+    ($this->tries)(1);
+
+    expect(FakeConnector::$calls)->toBe(1)
+        ->and($this->repo->get($this->id)->status())->toBe($status)
+        ->and(($this->row)()->checked_ts)->toBe($before);
+})->with(['paused', 'disabled'])->with([
+    'refused login' => [fn ($c) => $this->repo->transitionStatus($c->id(), 'needs_reauth', 'invalid_grant')],
+    'works again' => [fn ($c) => $this->repo->transitionStatus($c->id(), 'active')],
+    'stored settings' => [fn ($c) => $this->repo->upsert(new ConnectionChange($c->provider(), $c->type(), $c->environment(), $c->accountKey(), $c->status(), $c->config(), $c->configRevision()))],
+]);
+
+it('keeps a warning while the connection cannot be tested', function () {
+    FakeConnector::$health = ['status' => 'needs_reauth'];
+    ($this->tries)(2);
+    $warned = ($this->view)()['warning'];
+    expect($warned['code'])->toBe('refused');
+
+    $asked = $this->repo->get($this->id);
+    $token = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+    Carbon::setTestNow(Carbon::now()->addHours(6));
+    $this->checks->finish($token, $asked, new ConnectionCheck('error', 'No package.', [], false), false);
+
+    expect(($this->row)())->result->toBe('untestable')->refusals->toEqual(2)
+        ->and((int) ($this->row)()->next_ts)->toBe(Carbon::now()->getTimestamp() + 21600)
+        ->and(($this->view)()['warning'])->toBe($warned);
+});
+
 it('lets a check leave error for its own process only, whatever it stores meanwhile', function () {
     FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
     afinaConnections()->test($this->id);

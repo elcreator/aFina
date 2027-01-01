@@ -204,7 +204,7 @@ the package itself sets during such a test, such as `needs_reauth` after a refus
 A check that takes a connection out of `error` before it asks the service sees the new status in its own process only; the stored one stays `error` until the test worked.
 
 - A failed test is repeated after 1 hour, then 6 hours, then daily, until one works.
-- *Not reachable since* appears after at least 3 failed tries over at least 3 days. *Login refused since* appears after a second refusal at least an hour after the first. One success ends both.
+- *Not reachable since* appears after at least 3 failed tries over at least 3 days. *Login refused since* appears after a second refusal at least an hour after the first. One success ends both; a test that could not be made leaves them as they are.
 - A success moves a connection in `error` to the status a test by hand would give it. Other statuses stay.
 - An outcome is thrown away when the settings or the secrets changed, the connection was paused, disabled or deleted, or someone tested it by hand meanwhile. The next try is then an hour later.
 - While the provider limits the rate (`throttled_until`), the test waits for the end of the limit.
