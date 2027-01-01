@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: *Edit* of a connection shows its webhook address with a *Copy* button as soon as the connection exists, for payment providers and connectors that receive webhooks.
+  While the address of the site is unknown, it names the setting to fill in (`scommerce.site_url`) instead. aFina still registers no webhook at a service.
+- Added for packages: a payment provider or a connector's webhook verifier that implements `Webhooks\NamesWebhookEvents` has its events listed next to that address. A
+  package with a webhook route of its own implements `Connections\WebhookConnectionSource`.
 - Added: the Reviews tab lists payments that were counted from a paid status alone, and a person with `afina_manage` and `afina_capture`
   [confirms](docs/scommerce-adapter.md#checking-earlier-captures) one at a time that it agrees with the bank. Nothing in Finance changes. One that is not right stays in the list;
   aFina cannot correct it yet. An agent only reads the list (`earlier_captures` of `afina.review.list`). No migration.

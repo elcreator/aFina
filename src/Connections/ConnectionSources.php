@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Connections;
 
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Webhooks\WebhookEndpoint;
 
 /** The registered {@see ConnectionSource}s; the first that declares a provider answers for it. */
 final class ConnectionSources
@@ -144,6 +145,18 @@ final class ConnectionSources
         }
 
         return $out;
+    }
+
+    /** Where the answering source receives the connection's webhooks (WebhookConnectionSource); null without one or when it fails. */
+    public function webhookEndpoint(Connection $connection): ?WebhookEndpoint
+    {
+        $source = $this->find($connection->provider())[0];
+
+        try {
+            return $source instanceof WebhookConnectionSource ? $source->webhookEndpoint($connection) : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /** An https address without credentials in it; nothing a browser would run or a reader would mistake. */

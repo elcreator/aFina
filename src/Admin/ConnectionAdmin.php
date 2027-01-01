@@ -18,6 +18,7 @@ use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Support\Label;
+use Elcreator\aFina\Webhooks\WebhookEndpoints;
 use Illuminate\Container\Container;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -63,7 +64,7 @@ final class ConnectionAdmin
 
     /**
      * One connection for its edit form: the declared public settings with their values, and per
-     * secret only whether one is stored. Needs afina_manage.
+     * secret only whether one is stored; and the webhook address to enter at the service. Needs afina_manage.
      *
      * @param array<string, mixed> $a
      */
@@ -90,7 +91,8 @@ final class ConnectionAdmin
         $redirect = $oauth === true ? $this->call(fn (ConnectionManager $m) => $m->oauthRedirectHash($connection->id())) : null;
 
         return ['connection' => $this->view($connection), 'provider' => $schema === null ? null : $this->schemaView($schema), 'fields' => $fields]
-            + ['oauth' => $oauth === null ? null : ['connected' => $oauth, 'redirect_hash' => $redirect]];
+            + ['oauth' => $oauth === null ? null : ['connected' => $oauth, 'redirect_hash' => $redirect]]
+            + ['webhook' => $this->app->bound(WebhookEndpoints::class) ? $this->app->make(WebhookEndpoints::class)->of($connection) : null];
     }
 
     /**

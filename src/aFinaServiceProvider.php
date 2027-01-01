@@ -81,6 +81,7 @@ use Elcreator\aFina\Webhooks\ConnectorWebhookIntake;
 use Elcreator\aFina\Webhooks\QueuedWebhookHandoff;
 use Elcreator\aFina\Webhooks\SynchronousWebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookController;
+use Elcreator\aFina\Webhooks\WebhookEndpoints;
 use Elcreator\aFina\Webhooks\WebhookUrls;
 use Elcreator\aFina\Webhooks\WebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookJobHandler;
@@ -441,6 +442,7 @@ class aFinaServiceProvider extends ServiceProvider
 
             return $configured !== '' ? $configured : (function_exists('evo') ? (string) evo()->getConfig('site_url') : '');
         }));
+        $this->app->singleton(WebhookEndpoints::class);
         $this->app->bind(WebhookController::class, static fn ($app) => new WebhookController(
             $app->make(ConnectorWebhookIntake::class),
             (int) $app['config']->get('cms.settings.' . self::NAME . '.webhooks.max_seconds', 20),

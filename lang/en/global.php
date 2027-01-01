@@ -366,6 +366,11 @@ return [
     'ui_connection_choice_unlisted' => 'not in the provider\'s list',
     'ui_connection_secret_stored' => 'Stored; leave empty to keep it',
     'ui_connection_secret_missing' => 'Not set',
+    'ui_connection_webhook' => 'Webhook',
+    'ui_connection_webhook_address' => 'Webhook address',
+    'ui_connection_webhook_note' => 'Enter this address at the service as the webhook (notification) address of this connection, unless the guide of the package says that it does so by itself. aFina registers nothing there. If the address does not start with the public address of your site, set :setting.',
+    'ui_connection_webhook_no_site' => 'aFina cannot show the webhook address, because it does not know the address of your site. Set :setting to the full address, such as https://shop.example.',
+    'ui_connection_webhook_events' => 'Subscribe the webhook to these events:',
     // Connecting with OAuth (packages that declare an OAuth profile).
     'ui_oauth_title' => 'Connect with OAuth',
     'ui_oauth_connected' => 'Connected: aFina holds an authorization for this connection and renews its access token by itself.',

@@ -108,7 +108,8 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
    `active` with `has_credentials: true` in the right environment (test or live).
 2. `needs_reauth`, `degraded` or no credentials: the owner enters new credentials
    (Modules > aFina > Connections > Edit) and checks the webhook URL and secret in
-   the provider's dashboard. You never see the secret. `status_reason` says why the
+   the provider's dashboard; that page shows the right URL to copy and, for some
+   providers, the events to subscribe to. You never see the secret. `status_reason` says why the
    connector changed the status (such as `invalid_grant`); a `throttled_until`
    in the future means the provider rate-limits the account until then, and
    nothing needs fixing. `afina.connection.test` then checks the connection

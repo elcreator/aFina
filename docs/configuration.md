@@ -232,7 +232,7 @@ Needs sCommerce itself. See [sCommerce adapter](scommerce-adapter.md).
 | `scommerce.enabled` | config file | `true` | Registers the adapter. |
 | `scommerce.return_urls.success` | config file | empty | Where a hosted payment page sends the customer back after paying. `{identifier}` becomes the order identifier. |
 | `scommerce.return_urls.cancel` | config file | empty | The same after a cancel. |
-| `scommerce.site_url` | config file | empty | Absolute site URL the paths are resolved against. Empty: the CMS `site_url`. |
+| `scommerce.site_url` | config file | empty | Absolute site URL the paths are resolved against. Empty: the CMS `site_url`. The [webhook address](connections.md#creating-connections) of a connection starts with it too. |
 | `scommerce.shop_payments` | config file | `true` | Payments sCommerce records itself reach the connectors as `PaymentCaptured`. See [Payments the shop takes itself](scommerce-adapter.md#payments-the-shop-takes-itself). |
 | `scommerce.paid_status` | config file | `review` | An order marked paid without a recorded receipt: `review` waits for a person to say how and when the money came; `capture` counts it at once with the order's method, for a person to [check later](scommerce-adapter.md#checking-earlier-captures). See [A paid status](scommerce-adapter.md#a-paid-status). |
 | `scommerce.manual_methods` | config file | `cash`, `card`, `cheque` | Methods a manager can choose for money received on an order, besides the shop's own: codes, or code => label. See [Choosing how it was paid](scommerce-adapter.md#payments-the-shop-takes-itself). |
