@@ -441,7 +441,7 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
         'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillRetryFailed' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
         'refundRequestApprove' => 'post', 'paymentCancel' => 'post', 'paymentLookUp' => 'post', 'paymentCheck' => 'post', 'externalMoneyReport' => 'post', 'refundRequestReject' => 'post', 'deadlineWaive' => 'post', 'correctionSettle' => 'post', 'correctionRecord' => 'post', 'correctionAbandon' => 'post', 'correctionMove' => 'post', 'correctionRelease' => 'post', 'adviceRecord' => 'post',
         'questionsDraft' => 'post', 'questionsEdit' => 'post', 'questionsShare' => 'post', 'questionsRevoke' => 'post', 'questionsPrint' => 'post', 'questionsOffline' => 'post',
-        'questionsAccept' => 'post', 'questionsReject' => 'post',
+        'questionsAccept' => 'post', 'questionsReject' => 'post', 'questionsUndo' => 'post', 'questionsDisagree' => 'post',
         'obligationFulfil' => 'post', 'obligationReopen' => 'post',
         'reviewResolve' => 'post',
         'reviewDismiss' => 'post',
