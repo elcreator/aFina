@@ -186,3 +186,11 @@ it('reaches the consumers of its type and of the environment of the document', f
 
     expect(DB::table('afina_deliveries')->pluck('consumer_id')->all())->toBe(['tests/test']);
 });
+
+it('decides as before in code that uses the class without the service provider of aFina', function () {
+    $credit = $this->ledger->record(afinaDecisionCredit($this, 'cn-1', 4000, 920));
+    $this->app->offsetUnset(EventPublisher::class);
+    (new CorrectionDecisions())->settleOutside($credit->id, 500, '2027-01-14', 'Statement 1', ($this->seen)($credit->id), 'manager:7');
+
+    expect(($this->find)($credit->id)->settledMinor())->toBe(500)->and(afinaCorrectionDecidedEvents())->toBe([]);
+});
