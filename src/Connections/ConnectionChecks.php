@@ -113,10 +113,10 @@ final class ConnectionChecks
             ->update(['claim_token' => $token, 'next_ts' => Carbon::now()->getTimestamp() + self::LEASE]) === 1 ? $token : null;
     }
 
-    /** Moves a due test, such as to the end of a rate limit. */
-    public function postpone(string $id, int $next, int $until): void
+    /** Gives a claimed connection back untested: to the end of its rate limit, or an hour later. */
+    public function release(string $token, ?int $until = null): void
     {
-        $this->table()->where('connection_id', $id)->where('next_ts', $next)->update(['next_ts' => $until, 'claim_token' => null]);
+        $this->table()->where('claim_token', $token)->update(['claim_token' => null, 'next_ts' => $until ?? Carbon::now()->getTimestamp() + self::HOUR]);
     }
 
     /**
@@ -141,7 +141,7 @@ final class ConnectionChecks
                 if (!in_array($current->status(), self::TESTED, true) || $current->configRevision() !== $asked->configRevision()
                     || $current->credentialsRevision() !== $asked->credentialsRevision()) {
                     // Not at once: a check that stores something in the settings each time would be asked without end.
-                    $this->table()->where('connection_id', $asked->id())->update(['claim_token' => null, 'next_ts' => Carbon::now()->getTimestamp() + self::HOUR]);
+                    $this->release($token);
 
                     return null;
                 }
