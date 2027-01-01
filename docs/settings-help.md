@@ -106,7 +106,8 @@ as a value or a default. Each example says that its numbers are made up.
 
 `Guidance\TaxSplit` computes them in whole minor units: the net part of a price with tax is the price divided by
 (1 + rate / 100), rounded to the smallest unit of the currency with halves away from zero, and the tax is the rest. This is
-the formula and the rounding of the sCommerce checkout for prices with tax. sCommerce itself rounds to two decimal places in every currency,
+the formula and the rounding of the sCommerce checkout for prices with tax. On PHP 8.4 or newer sCommerce rounds
+a few exact halves down, so its net can be one cent lower. sCommerce itself rounds to two decimal places in every currency,
 so its amounts can differ from an example in a currency with none or three. What is left after a refund is subtracted, so
 the parts add up to the sale.
 
