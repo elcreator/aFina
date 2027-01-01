@@ -317,7 +317,7 @@ it('lists the ids and labels a question may be about to an account that only man
         ->and(($this->agent)(AdviceAskTool::class, ['action' => 'subjects'], 9, [Permissions::VIEW])['ok'])->toBeFalse();
 
     // Without the checks an empty list is no "nothing to ask".
-    DB::table('afina_setup_results')->where('check_key', 'decisions')->delete();
+    DB::table('afina_setup_results')->delete();
     $unchecked = $manager(AdviceAskTool::class, ['action' => 'subjects'])['data'];
     expect($unchecked['known'])->toBeFalse()->and($unchecked['connections'])->toBe([]);
 });
