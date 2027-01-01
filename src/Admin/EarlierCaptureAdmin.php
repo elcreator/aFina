@@ -8,6 +8,7 @@ use Elcreator\aFina\SCommerce\Payments\EarlierCaptures;
 use Elcreator\aFina\SCommerce\Payments\ManualMoney;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Container\Container;
+use Illuminate\Support\Facades\Schema;
 use Psr\Log\LoggerInterface;
 
 /** Payments counted from a paid status alone, in the Reviews tab. Only a person confirms one; an agent reads the list. */
@@ -29,13 +30,14 @@ final class EarlierCaptureAdmin
 
     /**
      * @param int $after the cursor `next` of the page before
-     * @return array{rows: list<array<string, mixed>>, next: int|null, after: int}|null see ManualMoney::earlier(); null on a site without shop payments
+     * @return array{rows: list<array<string, mixed>>, next: int|null, after: int}|null see ManualMoney::earlier(); null on a site without shop payments or their tables
      */
     public function list(int $after = 0): ?array
     {
         $this->access->require(Permissions::VIEW);
 
-        if (!$this->app->bound(ManualMoney::class)) {
+        // During an installation the packages are there before their tables; the other reviews stay readable.
+        if (!$this->app->bound(ManualMoney::class) || array_filter(['afina_payments', 'afina_transactions', 's_order_payments'], static fn (string $table) => !Schema::hasTable($table)) !== []) {
             return null;
         }
 

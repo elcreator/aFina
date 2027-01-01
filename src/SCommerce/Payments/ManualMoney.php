@@ -330,7 +330,7 @@ final class ManualMoney
      * oldest first, read-only: what an accountant compares with the bank. EarlierCaptures confirms one. Reads at most 500 captures a call.
      *
      * @return array{rows: list<array{payment: string, order: string, ledger_row: int, amount: string, method: string, captured_at: string, zone: string, zone_from: string|null, environment: string, held_minor: int, holds: string}>, next: int|null}
-     *         captured_at: the local time of `zone`, the time zone kept with the payment
+     *         captured_at: when the capture happened, as connectors were told, in the local time of `zone`, the time zone kept with the payment
      *         next: the cursor of the following page, null at the end
      */
     public function earlier(int $limit = 50, int $after = 0): array
@@ -342,6 +342,8 @@ final class ManualMoney
         $decided = $this->installed() ? DB::table(self::TABLE)->where('kind', '!=', self::REFUND)->whereIn('payment_uuid', $payments->pluck('uuid')->all())->pluck('payment_uuid')->all() : [];
         $rows = DB::table('s_order_payments')->whereIn('id', $payments->map(static fn ($p) => (int) substr((string) $p->remote_payment_id, 7))->all())
             ->get(['id', 'provider', 'metadata'])->keyBy('id');
+        // The time the capture was told with: the payment itself may have been recorded later.
+        $captures = DB::table('afina_transactions')->where('type', FactKind::CAPTURE->value)->whereIn('payment_id', $payments->pluck('id')->all())->orderByDesc('id')->pluck('occurred_at', 'payment_id');
         $found = [];
         $last = null;
 
@@ -352,9 +354,10 @@ final class ManualMoney
             if ($row !== null && !in_array($payment->uuid, $decided, true) && self::flagged($row)) {
                 $held = max(0, (int) $payment->captured_minor - (int) $payment->refunded_minor);
                 $zone = EventTime::zoneOf($payment);
+                $at = ($captures[$payment->id] ?? null) === null ? EventTime::told($payment, 'created_at') : new \DateTimeImmutable((string) $captures[$payment->id], new \DateTimeZone('UTC'));
                 $found[] = ['payment' => (string) $payment->uuid, 'order' => (string) $payment->order_local_id, 'ledger_row' => (int) $row->id,
                     'amount' => (new Money((int) $payment->amount_minor, (string) $payment->currency))->toDecimalString() . ' ' . $payment->currency,
-                    'method' => (string) $payment->method_code, 'captured_at' => (string) EventTime::told($payment, 'created_at')?->setTimezone(new \DateTimeZone($zone))->format('Y-m-d H:i:s'),
+                    'method' => (string) $payment->method_code, 'captured_at' => (string) $at?->setTimezone(new \DateTimeZone($zone))->format('Y-m-d H:i:s'),
                     'zone' => $zone, 'zone_from' => ($payment->day_zone_from ?? null) === null ? null : (string) $payment->day_zone_from,
                     'environment' => (string) $payment->environment, 'held_minor' => $held, 'holds' => (new Money($held, (string) $payment->currency))->toDecimalString() . ' ' . $payment->currency];
             }

@@ -296,6 +296,28 @@ it('blanks what people wrote about the money of an order when its data is erased
         ->and($this->money->earlier()['rows'])->toBe([]);
 })->with(['by order' => false, 'by e-mail' => true]);
 
+it('shows the day the money was counted for, not the day aFina got to it', function () {
+    Carbon::setTestNow('2027-01-19 23:50:00');
+    $order = FakeOrder::query()->create(['uuid' => 'late', 'identifier' => 'late', 'user_info' => [], 'payment_info' => [], 'cost' => '49.90', 'currency' => 'EUR', 'meta' => ['integration' => ['environment' => 'live']]]);
+    $id = (int) (new PaymentFlow())->record($order, new LedgerEntry('manual', 'captured', 49.90, 'EUR', 'manual', null, null, ['admin_override' => ['manager_user_id' => 5]]))->payment->id;
+    DB::table('s_order_payments')->where('id', $id)->update(['created_at' => '2027-01-19 23:50:00', 'updated_at' => '2027-01-19 23:50:00', 'captured_at' => '2027-01-19 23:50:00']);
+    Carbon::setTestNow('2027-01-20 00:20:00');
+    $this->app->make(ShopPayments::class)->reported($id, true);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+
+    expect(DB::table('afina_transactions')->sole()->occurred_at)->toStartWith('2027-01-19 23:50:00')
+        ->and($this->money->earlier()['rows'][0]['captured_at'])->toBe('2027-01-19 23:50:00')
+        ->and((string) afinaManagerGet(['tab' => 'reviews'])->getContent())->toContain('2027-01-19 23:50:00')->not->toContain('2027-01-20 00:20:00');
+});
+
+it('leaves the other reviews readable while a table of the payments is missing', function (string $table) {
+    afinaEarlierPaid();
+    Schema::drop($table);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+
+    expect((new Operations($this->app, Access::current(Access::MANAGER)))->earlierCaptureAdmin()->page())->toBeNull();
+})->with(['afina_payments', 'afina_transactions', 's_order_payments']);
+
 it('lists them without a decision until the migration has run', function () {
     $payment = afinaEarlierPaid();
     Schema::drop(ManualMoney::TABLE);

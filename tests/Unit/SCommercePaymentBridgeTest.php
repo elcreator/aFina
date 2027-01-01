@@ -2451,6 +2451,7 @@ it('lists captures counted from a paid status earlier, a bounded page at a time 
     $second = afinaPaidFlagRow(afinaBridgeOrder(), 'bulk');
     $money = $this->app->make(ManualMoney::class);
     DB::table('afina_payments')->update(['created_ts' => 1798759800, 'day_zone' => 'Europe/Bratislava', 'day_zone_from' => 'recorded']);
+    DB::table('afina_transactions')->where('type', 'capture')->update(['occurred_at' => '2026-12-31 23:30:00.000']);
     $page = $money->earlier(1);
     $rest = $money->earlier(50, (int) $page['next']);
 
