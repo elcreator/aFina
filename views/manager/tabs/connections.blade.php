@@ -29,6 +29,7 @@
                 <td>{{ $c['account'] }}</td>
                 <td><span class="af-badge {{ $statusBadge[$c['status']] ?? '' }}">{{ $c['status'] }}</span>
                     @if(($c['last_check']['message'] ?? '') !== '')<div class="af-small af-muted">{{ $c['last_check']['message'] }}</div>@endif
+                    @include('aFina::manager.partials.connection-tests', ['tests' => $c['tests'] ?? null])
                     @if(($c['status_reason'] ?? null) !== null)<div class="af-small">{{ $ui->t('ui_status_reason', ['reason' => $c['status_reason']]) }}</div>@endif
                     @if(($c['status_changed_at'] ?? null) !== null)<div class="af-small af-muted">{{ $ui->t('ui_status_changed_at', ['time' => $ui->time($c['status_changed_at'])]) }}</div>@endif
                     @if(($c['throttled_until'] ?? null) !== null)<div class="af-small"><span class="af-badge is-warn">{{ $ui->t('ui_throttled_until', ['time' => $ui->time($c['throttled_until'])]) }}</span></div>@endif
@@ -61,6 +62,7 @@
                     @elseif(!$ec['last_check']['checked'])<div class="af-small af-muted">{{ $ui->t('ui_connection_not_checked') }}</div>@endif
                 @endif
             </p>
+            @include('aFina::manager.partials.connection-tests', ['tests' => $ec['tests'] ?? null])
             @if(($ec['last_check']['checks'] ?? []) !== [])
                 <h3>{{ $ui->t('ui_connection_check_details') }}</h3>
                 <dl class="af-small">

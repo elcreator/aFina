@@ -179,6 +179,7 @@ aFina adds these commands to the CMS scheduler, each every minute without overla
 | `afina:periods:notices` | always | mails that an adjustment an agent decided is held, when an address for it is set (see [Decided by agents](accounting-periods.md#decided-by-agents)) |
 | `afina:buyer-mails:send` | always | sends the [e-mails to buyers](integration/buyer-mail.md) that are due, when they are turned on, and hands lost ones to Reviews |
 | `afina:settings:activate` | always | applies planned changes of settings that are due, records settings changed outside aFina (see [Versions of accounting settings](settings-history.md)) and what changed since each [approved settings profile](setting-profiles.md) |
+| `afina:connections:check` | always, every 5 minutes | tests the connections whose [automatic test](connections.md#automatic-tests) is due, at most `--limit` (10) in a run and none begun after `--seconds` (60); says how many are still due |
 | `afina:webhooks:purge-bodies` | always, hourly | drops stored connector webhook bodies older than `webhooks.body_retention_hours` |
 
 Run by hand, for those who keep guidance: `php artisan afina:guidance:report` lists guidance that is overdue, withdrawn or

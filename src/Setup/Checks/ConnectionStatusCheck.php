@@ -4,7 +4,7 @@ namespace Elcreator\aFina\Setup\Checks;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
-use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Setup\SetupBasis;
 use Elcreator\aFina\Setup\SetupResult;
@@ -32,7 +32,8 @@ final class ConnectionStatusCheck extends ConnectionKernelCheck
     {
         $findings = [];
         $edit = self::edit($connection);
-        $check = $this->app->make(ConnectionRepository::class)->lastCheck($connection->id());
+        $checks = $this->app->make(ConnectionChecks::class);
+        $check = $checks->evidence($connection);
         $at = is_string($check['checked_at'] ?? null) ? Carbon::parse($check['checked_at']) : null;
 
         if ($connection->hasCredentials() && in_array(Crypt::source(), ['missing', 'unreadable', 'invalid'], true)) {
@@ -56,6 +57,11 @@ final class ConnectionStatusCheck extends ConnectionKernelCheck
                 default => null,
             };
             $code === null || $findings[] = $this->unknown($code, ['days' => $days], $edit);
+        }
+
+        // Nothing is stopped for it: the connection goes on and is tried again.
+        if (($warning = $checks->view($connection)['warning'] ?? null) !== null) {
+            $findings[] = $this->finding(SetupStatus::ATTENTION, 'connection_' . $warning['code'], true, [], $edit);
         }
 
         return SetupResult::of($findings, 'aFina::setup.ok_connection', $at, [], $at === null ? SetupBasis::LOCAL : self::basis($connection));

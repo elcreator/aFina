@@ -36,6 +36,14 @@ final class ConnectionRepository
     /** ... and by provider, account key and environment. */
     private const ACCOUNT_ROWS_BY_SCOPE = ['afina_facts', 'afina_event_aliases'];
 
+    /**
+     * The connection an automatic test is asking about in this process, see observing(). Static, as a package may
+     * hold a repository of its own.
+     *
+     * @var array{id: string, refused: bool, moved: ?array{from: array<string, mixed>, to: array<string, mixed>}}|null
+     */
+    private static ?array $observed = null;
+
     /** @param ?SettingRecorder $recorder keeps the versions of the settings; null keeps none */
     public function __construct(private Crypt $crypt, private ?SettingRecorder $recorder = null)
     {
@@ -228,6 +236,12 @@ final class ConnectionRepository
         }
 
         return $this->withLock($id, function (Connection $connection) use ($id, $to, $reason, $expectFrom) {
+            $observed = self::$observed !== null && self::$observed['id'] === $id && in_array($to, ConnectionCheck::RESULTS, true);
+
+            if ($observed && $to === 'needs_reauth') {
+                self::$observed['refused'] = true;
+            }
+
             if ($connection->status() === $to) {
                 return $connection;
             }
@@ -236,10 +250,62 @@ final class ConnectionRepository
                 throw new StatusTransitionException($id, $connection->status(), $to, array_values($expectFrom));
             }
 
+            if ($observed && in_array($connection->status(), ConnectionCheck::RESULTS, true)) {
+                // Only out of `error`, which some checks leave before they ask the service.
+                if ($connection->status() !== 'error' || !in_array($to, ['active', 'degraded'], true)) {
+                    return $connection;
+                }
+
+                $from = $this->statusColumns($id);
+                $this->moveStatus($id, $to, $reason);
+                self::$observed['moved'] = ['from' => $from, 'to' => $this->statusColumns($id)];
+
+                return $this->get($id);
+            }
+
             $this->moveStatus($id, $to, $reason);
 
             return $this->get($id);
         });
+    }
+
+    /**
+     * Runs the check of a package for an automatic test, which must never stop a connection: a status the package sets
+     * from within it (an OAuth refresh that was refused, a check that reports by itself) is not kept. A connection
+     * in `error` may leave it while it is asked and is put back, unless someone else tested or changed it meanwhile.
+     *
+     * @template T
+     * @param callable(): T $check
+     * @return array{T, bool} its answer, and whether the package asked for `needs_reauth`
+     */
+    public function observing(Connection $connection, callable $check): array
+    {
+        $outer = self::$observed;
+        self::$observed = ['id' => $connection->id(), 'refused' => false, 'moved' => null];
+
+        try {
+            return [$check(), self::$observed['refused']];
+        } finally {
+            $moved = self::$observed['moved'];
+            self::$observed = $outer;
+
+            if ($moved !== null) {
+                $this->db()->transaction(function (DbConnection $db) use ($connection, $moved): void {
+                    $db->table(self::TABLE)->where('id', $connection->id())->lockForUpdate()->first(['id']);
+
+                    if ($this->statusColumns($connection->id()) === $moved['to']) {
+                        unset($moved['from']['health']);
+                        $db->table(self::TABLE)->where('id', $connection->id())->update($moved['from']);
+                    }
+                });
+            }
+        }
+    }
+
+    /** @return array<string, mixed> the status as stored, and the last recorded check, by which a test by hand shows */
+    private function statusColumns(string $id): array
+    {
+        return (array) $this->db()->table(self::TABLE)->where('id', $id)->first(['status', 'status_reason', 'status_changed_at', 'health']);
     }
 
     /** Status, scrubbed reason and time of change in one write; the caller holds the row lock. */
@@ -594,6 +660,11 @@ final class ConnectionRepository
 
             $this->recordSettings($connection, $this->settingState($connection), new SettingState(null, $connection->configRevision()), $decision);
             $this->db()->table('afina_checkpoints')->where('connection_id', $id)->delete();
+
+            if ($this->db()->getSchemaBuilder()->hasTable(ConnectionChecks::TABLE)) {
+                $this->db()->table(ConnectionChecks::TABLE)->where('connection_id', $id)->delete();
+            }
+
             $this->db()->table(self::TABLE)->where('id', $id)->delete();
         });
     }

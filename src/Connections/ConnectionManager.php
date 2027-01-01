@@ -34,8 +34,10 @@ final class ConnectionManager
         private ?SubscriptionRegistry $subscriptions = null,
         private ?DeliveryOperations $deliveries = null,
         private ?LoggerInterface $logger = null,
+        private ?ConnectionChecks $checks = null,
     ) {
         $this->logger ??= new NullLogger();
+        $this->checks ??= new ConnectionChecks($connections);
     }
 
     /** @return list<ConnectionSchema> */
@@ -518,7 +520,7 @@ final class ConnectionManager
     {
         // Credentials replaced during the check make its outcome say nothing about the ones stored now: once more with those.
         for ($attempt = 1; ; $attempt++) {
-            $connection = $this->get($id);
+            $asked = $connection = $this->get($id);
             [$check, $missing] = $this->observe($connection, $actorId);
             $checked = $connection->credentialsRevision();
             $connection = $this->connections->recordCheck($id, $check->toArray()
@@ -526,6 +528,8 @@ final class ConnectionManager
                 + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $checked], $check->status);
 
             if ($connection->credentialsRevision() === $checked) {
+                $this->checks->byHand($asked, $check);
+
                 return new ConnectionSaved($connection, $check, $missing);
             }
 
@@ -536,6 +540,21 @@ final class ConnectionManager
                     'The credentials were changed during the check, so its outcome was not kept. Check the connection again.', [], false), $missing);
             }
         }
+    }
+
+    /**
+     * Asks the service as test() does and records nothing: the automatic test, after which the connection has the
+     * status it had before, whatever its package reported meanwhile.
+     *
+     * @return array{ConnectionCheck, bool} the outcome, and whether the package reported the login as refused
+     */
+    public function probe(Connection $connection): array
+    {
+        if ($this->sources->schema($connection->provider()) === null) {
+            return [new ConnectionCheck('error', "No installed package offers connections of the provider {$connection->provider()}.", [], false), false];
+        }
+
+        return $this->connections->observing($connection, fn () => $this->observe($connection, null)[0]);
     }
 
     /** @return array{ConnectionCheck, list<string>} the outcome of a check and the required settings or secrets not stored; nothing is recorded */

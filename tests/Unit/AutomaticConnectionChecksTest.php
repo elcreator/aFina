@@ -1,0 +1,479 @@
+<?php
+
+use AfinaTests\Connections\FakeConnector;
+use Carbon\Carbon;
+use Elcreator\aFina\Admin\ConnectionAdmin;
+use Elcreator\aFina\Connections\AbstractConnectionSource;
+use Elcreator\aFina\Connections\AutomaticChecks;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionChecks;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
+use Elcreator\aFina\Setup\Checks\ConnectionStatusCheck;
+use Elcreator\aFina\Setup\SetupScope;
+use Elcreator\aFina\Setup\SetupState;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+require_once dirname(__DIR__) . '/connections.php';
+require_once dirname(__DIR__) . '/finance.php';
+require_once dirname(__DIR__) . '/setup.php';
+
+const AFINA_CHECK_START = '2027-02-10 10:00:00';
+
+beforeEach(function () {
+    $this->app = afinaConnectionsBoot();
+    Carbon::setTestNow(AFINA_CHECK_START);
+    $this->id = afinaFakeConnection()->id();
+    $this->repo = $this->app->make(ConnectionRepository::class);
+    $this->checks = $this->app->make(ConnectionChecks::class);
+    $this->run = fn (int $limit = 10, int $seconds = 60) => $this->app->make(AutomaticChecks::class)->run($limit, $seconds);
+    $this->row = fn (?string $id = null) => DB::table('afina_connection_checks')->where('connection_id', $id ?? $this->id)->first();
+    $this->due = function (?string $id = null) {
+        DB::table('afina_connection_checks')->where('connection_id', $id ?? $this->id)->update(['next_ts' => Carbon::now()->getTimestamp()]);
+    };
+    $this->view = fn () => $this->checks->view($this->repo->get($this->id));
+    $this->setup = fn () => (new ConnectionStatusCheck($this->app))->run(SetupScope::connection($this->repo->get($this->id)));
+    $this->codes = fn () => array_map(static fn ($f) => $f->code, ($this->setup)()->findings);
+    // Runs at the stored times of the next $tries tests.
+    $this->tries = function (int $tries) {
+        for ($i = 0; $i < $tries; $i++) {
+            Carbon::setTestNow(Carbon::createFromTimestampUTC((int) ($this->row)()->next_ts));
+            ($this->run)();
+        }
+    };
+    $this->command = fn () => implode(' ', array_map(static fn ($part) => is_array($part) ? json_encode($part) : (string) $part,
+        afinaRunCommand(new Elcreator\aFina\Console\ConnectionsCheckCommand(), [], $this->app->make(ConnectionChecks::class), $this->app->make(AutomaticChecks::class))));
+    FakeConnector::$calls = 0;
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('starts a payment after an automatic test of its connection failed', function (string $status) {
+    $app = afinaFinanceBoot();
+    $app->singleton(ConnectionSources::class);
+    $app->make(ConnectionSources::class)->add(new class ($status) extends AbstractConnectionSource {
+        public function __construct(private string $status)
+        {
+        }
+
+        public function schemas(): array
+        {
+            return [new ConnectionSchema(MockPaymentProvider::ID, 'payment', ['live', 'test'], [], 'Mock')];
+        }
+
+        public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+        {
+            return new ConnectionCheck($this->status, 'timeout');
+        }
+    });
+    $id = afinaFinanceConnectionFor('test')->id();
+    $app->make(ConnectionChecks::class)->plan();
+    DB::table('afina_connection_checks')->update(['next_ts' => Carbon::now()->getTimestamp()]);
+    $done = $app->make(AutomaticChecks::class)->run(10, 60);
+
+    expect($done)->toMatchArray(['tested' => 2, 'failed' => 2])
+        ->and($app->make(ConnectionRepository::class)->get($id)->status())->toBe('active')
+        ->and(afinaFinancePayment(afinaFinancePay())->connection_id)->toBe($id);
+})->with(['error', 'needs_reauth', 'pending_auth']);
+
+it('leaves an active connection as it is after a failed automatic test', function (string $answer) {
+    FakeConnector::$health = ['status' => $answer, 'message' => 'timeout'];
+    $before = (array) DB::table('afina_connections')->where('id', $this->id)->first();
+    ($this->tries)(8);
+
+    expect((array) DB::table('afina_connections')->where('id', $this->id)->first())->toBe($before)
+        ->and(FakeConnector::$calls)->toBe(8);
+})->with(['error', 'needs_reauth', 'degraded']);
+
+it('spreads the first tests over the interval and asks nothing before they are due', function () {
+    for ($i = 0; $i < 20; $i++) {
+        afinaFakeConnection("acme{$i}");
+    }
+
+    DB::table('afina_connection_checks')->delete();
+    FakeConnector::$calls = 0;
+    $now = Carbon::now()->getTimestamp();
+
+    expect(($this->run)()['tested'])->toBe(0)->and(FakeConnector::$calls)->toBe(0);
+
+    $times = DB::table('afina_connection_checks')->pluck('next_ts');
+    expect($times)->toHaveCount(21)
+        ->and($times->min())->toBeGreaterThan($now)
+        ->and($times->max())->toBeLessThanOrEqual($now + 7 * 86400)
+        ->and($times->max() - $times->min())->toBeGreaterThan(86400)
+        // What was known before the table existed is kept.
+        ->and(($this->row)()->ok_ts)->not->toBeNull();
+});
+
+it('repeats after 1 hour, 6 hours and then daily, and warns only after 3 tries over 3 days', function () {
+    FakeConnector::$throw = new RuntimeException('Connection refused');
+    ($this->due)();
+    $start = Carbon::now()->getTimestamp();
+    $seen = [];
+
+    foreach (range(1, 6) as $try) {
+        ($this->tries)(1);
+        $seen[] = [(int) ($this->row)()->next_ts - Carbon::now()->getTimestamp(), ($this->view)()['warning']['code'] ?? null];
+    }
+
+    expect($seen)->toBe([[3600, null], [21600, null], [86400, null], [86400, null], [86400, null], [86400, 'unreachable']])
+        ->and(($this->view)()['warning']['since'])->toBe('2027-02-10T10:00:00.000Z')
+        ->and(Carbon::now()->getTimestamp() - $start)->toBe(3600 + 21600 + 3 * 86400)
+        ->and(($this->view)()['last']['result'])->toBe('no_answer')
+        ->and(($this->view)()['last_ok_at'])->toBe('2027-02-10T10:00:00.000Z')
+        ->and(($this->codes)())->toBe(['connection_unreachable'])
+        ->and($this->repo->get($this->id)->status())->toBe('active');
+
+    FakeConnector::$throw = null;
+    ($this->tries)(1);
+
+    expect(($this->view)()['warning'])->toBeNull()
+        ->and(($this->view)()['failed_tries'])->toBe(0)
+        ->and(($this->view)()['last'])->toMatchArray(['by' => 'automatic', 'result' => 'ok'])
+        ->and((int) ($this->row)()->next_ts - Carbon::now()->getTimestamp())->toBeGreaterThan(6 * 86400)->toBeLessThanOrEqual(7 * 86400)
+        ->and(($this->codes)())->toBe([]);
+});
+
+it('ends a failing time before the threshold with one success', function () {
+    FakeConnector::$throw = new RuntimeException('timeout');
+    ($this->tries)(2);
+    FakeConnector::$throw = null;
+    ($this->tries)(1);
+
+    expect(($this->row)())->failures->toEqual(0)->first_failed_ts->toBeNull()->failed_ts->toBeNull();
+});
+
+it('shows a refused login after the second refusal, also when the service then stops answering', function () {
+    FakeConnector::$health = ['status' => 'needs_reauth', 'message' => '401'];
+    ($this->tries)(1);
+    expect(($this->view)()['warning'])->toBeNull()->and(($this->view)()['last']['result'])->toBe('refused');
+    $first = ($this->view)()['last']['at'];
+
+    ($this->tries)(1);
+    expect(($this->view)()['warning'])->toBe(['code' => 'refused', 'since' => $first])
+        ->and(($this->codes)())->toBe(['connection_refused'])
+        ->and($this->repo->get($this->id)->status())->toBe('active');
+
+    FakeConnector::$health = ['status' => 'error'];
+    ($this->tries)(1);
+    expect(($this->view)()['warning']['code'])->toBe('refused');
+
+    FakeConnector::$health = ['status' => 'active'];
+    ($this->tries)(1);
+    expect(($this->view)()['warning'])->toBeNull()->and(($this->row)()->refused_ts)->toBeNull();
+});
+
+it('does not take one refusal among failures without an answer for a refused login', function () {
+    FakeConnector::$health = ['status' => 'error'];
+    ($this->tries)(1);
+    FakeConnector::$health = ['status' => 'needs_reauth'];
+    ($this->tries)(1);
+
+    expect(($this->view)()['warning'])->toBeNull();
+});
+
+it('keeps no status a package sets during the test, and takes needs_reauth for a refused login', function () {
+    FakeConnector::$health = ['status' => 'error', 'message' => 'revoked'];
+    FakeConnector::$during = fn ($c) => $this->repo->transitionStatus($c->id(), 'needs_reauth', 'invalid_grant', ['active', 'degraded']);
+    ($this->tries)(1);
+
+    expect($this->repo->get($this->id)->status())->toBe('active')
+        ->and(($this->view)()['last']['result'])->toBe('refused');
+
+    // Only within the test.
+    $this->repo->transitionStatus($this->id, 'needs_reauth', 'invalid_grant');
+    expect($this->repo->get($this->id)->status())->toBe('needs_reauth');
+});
+
+it('puts a failing connection back into error when its check left it and failed', function () {
+    FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
+    afinaConnections()->test($this->id);
+    $before = (array) DB::table('afina_connections')->where('id', $this->id)->first(['status', 'status_reason', 'status_changed_at', 'health']);
+    $during = null;
+    FakeConnector::$during = function ($c) use (&$during) {
+        $during = $this->repo->transitionStatus($c->id(), 'degraded', 'Testing again.', ['error'])->status();
+    };
+    ($this->tries)(1);
+
+    expect($during)->toBe('degraded')
+        ->and((array) DB::table('afina_connections')->where('id', $this->id)->first(['status', 'status_reason', 'status_changed_at', 'health']))->toBe($before);
+});
+
+it('takes a connection out of error after a success, as a test by hand does', function (string $answer) {
+    FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
+    afinaConnections()->test($this->id);
+    expect($this->repo->get($this->id)->status())->toBe('error');
+    FakeConnector::$health = ['status' => $answer];
+    ($this->tries)(1);
+
+    expect($this->repo->get($this->id)->status())->toBe($answer)
+        ->and($this->repo->lastCheck($this->id)['status'])->toBe($answer);
+})->with(['active', 'degraded']);
+
+it('moves the next automatic test after one by hand and does not count pressing it again as another try', function () {
+    FakeConnector::$health = ['status' => 'error'];
+    ($this->tries)(1);
+    Carbon::setTestNow(Carbon::now()->addMinutes(10));
+    afinaConnections()->test($this->id);
+    afinaConnections()->test($this->id);
+
+    expect(($this->row)())->failures->toEqual(1)->checked_by->toBe('hand')
+        ->and((int) ($this->row)()->next_ts)->toBe(Carbon::now()->getTimestamp() + 3600)
+        // By hand the status follows as before.
+        ->and($this->repo->get($this->id)->status())->toBe('error');
+
+    FakeConnector::$health = ['status' => 'active'];
+    afinaConnections()->test($this->id);
+    expect(($this->row)())->failures->toEqual(0)
+        ->and((int) ($this->row)()->next_ts)->toBeGreaterThan(Carbon::now()->getTimestamp() + 6 * 86400);
+});
+
+it('throws an outcome away when the connection changed during the test', function (Closure $change, ?string $status) {
+    FakeConnector::$health = ['status' => 'error'];
+    FakeConnector::$during = fn () => $change->call($this);
+    Carbon::setTestNow(Carbon::createFromTimestampUTC((int) ($this->row)()->next_ts));
+
+    expect(($this->run)())->toMatchArray(['tested' => 0, 'dropped' => 1, 'waiting' => 0]);
+
+    if ($status === null) {
+        expect(($this->row)())->toBeNull();
+
+        return;
+    }
+
+    expect($this->repo->get($this->id)->status())->toBe($status)
+        ->and(($this->row)())->failures->toEqual(0)->result->toBe('ok')->claim_token->toBeNull()
+        ->and((int) ($this->row)()->next_ts)->toBe(Carbon::now()->getTimestamp() + 3600);
+})->with([
+    'paused' => [fn () => $this->repo->transitionStatus($this->id, 'paused'), 'paused'],
+    'disabled' => [fn () => $this->repo->transitionStatus($this->id, 'disabled'), 'disabled'],
+    'deleted' => [fn () => $this->repo->delete($this->id, $this->repo->get($this->id)->configRevision()), null],
+    'keys' => [fn () => $this->repo->replaceCredentials($this->id, $this->repo->get($this->id)->credentialsRevision(), ['api_key' => 'another-key']), 'active'],
+    'settings' => [fn () => DB::table('afina_connections')->where('id', $this->id)->increment('config_revision'), 'active'],
+]);
+
+it('keeps the outcome of a test by hand made during an automatic one', function () {
+    FakeConnector::$health = ['status' => 'error'];
+    FakeConnector::$during = function () {
+        FakeConnector::$during = null;
+        FakeConnector::$health = ['status' => 'active'];
+        afinaConnections()->test($this->id);
+    };
+    Carbon::setTestNow(Carbon::createFromTimestampUTC((int) ($this->row)()->next_ts));
+
+    expect(($this->run)()['dropped'])->toBe(1)
+        ->and(($this->row)())->checked_by->toBe('hand')->result->toBe('ok');
+});
+
+it('lets one run take a connection and picks it up again after a run that died', function () {
+    ($this->due)();
+    $next = (int) ($this->row)()->next_ts;
+    $token = $this->checks->claim($this->id, $next);
+
+    expect($token)->not->toBeNull()
+        ->and($this->checks->claim($this->id, $next))->toBeNull()
+        ->and(($this->run)()['tested'])->toBe(0)
+        ->and(($this->view)()['next']['state'])->toBe('running');
+
+    $asked = $this->repo->get($this->id);
+    Carbon::setTestNow(Carbon::now()->addSeconds(ConnectionChecks::LEASE));
+    expect(($this->view)()['next']['state'])->toBe('due')
+        ->and(($this->run)()['tested'])->toBe(1)
+        // The late answer of the run thought dead.
+        ->and($this->checks->finish($token, $asked, ConnectionCheck::failed('late'), false))->toBeNull()
+        ->and(($this->row)()->result)->toBe('ok');
+});
+
+it('tests once after the scheduler stood still for a month', function () {
+    Carbon::setTestNow(Carbon::now()->addDays(31));
+    expect(($this->view)()['next'])->toMatchArray(['state' => 'due'])
+        ->and(($this->codes)())->toBe(['connection_check_old']);
+    ($this->run)();
+    ($this->run)();
+
+    expect(FakeConnector::$calls)->toBe(1)
+        ->and(($this->view)()['next']['state'])->toBe('planned')
+        ->and(($this->codes)())->toBe([]);
+});
+
+it('tests a limited number per run, the longest due first, and says how many wait', function () {
+    $other = afinaFakeConnection('other')->id();
+    $third = afinaFakeConnection('third')->id();
+    FakeConnector::$calls = 0;
+    ($this->due)($third);
+    Carbon::setTestNow(Carbon::now()->addMinute());
+    ($this->due)($other);
+    ($this->due)();
+
+    expect(($this->run)(1))->toMatchArray(['tested' => 1, 'waiting' => 2])
+        ->and(($this->row)($third)->checked_by)->toBe('automatic')
+        ->and(($this->run)(10, 0))->toMatchArray(['tested' => 0, 'waiting' => 2])
+        ->and(($this->run)())->toMatchArray(['tested' => 2, 'waiting' => 0]);
+});
+
+it('keeps testing the others when one outcome cannot be stored', function () {
+    $other = afinaFakeConnection('other')->id();
+    ($this->due)();
+    ($this->due)($other);
+    $broken = false;
+    DB::connection()->beforeExecuting(function (string $sql, array $bindings) use (&$broken) {
+        if (!$broken && str_contains($sql, 'afina_connection_checks') && str_starts_with($sql, 'update') && in_array('automatic', $bindings, true)) {
+            $broken = true;
+
+            throw new RuntimeException('disk full');
+        }
+    });
+
+    expect(($this->run)())->toMatchArray(['tested' => 1, 'dropped' => 1]);
+});
+
+it('plans anew after the interval changed, but not for a failing connection', function () {
+    $failing = afinaFakeConnection('failing')->id();
+    FakeConnector::$health = ['status' => 'error'];
+    ($this->due)($failing);
+    ($this->run)();
+    $before = ($this->row)($failing)->next_ts;
+    $this->app['config']->set('cms.settings.aFina.connection_checks.interval_days', 1);
+    ($this->run)();
+
+    expect((int) ($this->row)()->next_ts)->toBe((int) ($this->row)()->checked_ts + 86400)
+        ->and(($this->row)($failing)->next_ts)->toEqual($before);
+
+    // Shorter than the time since the last test: spread, not all at once.
+    Carbon::setTestNow(Carbon::now()->addDays(3));
+    DB::table('afina_connection_checks')->where('connection_id', $this->id)->update(['interval_days' => 7, 'next_ts' => Carbon::now()->addDays(4)->getTimestamp()]);
+    ($this->run)();
+    expect((int) ($this->row)()->next_ts)->toBeGreaterThan(Carbon::now()->getTimestamp())->toBeLessThanOrEqual(Carbon::now()->addDay()->getTimestamp());
+});
+
+it('tests nothing while switched off, shows no warning then, and goes on afterwards', function () {
+    FakeConnector::$health = ['status' => 'error'];
+    ($this->tries)(7);
+    expect(($this->view)()['warning'])->not->toBeNull();
+    $calls = FakeConnector::$calls;
+    $this->app['config']->set('cms.settings.aFina.connection_checks.enabled', false);
+    Carbon::setTestNow(Carbon::now()->addDays(2));
+    $artisan = ($this->command)();
+
+    expect($artisan)->toContain('switched off')
+        ->and(FakeConnector::$calls)->toBe($calls)
+        ->and(($this->view)())->toMatchArray(['next' => ['state' => 'off', 'at' => null], 'warning' => null])
+        ->and(($this->view)()['last']['result'])->toBe('no_answer');
+
+    $this->app['config']->set('cms.settings.aFina.connection_checks.enabled', true);
+    expect(($this->command)())->toContain('tested 1, failed 1');
+});
+
+it('does not test a connection that is not in use', function (string $status) {
+    DB::table('afina_connections')->where('id', $this->id)->update(['status' => $status]);
+    ($this->due)();
+    ($this->run)();
+
+    expect(FakeConnector::$calls)->toBe(0)->and(($this->view)()['next'])->toBe(['state' => 'status', 'at' => null]);
+})->with(['disabled', 'paused', 'pending_auth', 'needs_reauth']);
+
+it('waits for the end of a rate limit', function () {
+    ($this->due)();
+    $this->repo->throttle($this->id, Carbon::now()->addHours(2));
+    ($this->run)();
+
+    expect(FakeConnector::$calls)->toBe(0)
+        ->and((int) ($this->row)()->next_ts)->toBe(Carbon::now()->getTimestamp() + 7201)
+        ->and(($this->row)()->failures)->toEqual(0);
+});
+
+it('says that a package without a check cannot be tested', function () {
+    $this->app->make(ConnectionSources::class)->add(new class () extends AbstractConnectionSource {
+        public function schemas(): array
+        {
+            return [new ConnectionSchema('silent', 'erp', ['live'], [], 'Silent')];
+        }
+
+        public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+        {
+            return null;
+        }
+    });
+    $id = afinaConnections()->create('silent', '', 'live', 'one')->connection->id();
+    ($this->due)($id);
+    ($this->run)();
+
+    expect(($this->row)($id))->result->toBe('untestable')->checked_by->toBe('automatic')->ok_ts->toBeNull()
+        ->and($this->repo->get($id)->status())->toBe('active');
+});
+
+it('relies in the setup check on the newest success, and not after the settings changed', function () {
+    Carbon::setTestNow(Carbon::now()->addDays(29));
+    ($this->run)();
+    Carbon::setTestNow(Carbon::now()->addDays(20));
+    FakeConnector::$health = ['status' => 'error'];
+    ($this->run)();
+    expect(($this->codes)())->toBe([]);
+
+    DB::table('afina_connections')->where('id', $this->id)->increment('config_revision');
+    expect(($this->codes)())->toBe(['connection_changed']);
+});
+
+it('makes stored setup answers out of date after an automatic test', function () {
+    afinaSetupBoot();
+    $this->app = Illuminate\Container\Container::getInstance();
+    $id = afinaFakeConnection('fresh')->id();
+    $before = (new SetupState($this->app))->current();
+    Carbon::setTestNow(Carbon::createFromTimestampUTC((int) DB::table('afina_connection_checks')->where('connection_id', $id)->value('next_ts')));
+    $this->app->make(AutomaticChecks::class)->run(10, 60);
+
+    expect($before)->not->toBeNull()->and((new SetupState($this->app))->current())->not->toBe($before);
+});
+
+it('shows the tests in the list, on the edit panel and to agents', function () {
+    FakeConnector::$health = ['status' => 'error', 'message' => 'Connection timed out'];
+    ($this->tries)(1);
+    $tests = (new ConnectionAdmin($this->app, new Elcreator\aFina\Admin\Access(7), null))->view($this->repo->get($this->id))['tests'];
+    $list = afinaManagerGet(['tab' => 'connections'])->getContent();
+    $edit = afinaManagerGet(['tab' => 'connections', 'edit' => $this->id])->getContent();
+
+    expect($tests)->toMatchArray(['failed_tries' => 1, 'warning' => null])
+        ->and($tests['next']['state'])->toBe('planned')
+        ->and($list)->toContain('automatically: no usable answer')->toContain('Connection timed out')->toContain('Last worked:')->toContain('Next automatic test:')
+        ->and(substr_count($edit, 'Next automatic test:'))->toBe(2);
+});
+
+it('works as before on a site that is not migrated', function () {
+    Schema::drop('afina_connection_checks');
+    $this->app->forgetInstance(ConnectionChecks::class);
+    $fresh = $this->app->make(ConnectionChecks::class);
+
+    expect(($this->command)())->toContain('migrations')
+        ->and(afinaConnections()->test($this->id)->connection->status())->toBe('active')
+        ->and($fresh->view($this->repo->get($this->id)))->toBeNull()
+        ->and($fresh->evidence($this->repo->get($this->id))['status'])->toBe('active')
+        ->and(afinaManagerGet(['tab' => 'connections'])->getStatusCode())->toBe(200);
+    $this->repo->delete($this->id, $this->repo->get($this->id)->configRevision());
+    expect(DB::table('afina_connections')->where('id', $this->id)->exists())->toBeFalse();
+});
+
+it('schedules the command every five minutes and lets a dead run block it for minutes only', function () {
+    afinaSchedule($this->app);
+    $provider = new Elcreator\aFina\aFinaServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+    Illuminate\Console\Application::forgetBootstrappers();
+    $events = afinaScheduled($this->app, 'afina:connections:check');
+
+    expect($events)->toHaveCount(1)->and($events[0]->expression)->toBe('*/5 * * * *')->and($events[0]->expiresAt)->toBe(20);
+});
+
+it('shows the tests of a connection in the Setup tab', function () {
+    $this->app = afinaSetupBoot();
+    afinaFakeConnection('setup');
+    afinaSetupHealth()->run('console');
+    $html = afinaManagerGet(['tab' => 'setup'])->getContent();
+
+    expect(substr_count($html, 'Next automatic test:'))->toBe(1)->and($html)->toContain('by hand: it works');
+});

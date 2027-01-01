@@ -194,6 +194,28 @@ listed as stored secrets; refreshing them does not raise `credentials_revision`,
 saves. aFina refreshes an access token 5 minutes before it expires (`oauth.refresh_before_seconds`), once for every
 process; a refused refresh moves the connection to `needs_reauth`, and paused or disabled connections send nothing.
 
+## Automatic tests
+
+`afina:connections:check` (CMS scheduler, every 5 minutes) tests every connection that is `active`, `degraded` or `error` once every `connection_checks.interval_days` (7)
+days with the check its package offers, the same as *Check connection*. The first tests after an update are spread over that time.
+
+**A failed automatic test stops nothing.** It is kept beside the connection, never as its status, so the checkout, refunds and exports go on. Also a status
+the package itself sets during such a test, such as `needs_reauth` after a refused token refresh, is not kept; the next real request meets the same refusal and sets it.
+
+- A failed test is repeated after 1 hour, then 6 hours, then daily, until one works.
+- *Not reachable since* appears after at least 3 failed tries over at least 3 days. *Login refused since* appears after a second refusal at least an hour after the first. One success ends both.
+- A success moves a connection in `error` to the status a test by hand would give it. Other statuses stay.
+- An outcome is thrown away when the settings or the secrets changed, the connection was paused, disabled or deleted, or someone tested it by hand meanwhile. The next try is then an hour later.
+- While the provider limits the rate (`throttled_until`), the test waits for the end of the limit.
+- A test by hand works as before and moves the next automatic one. Pressed again within an hour of a failed try, it does not count as another try.
+- After a stop of the scheduler each connection is tested once, not once for every test that was missed. A run that died is picked up again after 15 minutes.
+
+The list and the *Edit* panel of the Connections tab, the Setup tab and `afina.connection.list` (`tests`) show the last test, by whom and with what result, when the connection
+last worked and when it is tested next: the stored time a run goes by, *due* when it passed, or that automatic tests are off.
+
+**For packages:** return the status `needs_reauth` from `check()` or `health()` when the service refused the login (401, 403). Everything else that is not `active` or `degraded` counts
+as no usable answer; aFina reads no message to find out more. `degraded` counts as working, so do not return it when the service did not answer. A `check()` that returns null is shown as *cannot be tested*.
+
 ## Connection status and throttling
 
 For connectors that notice, while working, that their connection needs attention. Both calls take the connection
