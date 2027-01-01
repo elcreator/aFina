@@ -15,6 +15,7 @@ use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\Support\BusinessZone;
 use Elcreator\aFina\Support\EventTime;
 use Elcreator\aFina\Support\SiteDay;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -41,6 +42,8 @@ final class ManualMoney
     public const CAPTURED = 'captured';
     public const DECLINED = 'declined';
     public const WITHDRAWN = 'withdrawn';
+    /** A payment counted from a paid status that a person checked later and found right (EarlierCaptures). */
+    public const CONFIRMED = 'confirmed';
 
     /** Review code of a paid status without a recorded receipt. */
     public const CODE_PAID_FLAG = 'SHOP_PAID_WITHOUT_RECEIPT';
@@ -88,6 +91,17 @@ final class ManualMoney
         }
 
         return ($metadata['source'] ?? null) === 'manager_bulk_paid';
+    }
+
+    /**
+     * Whether a counted row came from a paid status, also when the shop took that status back since: only a paid status
+     * makes a row of the provider `manual`. Of another provider's row taken back nothing tells who had set it captured.
+     */
+    public static function flagged(object $row): bool
+    {
+        $metadata = OrderMapper::json($row->metadata ?? null);
+
+        return self::paidFlag($row) || ($row->provider === ShopPayments::MANUAL && is_array($metadata['admin_override'] ?? null) && !isset($metadata[ManualReceipts::METHOD]));
     }
 
     /**
@@ -161,6 +175,18 @@ final class ManualMoney
     {
         return $this->installed() && DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', $rowId)
             ->whereIn('state', [self::HELD, self::DECLINED])->exists();
+    }
+
+    /**
+     * Blanks what people wrote about money of erased orders. The reference stays, as evidence and to match an accounting copy.
+     *
+     * @param list<string> $orders
+     */
+    public static function forget(Connection $db, array $orders): void
+    {
+        if ($orders !== [] && $db->getSchemaBuilder()->hasTable(self::TABLE)) {
+            $db->table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->whereIn('order_local_id', array_values(array_unique($orders)))->whereNotNull('reason')->update(['reason' => null]);
+        }
     }
 
     /** A paid status to decide on; nothing when it is there already. */
@@ -301,21 +327,23 @@ final class ManualMoney
 
     /**
      * Captures made from a paid status before it waited for a decision (or while `scommerce.paid_status` is `capture`),
-     * oldest first, read-only: what an accountant compares with the bank. Reads at most 500 captures a call.
+     * oldest first, read-only: what an accountant compares with the bank. EarlierCaptures confirms one. Reads at most 500 captures a call.
      *
-     * @return array{rows: list<array{payment: string, order: string, ledger_row: int, amount: string, method: string, captured_at: string, zone: string, zone_from: string|null}>, next: int|null}
-     *         captured_at: the local time of `zone`, the time zone kept with the payment
+     * @return array{rows: list<array{payment: string, order: string, ledger_row: int, amount: string, method: string, captured_at: string, zone: string, zone_from: string|null, environment: string, held_minor: int, holds: string}>, next: int|null}
+     *         captured_at: when the capture happened, as connectors were told, in the local time of `zone`, the time zone kept with the payment
      *         next: the cursor of the following page, null at the end
      */
     public function earlier(int $limit = 50, int $after = 0): array
     {
         $limit = max(1, min(200, $limit));
         $payments = DB::table('afina_payments')->where('provider', ShopPayments::SOURCE)->where('connection_id', '')->where('id', '>', $after)
-            ->where('remote_payment_id', 'like', 'ledger:%')->orderBy('id')->limit(500)->get(['id', 'uuid', 'order_local_id', 'amount_minor', 'currency', 'method_code', 'remote_payment_id', 'created_at',
+            ->where('remote_payment_id', 'like', 'ledger:%')->orderBy('id')->limit(500)->get(['id', 'uuid', 'order_local_id', 'amount_minor', 'currency', 'method_code', 'remote_payment_id', 'created_at', 'environment', 'captured_minor', 'refunded_minor',
                 ...(Schema::hasColumns('afina_payments', ['created_ts', 'day_zone', 'day_zone_from']) ? ['created_ts', 'day_zone', 'day_zone_from'] : [])]);
         $decided = $this->installed() ? DB::table(self::TABLE)->where('kind', '!=', self::REFUND)->whereIn('payment_uuid', $payments->pluck('uuid')->all())->pluck('payment_uuid')->all() : [];
         $rows = DB::table('s_order_payments')->whereIn('id', $payments->map(static fn ($p) => (int) substr((string) $p->remote_payment_id, 7))->all())
-            ->get(['id', 'metadata'])->keyBy('id');
+            ->get(['id', 'provider', 'metadata'])->keyBy('id');
+        // The time the capture was told with: the payment itself may have been recorded later.
+        $captures = DB::table('afina_transactions')->where('type', FactKind::CAPTURE->value)->whereIn('payment_id', $payments->pluck('id')->all())->orderByDesc('id')->pluck('occurred_at', 'payment_id');
         $found = [];
         $last = null;
 
@@ -323,12 +351,15 @@ final class ManualMoney
             $last = (int) $payment->id;
             $row = $rows->get((int) substr((string) $payment->remote_payment_id, 7));
 
-            if ($row !== null && !in_array($payment->uuid, $decided, true) && self::paidFlag($row)) {
+            if ($row !== null && !in_array($payment->uuid, $decided, true) && self::flagged($row)) {
+                $held = max(0, (int) $payment->captured_minor - (int) $payment->refunded_minor);
                 $zone = EventTime::zoneOf($payment);
+                $at = ($captures[$payment->id] ?? null) === null ? EventTime::told($payment, 'created_at') : new \DateTimeImmutable((string) $captures[$payment->id], new \DateTimeZone('UTC'));
                 $found[] = ['payment' => (string) $payment->uuid, 'order' => (string) $payment->order_local_id, 'ledger_row' => (int) $row->id,
                     'amount' => (new Money((int) $payment->amount_minor, (string) $payment->currency))->toDecimalString() . ' ' . $payment->currency,
-                    'method' => (string) $payment->method_code, 'captured_at' => (string) EventTime::told($payment, 'created_at')?->setTimezone(new \DateTimeZone($zone))->format('Y-m-d H:i:s'),
-                    'zone' => $zone, 'zone_from' => ($payment->day_zone_from ?? null) === null ? null : (string) $payment->day_zone_from];
+                    'method' => (string) $payment->method_code, 'captured_at' => (string) $at?->setTimezone(new \DateTimeZone($zone))->format('Y-m-d H:i:s'),
+                    'zone' => $zone, 'zone_from' => ($payment->day_zone_from ?? null) === null ? null : (string) $payment->day_zone_from,
+                    'environment' => (string) $payment->environment, 'held_minor' => $held, 'holds' => (new Money($held, (string) $payment->currency))->toDecimalString() . ' ' . $payment->currency];
             }
 
             if (count($found) === $limit) {
@@ -550,7 +581,7 @@ final class ManualMoney
     }
 
     /** @return array<string, string> the zone a person told the day in, null for the website's; nothing before migration 2027_01_18_000001 ran */
-    private function zone(?string $zone = null, string $from = EventTime::RECORDED): array
+    public function zone(?string $zone = null, string $from = EventTime::RECORDED): array
     {
         $this->zoned = $this->zoned || Schema::hasColumns(self::TABLE, ['day_zone', 'day_zone_from']);
 

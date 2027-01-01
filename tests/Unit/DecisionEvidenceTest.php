@@ -531,3 +531,85 @@ it('refuses a withdrawal that names no decision, and a preview before the migrat
 
     expect($failure->error)->toBe('invalid')->and($failure->getMessage())->toContain('migrations');
 });
+
+/** @return int an accepted answer about the mode, applied at once or planned for the new year */
+function afinaAcceptedMode(object $test, bool $planned, string $value = 'invoices'): int
+{
+    $id = ($test->questions)()->draft(['connection' => $test->live->id(), 'recipient_user_id' => AFINA_E_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_E_MODE]]
+        + ($planned ? ['effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'] : []))['id'];
+    ($test->questions)()->share(['id' => $id, 'hash' => ($test->questions)()->preview(['id' => $id])['hash'], 'expires_on' => '2026-12-30']);
+    $answer = ($test->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_E_MODE, 'explanation' => 'As agreed.', 'value' => $value])['answer'];
+    ($test->questions)()->accept(['answer' => $answer, 'reason' => 'As agreed', 'token' => ($test->questions)()->previewAnswer(['answer' => $answer])['preview']['token']]);
+
+    return $answer;
+}
+
+/** @return list<object> the confirmations and activations of an answer, oldest first */
+function afinaAnswerEvidence(int $answer): array
+{
+    return DB::table('afina_decision_evidence')->where('source_type', 'questionnaire_answer')->where('source_id', (string) $answer)
+        ->whereIn('kind', ['confirmation', 'activation'])->orderBy('id')->get()->all();
+}
+
+it('withdraws the confirmation of an undone answer once, and leaves the row itself as it was', function (bool $planned) {
+    $answer = afinaAcceptedMode($this, $planned);
+    $token = ($this->questions)()->undoPreview(['answer' => $answer])['token'];
+    $before = afinaAnswerEvidence($answer);
+    $undo = fn () => ($this->questions)()->undo(['answer' => $answer, 'token' => $token, 'reason' => 'Wrong mode']);
+    $first = $undo();
+    $second = $undo();
+    $rows = afinaAnswerEvidence($answer);
+
+    expect($first)->toMatchArray(['mode' => $planned ? 'cancel' : 'revert', 'duplicate' => false])->and($second['duplicate'])->toBeTrue()
+        ->and(array_slice($rows, 0, 2))->toEqual($before)->and($rows)->toHaveCount(4)
+        ->and([$rows[2]->kind, $rows[2]->outcome, (int) $rows[2]->prior_id, $rows[2]->relation, $rows[2]->reason, $rows[2]->actor])
+        ->toBe(['confirmation', 'withdrawn', (int) $before[0]->id, 'withdraws', 'Wrong mode', 'manager:' . AFINA_E_OWNER])
+        ->and([$rows[3]->kind, $rows[3]->outcome, (int) $rows[3]->prior_id])->toBe(['activation', 'withdrawn', (int) $before[1]->id]);
+
+    $records = array_column(($this->evidence)()->history(['connection' => $this->live->id()])['records'], null, 'id');
+    expect($records[$before[0]->id]['followed_by'])->toBe(['id' => (int) $rows[2]->id, 'relation' => 'withdraws'])
+        ->and($records[$before[0]->id]['flags'])->toContain('superseded')->and($records[$before[1]->id]['flags'])->toContain('superseded', 'basis_changed')
+        ->and(array_filter(array_column($records, 'needs_review')))->toBe([]);
+})->with(['applied, so it is reverted' => [false], 'planned, so it is cancelled' => [true]]);
+
+it('withdraws the confirmation when an undo that stopped after the setting changed is called again', function (bool $planned) {
+    $answer = afinaAcceptedMode($this, $planned);
+    $undo = fn () => ($this->questions)()->undo(['answer' => $answer, 'token' => ($this->questions)()->undoPreview(['answer' => $answer])['token'], 'reason' => 'Wrong mode']);
+    $allow = afinaRefuseInserts('afina_decision_evidence', 'kind', 'activation');
+
+    expect($undo)->toThrow(Illuminate\Database\QueryException::class)->and(afinaAnswerEvidence($answer))->toHaveCount(2)
+        ->and(($this->questions)()->undoPreview(['answer' => $answer])['mode'])->toBe('record');
+    $allow();
+    $undo();
+
+    expect(array_map(fn ($row) => "{$row->kind}:{$row->outcome}", array_slice(afinaAnswerEvidence($answer), 2)))->toBe(['confirmation:withdrawn', 'activation:withdrawn']);
+})->with(['revert' => [false], 'cancel' => [true]]);
+
+it('withdraws no confirmation where none was recorded', function () {
+    $answer = afinaAcceptedMode($this, false);
+    DB::table('afina_decision_evidence')->where('source_id', (string) $answer)->where('kind', 'confirmation')->delete();
+    ($this->questions)()->undo(['answer' => $answer, 'token' => ($this->questions)()->undoPreview(['answer' => $answer])['token'], 'reason' => 'Wrong mode']);
+
+    expect(array_column(afinaAnswerEvidence($answer), 'outcome', 'kind'))->toBe(['activation' => 'withdrawn']);
+});
+
+it('keeps the confirmation of another answer about the same setting', function () {
+    $other = afinaAcceptedMode($this, false);
+    $answer = afinaAcceptedMode($this, false, 'orders');
+    ($this->questions)()->undo(['answer' => $answer, 'token' => ($this->questions)()->undoPreview(['answer' => $answer])['token'], 'reason' => 'Wrong mode']);
+    $kept = afinaAnswerEvidence($other);
+
+    expect(array_column($kept, 'outcome', 'kind'))->toBe(['confirmation' => 'accepted', 'activation' => 'applied'])
+        ->and(DB::table('afina_decision_evidence')->whereIn('prior_id', array_column($kept, 'id'))->exists())->toBeFalse();
+});
+
+it('bases a disagreement on the acceptance, before and after the undo, and asks for no review of it', function (bool $first) {
+    $answer = afinaAcceptedMode($this, false);
+    $disagree = fn () => ($this->questions)()->disagree(['answer' => $answer, 'reason' => 'I read it otherwise']);
+    $first && $disagree();
+    ($this->questions)()->undo(['answer' => $answer, 'token' => ($this->questions)()->undoPreview(['answer' => $answer])['token'], 'reason' => 'Wrong mode']);
+    $first || $disagree();
+    $record = array_values(array_filter(($this->evidence)()->history(['connection' => $this->live->id()])['records'], fn ($r) => $r['outcome'] === 'disagreed'))[0];
+
+    expect($record['basis_id'])->toBe((int) afinaAnswerEvidence($answer)[0]->id)->and($record['flags'])->toBe(['basis_changed'])->and($record['needs_review'])->toBeFalse();
+})->with(['before' => [true], 'after' => [false]]);
