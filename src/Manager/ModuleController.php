@@ -16,6 +16,7 @@ use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Documents\Issuers\IssuerRules;
 use Elcreator\aFina\Periods\AgentNoticeSetting;
 use Elcreator\aFina\Periods\BusinessZoneSetting;
+use Elcreator\aFina\Review\Screens;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
@@ -39,29 +40,10 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'setup', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'email', 'settings', 'obligations', 'reviews', 'consumers', 'scommerce'];
+    public const TABS = Screens::TABS;
 
     /** Query parameters each tab keeps in its links and after a change. */
-    public const FILTERS = [
-        'overview' => [],
-        'setup' => ['environment', 'connection', 'status', 'request'],
-        'connections' => ['add', 'edit'],
-        'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
-        'mappings' => ['connection'],
-        'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
-        'documents' => ['order', 'number', 'deadline', 'changed', 'page'],
-        'issuers' => ['environment', 'edit', 'order'],
-        'email' => ['purpose', 'language', 'log_environment', 'log_purpose', 'log_status', 'log_order', 'log_document', 'page',
-            'mails_package', 'mails_order', 'mails_page'],
-        'obligations' => ['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'],
-        'settings' => ['before', 'change'],
-        'reviews' => ['source', 'code', 'page', 'case', 'details_page', 'captures_after', 'ledgers_page'],
-        'consumers' => [],
-        'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
-    ];
-
-    /** A longer value of a filter is cut, in characters. */
-    public const MAX_FILTER = 191;
+    public const FILTERS = Screens::FILTERS;
 
     /** A change on these tabs may settle a finding of the setup checks. */
     private const SETTING_TABS = ['connections', 'mappings', 'issuers', 'reviews', 'consumers'];
@@ -1131,7 +1113,7 @@ final class ModuleController
             $value = trim((string) self::scalar($query[$key] ?? ''));
 
             if ($value !== '') {
-                $out[$key] = mb_substr($value, 0, self::MAX_FILTER);
+                $out[$key] = mb_substr($value, 0, Screens::MAX_FILTER);
             }
         }
 

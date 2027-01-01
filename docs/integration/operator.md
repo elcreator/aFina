@@ -236,7 +236,7 @@ return new ReviewNotice(ReviewNotice::INFO, 'aExample::global.credit_recorded',
     ReviewLink::screen('aExample::global.settle_it', 'documents', ['number' => $number], 'correction-' . $correctionId));
 ```
 
-The target is a tab of aFina (`ModuleController::TABS`), filters of that tab (`ModuleController::FILTERS`) and an anchor. Any other
+The target is a tab of aFina (`Review\Screens::TABS`), filters of that tab (`Review\Screens::FILTERS`) and an anchor. Any other
 address, another package's tab too, is refused with an `InvalidArgumentException`, so build the notice before the decision is
 stored. The link only opens a page. An agent gets it as `link` (`label`, `url` from the module's root) of the `notice`.
 
