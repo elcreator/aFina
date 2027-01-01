@@ -144,9 +144,27 @@ it('stores neither the decision nor what it changed when its event cannot be sto
         {
             throw new RuntimeException('disk full');
         }
-    }), RuntimeException::class],
-    'the outbox is elsewhere' => [fn () => new CorrectionDecisions(publisher: new OutboxPublisher(new SubscriptionRegistry(), 'local', 'peer')), LogicException::class],
+    }), 'disk full'],
 ]);
+
+it('refuses a decision when the outbox uses another connection, whose transaction is another one', function () {
+    $file = tempnam(sys_get_temp_dir(), 'afina-decided');
+    afinaDocumentsWire(afinaBoot($file));
+
+    try {
+        afinaDecisionSetup($this);
+        $credit = $this->ledger->record(afinaDecisionCredit($this, 'cn-1', 4000, 920));
+        $apart = new CorrectionDecisions(publisher: new OutboxPublisher(new SubscriptionRegistry(), 'local', 'peer'));
+
+        expect(fn () => $apart->settleOutside($credit->id, 500, '2027-01-14', 'Statement 1', ($this->seen)($credit->id), 'manager:7'))->toThrow(LogicException::class, 'another database connection')
+            ->and(($this->find)($credit->id)->settlements)->toBe([])
+            ->and(DB::table('afina_document_correction_decisions')->count())->toBe(0);
+    } finally {
+        DB::disconnect('peer');
+        DB::disconnect();
+        @unlink($file);
+    }
+});
 
 it('goes with the transaction around it', function () {
     $credit = $this->ledger->record(afinaDecisionCredit($this, 'cn-1', 4000, 920));
