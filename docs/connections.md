@@ -201,6 +201,7 @@ days with the check its package offers, the same as *Check connection*. The firs
 
 **A failed automatic test stops nothing.** It is kept beside the connection, never as its status, so the checkout, refunds and exports go on. Also a status
 the package itself sets during such a test, such as `needs_reauth` after a refused token refresh, is not kept; the next real request meets the same refusal and sets it.
+A check that takes a connection out of `error` before it asks the service sees the new status in its own process only; the stored one stays `error` until the test worked.
 
 - A failed test is repeated after 1 hour, then 6 hours, then daily, until one works.
 - *Not reachable since* appears after at least 3 failed tries over at least 3 days. *Login refused since* appears after a second refusal at least an hour after the first. One success ends both.

@@ -224,8 +224,8 @@ final class ConnectionChecks
     }
 
     /**
-     * The newest success either way as ConnectionRepository::lastCheck() tells one, else what that says. A failed
-     * automatic test is no evidence against a connection, only view() tells of it.
+     * An automatic success newer than the last test by hand, told as ConnectionRepository::lastCheck() tells one; else that
+     * test, also a failed one. A failed automatic test is no evidence against a connection, only view() tells of it.
      *
      * @return array<string, mixed>|null
      */

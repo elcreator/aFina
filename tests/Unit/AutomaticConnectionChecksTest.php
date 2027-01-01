@@ -7,6 +7,7 @@ use Elcreator\aFina\Connections\AbstractConnectionSource;
 use Elcreator\aFina\Connections\AutomaticChecks;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSchema;
@@ -191,18 +192,41 @@ it('keeps no status a package sets during the test, and takes needs_reauth for a
     expect($this->repo->get($this->id)->status())->toBe('needs_reauth');
 });
 
-it('puts a failing connection back into error when its check left it and failed', function () {
+it('lets a check leave error for its own process only, whatever it stores meanwhile', function () {
     FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
     afinaConnections()->test($this->id);
-    $before = (array) DB::table('afina_connections')->where('id', $this->id)->first(['status', 'status_reason', 'status_changed_at', 'health']);
-    $during = null;
-    FakeConnector::$during = function ($c) use (&$during) {
-        $during = $this->repo->transitionStatus($c->id(), 'degraded', 'Testing again.', ['error'])->status();
+    $stored = fn () => (array) DB::table('afina_connections')->where('id', $this->id)->first(['status', 'status_reason', 'status_changed_at', 'health']);
+    $before = $stored();
+    $seen = [];
+    FakeConnector::$during = function ($c) use (&$seen, $stored) {
+        $seen[] = $this->repo->transitionStatus($c->id(), 'degraded', 'Testing again.', ['error'])->status();
+        $seen[] = $this->repo->get($c->id())->status();
+        $seen[] = $stored()['status'];
+
+        // As a check that stores a setting with the status it was shown.
+        $now = $this->repo->get($c->id());
+        $seen[] = $this->repo->upsert(new ConnectionChange($now->provider(), $now->type(), $now->environment(), $now->accountKey(), $now->status(), $now->config(), $now->configRevision()))->status();
+        $seen[] = $stored()['status'];
     };
     ($this->tries)(1);
 
-    expect($during)->toBe('degraded')
-        ->and((array) DB::table('afina_connections')->where('id', $this->id)->first(['status', 'status_reason', 'status_changed_at', 'health']))->toBe($before);
+    expect($seen)->toBe(['degraded', 'degraded', 'error', 'degraded', 'error'])
+        ->and($stored())->toBe($before)
+        ->and($this->repo->get($this->id)->status())->toBe('error');
+});
+
+it('shows a status somebody else set during the test, not the one of the test', function () {
+    FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
+    afinaConnections()->test($this->id);
+    $seen = null;
+    FakeConnector::$during = function ($c) use (&$seen) {
+        $this->repo->transitionStatus($c->id(), 'degraded', 'Testing again.', ['error']);
+        DB::table('afina_connections')->where('id', $c->id())->update(['status' => 'paused']);
+        $seen = $this->repo->get($c->id())->status();
+    };
+    ($this->tries)(1);
+
+    expect($seen)->toBe('paused')->and($this->repo->get($this->id)->status())->toBe('paused');
 });
 
 it('takes a connection out of error after a success, as a test by hand does', function (string $answer) {
