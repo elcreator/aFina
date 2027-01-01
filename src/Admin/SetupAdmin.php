@@ -157,6 +157,35 @@ final class SetupAdmin
     }
 
     /**
+     * What a question for an accountant may be about, for those who manage aFina without viewing it: ids and labels of
+     * the open decisions by connection, and nothing else of the setup list.
+     *
+     * @return list<array{connection: string, title: string, subjects: list<array{subject: string, label: string}>}>
+     */
+    public function askable(string $connection = ''): array
+    {
+        $this->access->require(Permissions::MANAGE);
+        $connections = [];
+
+        foreach ($this->app->make(ConnectionRepository::class)->list() as $c) {
+            $connections[$c->id()] = $c;
+        }
+
+        $out = [];
+
+        foreach ($this->advice('', $connection, $connections, true)['rows'] as $row) {
+            $id = $row['connection_id'];
+
+            if ($row['open'] === true && isset($connections[$id])) {
+                $out[$id] ??= ['connection' => $id, 'title' => $row['title'], 'subjects' => []];
+                $out[$id]['subjects'][] = ['subject' => $row['subject'], 'label' => $row['topic']];
+            }
+        }
+
+        return array_values($out);
+    }
+
+    /**
      * The numbers alone. `applicable` leaves out what does not apply; what is unknown counts as not passed.
      *
      * @return array{installed: bool, ran_at: ?string, ran_by: ?string, stale: bool, counts: array<string, int>, applicable: int, passed: int}

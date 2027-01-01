@@ -245,12 +245,16 @@ final class QuestionnaireAdmin
     /**
      * Asking for an agent: drafts a request, shows it as the accountant will see it, and shares what was shown.
      *
-     * @param array<string, mixed> $a action (draft, preview, share); to draft: as draft(); to share: request, hash, expires_on; reason, confirm
+     * @param array<string, mixed> $a action (subjects, draft, preview, share); subjects: connection (optional); to draft: as draft(); to share: request, hash, expires_on; reason, confirm
      */
     public function ask(array $a): array
     {
         $this->manage(false);
         $action = self::text($a, 'action', 16);
+
+        if ($action === 'subjects') {
+            return ['connections' => (new SetupAdmin($this->app, $this->access))->askable(self::text($a, 'connection', 36))];
+        }
 
         if ($action === 'draft') {
             $this->confirmed($a, 'Tell the owner which questions go into the draft, for which connection and accountant, and call again with confirm=true only after they agreed.');
@@ -266,7 +270,7 @@ final class QuestionnaireAdmin
         }
 
         if ($action !== 'share') {
-            throw AdminFailure::invalid('action', 'action is draft, preview or share.');
+            throw AdminFailure::invalid('action', 'action is subjects, draft, preview or share.');
         }
 
         $this->confirmed($a, 'Show the owner the preview, the accountant and the last day, and call again with confirm=true only after they agreed.');

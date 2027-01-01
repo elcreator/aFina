@@ -15,6 +15,7 @@ use Elcreator\aFina\Guidance\SettingHelps;
 use Elcreator\aFina\Mcp\Compat;
 use Elcreator\aFina\Mcp\Tools\AdviceAnswersTool;
 use Elcreator\aFina\Mcp\Tools\AdviceAskTool;
+use Elcreator\aFina\Mcp\Tools\SetupTool;
 use Elcreator\aFina\Mcp\Tools\AdviceReviewTool;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Setup\OpenQuestion;
@@ -294,4 +295,24 @@ it('writes nothing on an eMCP that cannot gate writes', function () {
     expect(($this->ask)(($this->draft)())['data']['error'])->toBe('refused')
         ->and(($this->review)(['answer' => $answer, 'decision' => 'reject', 'confirm' => true])['data']['error'])->toBe('refused')
         ->and(($this->events)())->toBe($before);
+});
+
+it('lists the ids and labels a question may be about to an account that only manages aFina', function () {
+    $manager = fn (string $tool, array $args): array => ($this->agent)($tool, $args, 3, [Permissions::MANAGE]);
+    // The setup list is for those who view aFina and stays so.
+    expect($manager(SetupTool::class, [])['ok'])->toBeFalse();
+
+    $listed = $manager(AdviceAskTool::class, ['action' => 'subjects']);
+    $byId = array_column($listed['data']['connections'], null, 'connection');
+    expect($listed['ok'])->toBeTrue()->and(array_keys($byId))->toEqualCanonicalizing([$this->live->id(), $this->other->id()])
+        ->and(array_keys($byId[$this->live->id()]))->toBe(['connection', 'title', 'subjects'])
+        ->and($byId[$this->live->id()]['title'])->toContain('acme')
+        ->and($byId[$this->live->id()]['subjects'])->toEqualCanonicalizing([['subject' => AFINA_AGENT_MODE, 'label' => 'Orders or invoices?'],
+            ['subject' => AFINA_AGENT_GIFT, 'label' => 'When is tax recorded for gift cards?']])
+        ->and($listed['json'])->not->toContain(AFINA_MCP_MARKER);
+
+    $one = $manager(AdviceAskTool::class, ['action' => 'subjects', 'connection' => $this->other->id()]);
+    expect(array_column($one['data']['connections'], 'connection'))->toBe([$this->other->id()])
+        ->and($manager(AdviceAskTool::class, ($this->draft)(['subjects' => array_column($byId[$this->live->id()]['subjects'], 'subject')]))['ok'])->toBeTrue()
+        ->and(($this->agent)(AdviceAskTool::class, ['action' => 'subjects'], 9, [Permissions::VIEW])['ok'])->toBeFalse();
 });
