@@ -16,6 +16,7 @@ use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Setup\Checks\ConnectionStatusCheck;
 use Elcreator\aFina\Setup\SetupScope;
 use Elcreator\aFina\Setup\SetupState;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -293,6 +294,26 @@ it('keeps the outcome of a test by hand made during an automatic one', function 
 
     expect(($this->run)()['dropped'])->toBe(1)
         ->and(($this->row)())->checked_by->toBe('hand')->result->toBe('ok');
+});
+
+it('never puts an automatic success over a test by hand that is just being stored', function () {
+    ($this->due)();
+    $token = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+    $asked = $this->repo->get($this->id);
+    $tried = false;
+    // The automatic test ends as soon as anything of the one by hand can be seen by others.
+    DB::connection()->getEventDispatcher()->listen(TransactionCommitted::class, function () use (&$tried, $token, $asked) {
+        if (!$tried && DB::transactionLevel() === 0 && $this->repo->lastCheck($this->id)['status'] === 'error') {
+            $tried = true;
+            expect($this->checks->finish($token, $asked, new ConnectionCheck('active', 'older', []), false))->toBeNull();
+        }
+    });
+    FakeConnector::$health = ['status' => 'error'];
+    afinaConnections()->test($this->id);
+
+    expect($tried)->toBeTrue()->and($this->repo->get($this->id)->status())->toBe('error')
+        ->and($this->repo->lastCheck($this->id)['status'])->toBe('error')
+        ->and(($this->row)())->checked_by->toBe('hand')->result->toBe('no_answer');
 });
 
 it('lets one run take a connection and picks it up again after a run that died', function () {
