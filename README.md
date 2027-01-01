@@ -97,9 +97,12 @@ and are merged under `cms.settings.aFina`. Credentials never go into configurati
 
 ```
 cd /path/to/site/core
-composer require elcreator/afina
+php artisan package:installrequire elcreator/afina "*"
 php artisan migrate
 ```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 `migrate` also creates the encryption key file `core/custom/afina.secret` when no key is configured; run it as the user
 the site and its cron run as. `php artisan afina:secret:create` does the same later. See

@@ -927,13 +927,14 @@ it('runs the barrier of a park completion within the short lock wait', function 
             return 'mysql';
         }
 
-        public function select($query, $bindings = [], $useReadPdo = true)
+        // Laravel 13 has a fourth parameter.
+        public function select($query, $bindings = [], $useReadPdo = true, array $fetchUsing = [])
         {
             if (str_contains($query, '"afina_sequences"')) {
                 $this->log[] = 'barrier';
             }
 
-            return parent::select($query, $bindings, $useReadPdo);
+            return parent::select(...func_get_args());
         }
 
         public function selectOne($query, $bindings = [], $useReadPdo = true)
