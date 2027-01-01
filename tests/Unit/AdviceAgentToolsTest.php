@@ -304,7 +304,7 @@ it('lists the ids and labels a question may be about to an account that only man
 
     $listed = $manager(AdviceAskTool::class, ['action' => 'subjects']);
     $byId = array_column($listed['data']['connections'], null, 'connection');
-    expect($listed['ok'])->toBeTrue()->and(array_keys($byId))->toEqualCanonicalizing([$this->live->id(), $this->other->id()])
+    expect($listed['ok'])->toBeTrue()->and($listed['data']['known'])->toBeTrue()->and(array_keys($byId))->toEqualCanonicalizing([$this->live->id(), $this->other->id()])
         ->and(array_keys($byId[$this->live->id()]))->toBe(['connection', 'title', 'subjects'])
         ->and($byId[$this->live->id()]['title'])->toContain('acme')
         ->and($byId[$this->live->id()]['subjects'])->toEqualCanonicalizing([['subject' => AFINA_AGENT_MODE, 'label' => 'Orders or invoices?'],
@@ -315,4 +315,9 @@ it('lists the ids and labels a question may be about to an account that only man
     expect(array_column($one['data']['connections'], 'connection'))->toBe([$this->other->id()])
         ->and($manager(AdviceAskTool::class, ($this->draft)(['subjects' => array_column($byId[$this->live->id()]['subjects'], 'subject')]))['ok'])->toBeTrue()
         ->and(($this->agent)(AdviceAskTool::class, ['action' => 'subjects'], 9, [Permissions::VIEW])['ok'])->toBeFalse();
+
+    // Without the checks an empty list is no "nothing to ask".
+    DB::table('afina_setup_results')->where('check_key', 'decisions')->delete();
+    $unchecked = $manager(AdviceAskTool::class, ['action' => 'subjects'])['data'];
+    expect($unchecked['known'])->toBeFalse()->and($unchecked['connections'])->toBe([]);
 });

@@ -160,7 +160,8 @@ final class SetupAdmin
      * What a question for an accountant may be about, for those who manage aFina without viewing it: ids and labels of
      * the open decisions by connection, and nothing else of the setup list.
      *
-     * @return list<array{connection: string, title: string, subjects: list<array{subject: string, label: string}>}>
+     * @return array{known: bool, connections: list<array{connection: string, title: string, subjects: list<array{subject: string, label: string}>}>} known
+     *         false: the checks did not run, failed or are out of date, so decisions may be missing
      */
     public function askable(string $connection = ''): array
     {
@@ -171,9 +172,10 @@ final class SetupAdmin
             $connections[$c->id()] = $c;
         }
 
+        $advice = $this->advice('', $connection, $connections, true);
         $out = [];
 
-        foreach ($this->advice('', $connection, $connections, true)['rows'] as $row) {
+        foreach ($advice['rows'] as $row) {
             $id = $row['connection_id'];
 
             if ($row['open'] === true && isset($connections[$id])) {
@@ -182,7 +184,7 @@ final class SetupAdmin
             }
         }
 
-        return array_values($out);
+        return ['known' => $advice['known'], 'connections' => array_values($out)];
     }
 
     /**

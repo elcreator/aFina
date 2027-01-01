@@ -253,7 +253,7 @@ final class QuestionnaireAdmin
         $action = self::text($a, 'action', 16);
 
         if ($action === 'subjects') {
-            return ['connections' => (new SetupAdmin($this->app, $this->access))->askable(self::text($a, 'connection', 36))];
+            return (new SetupAdmin($this->app, $this->access))->askable(self::text($a, 'connection', 36));
         }
 
         if ($action === 'draft') {

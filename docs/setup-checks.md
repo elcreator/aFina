@@ -199,7 +199,7 @@ accountant's own answer apart from advice the owner entered, and the acceptance 
 
 **Through an agent.** The [agent tools](mcp.md) `afina.advice.ask`, `afina.advice.answers` and `afina.advice.review` do steps
 1, 2 and 4 for a manager with `afina_manage`, under the same rules. Every write needs `confirm=true`. `afina.advice.ask` with `action=subjects` lists
-what a request may be about, so that an account with `afina_manage` alone can ask: `afina.setup.list` needs `afina_view`. The owner may tell the
+what a request may be about, so that an account with `afina_manage` alone can ask: `afina.setup.list` needs `afina_view`. Its `known` is false when the checks did not run or are out of date, so decisions may be missing. The owner may tell the
 agent to skip the reason: none is stored then, while the page always asks for one. Accepting an answer that proposes a value
 first gives the settings preview and applies it only with its token; recording the advice alone has to be asked for
 (`advice_only`). The list names nobody; one request, asked for by its id, shows the names and texts, which then go to the
