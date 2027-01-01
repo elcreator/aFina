@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: event `CorrectionDecided` (v1, entity `document_correction`), published once for every decision a person takes about a correction on the Documents tab: settled, recorded as
+  issued by hand, abandoned, moved or released. It has ids, codes and amounts only and [is no refund](docs/legal-documents.md#the-event-of-a-decision). The decision and its event are
+  stored together, so a decision fails when the event cannot be stored. No released package subscribes to it; one that takes every type gets it. No migration.
 - Added: *Edit* of a connection shows its webhook address with a *Copy* button as soon as the connection exists, for payment providers and connectors that receive webhooks.
   While the address of the site is unknown, it names the setting to fill in (`scommerce.site_url`) instead. aFina still registers no webhook at a service.
 - Added for packages: a payment provider or a connector's webhook verifier that implements `Webhooks\NamesWebhookEvents` has its events listed next to that address. A

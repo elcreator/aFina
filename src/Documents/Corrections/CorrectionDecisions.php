@@ -6,9 +6,13 @@ use Carbon\Carbon;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\EventValidator;
+use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Security\SecretMask;
+use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -22,6 +26,8 @@ use Illuminate\Support\Str;
  * options() gives each correction's choices with `seen`, a fingerprint of what they were made from. A decision takes it
  * back and is refused (`changed`) when anything differs under the original's lock, so of two people deciding from the
  * same page only the first is recorded. The caller checks the permission (afina_refund).
+ *
+ * Every decision publishes one CorrectionDecided in its own transaction; a refused one publishes nothing.
  */
 final class CorrectionDecisions
 {
@@ -47,7 +53,8 @@ final class CorrectionDecisions
     private CorrectionQueries $queries;
     private CorrectionLedger $ledger;
 
-    public function __construct(?CorrectionQueries $queries = null, ?CorrectionLedger $ledger = null, private ?string $connection = null)
+    public function __construct(?CorrectionQueries $queries = null, ?CorrectionLedger $ledger = null, private ?string $connection = null,
+        private ?EventPublisher $publisher = null)
     {
         $this->queries = $queries ?? new CorrectionQueries($connection);
         $this->ledger = $ledger ?? new CorrectionLedger($this->queries, $connection);
@@ -231,7 +238,7 @@ final class CorrectionDecisions
                 ?? throw new CorrectionException('target_unknown', "Correction {$targetId} cannot take settlement {$settlementId} over.");
 
             return $this->ledger->moveSettlement($settlementId, $targetId, $target['takes_minor'], $actor);
-        }, settlementId: $settlementId);
+        }, settlementId: $settlementId, targetId: $targetId);
     }
 
     /**
@@ -267,14 +274,15 @@ final class CorrectionDecisions
 
     /**
      * One decision: the original locked before anything is read, the choices compared with what the person saw, the
-     * ledger's call, and who decided, all in one transaction.
+     * ledger's call, who decided and the event that tells it, all in one transaction.
      *
      * @template T of CorrectionRecord|SettlementRecord
      * @param callable(CorrectionRecord, array<string, mixed>, DbConnection, object): T $act
      * @param string|null $settlementId move and release: the settlement decided about, stored with the one that took it over
+     * @param string|null $targetId move: the correction that took it over
      * @return T
      */
-    private function decide(string $correctionId, string $seen, string $action, string $actor, ?string $note, callable $act, ?string $evidence = null, ?string $reasonCode = null, ?string $settlementId = null): CorrectionRecord|SettlementRecord
+    private function decide(string $correctionId, string $seen, string $action, string $actor, ?string $note, callable $act, ?string $evidence = null, ?string $reasonCode = null, ?string $settlementId = null, ?string $targetId = null): CorrectionRecord|SettlementRecord
     {
         if (!EventValidator::boundedString($actor, 1, 64)) {
             throw new \InvalidArgumentException('A decision names its actor in 1 to 64 characters.');
@@ -284,7 +292,7 @@ final class CorrectionDecisions
         $originalId = $this->db()->table('afina_document_corrections')->where('uuid', $correctionId)->value('original_id')
             ?? throw new CorrectionException('correction_unknown', "No correction {$correctionId}.");
 
-        return $this->db()->transaction(function (DbConnection $db) use ($originalId, $correctionId, $seen, $action, $actor, $note, $act, $evidence, $reasonCode, $settlementId) {
+        return $this->db()->transaction(function (DbConnection $db) use ($originalId, $correctionId, $seen, $action, $actor, $note, $act, $evidence, $reasonCode, $settlementId, $targetId) {
             $original = $db->table('afina_documents')->where('id', $originalId)->lockForUpdate()->first();
             $options = $this->optionsOf($db, $original)[$correctionId] ?? null;
 
@@ -302,18 +310,48 @@ final class CorrectionDecisions
             $amount = !$settled ? abs($record->netMinor) : $released['held_minor'] ?? $result->amountMinor;
             $note = $note === null || $original->restricted_at !== null ? null : SecretMask::redact($note, self::NOTE_MAX);
 
+            $decisionId = (string) Str::uuid();
+            $now = Carbon::now('UTC');
+
             $db->table(self::TABLE)->insert([
-                'uuid' => (string) Str::uuid(), 'correction_id' => $row->id, 'action' => $action,
+                'uuid' => $decisionId, 'correction_id' => $row->id, 'action' => $action,
                 'settlement_id' => $settled ? $rowId($settlementId ?? $result->id) : null, 'amount_minor' => $amount, 'currency' => $record->currency, 'reason_code' => $reasonCode,
                 'evidence' => $settled ? $result->evidence : $evidence, 'note' => $note === '' ? null : $note, 'actor' => $actor,
-                'created_at' => Carbon::now('UTC')->format('Y-m-d H:i:s.v'),
+                'created_at' => $now->format('Y-m-d H:i:s.v'),
             ] + ($action === self::MOVE ? ['target_id' => $rowId($result->id)] : [])
                 + ($released !== null && $this->queries->tracesHandOvers($db) ? ['handed_over_minor' => $released['hands_over_minor']] : []));
+
+            $held = $settlementId === null ? null : self::heldOf($record, $options, $settlementId);
+            $this->publish($db, CorrectionDecided::event($record, $original, [
+                'decision_id' => $decisionId,
+                'decision' => $action,
+                'amount_minor' => $amount,
+                'correcting_document_id' => $settled ? $record->documentId : $result->documentId,
+                'settlement_id' => $settled ? $settlementId ?? $result->id : null,
+                'settlement_kind' => $settled ? $result->kind : null,
+                'refund_id' => $held['refund_id'] ?? ($settled ? $result->refundId() : null),
+                'target_correction_id' => $targetId,
+                'target_settlement_id' => $action === self::MOVE ? $result->id : null,
+                'handed_over_minor' => $released['hands_over_minor'] ?? null,
+                'reason_code' => $reasonCode,
+            ], $actor, $now));
 
             // Read again: what was handed over is told by the decision just stored.
             return $released === null ? $result
                 : array_values(array_filter($this->queries->records($db, [$row])[0]->settlements, static fn (SettlementRecord $s) => $s->id === $result->id))[0];
         });
+    }
+
+    /** Last in the transaction: publishers wait for each other until it ends. */
+    private function publish(DbConnection $db, IntegrationEvent $event): void
+    {
+        $publisher = $this->publisher ??= Container::getInstance()->make(EventPublisher::class);
+
+        if ($publisher instanceof OutboxPublisher && !$publisher->joins($db)) {
+            throw new \LogicException('The outbox uses another database connection, so the decision could not commit with its event.');
+        }
+
+        $publisher->publish($event);
     }
 
     /** settle(), where the same settlement again is refused: the person would be told that it was stored now, by them. */
