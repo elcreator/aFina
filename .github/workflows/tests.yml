@@ -54,6 +54,9 @@ jobs:
           coverage: none
           tools: composer:v2
 
+      # Older zone names such as Europe/Kiev, which PHP reads from the system here.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq tzdata-legacy
+
       # Downloads of release archives from GitHub are limited hard for anonymous callers.
       - run: composer config --global --auth github-oauth.github.com "${{ github.token }}"
 
@@ -127,6 +130,9 @@ jobs:
           ini-values: memory_limit=3G
           coverage: none
           tools: composer:v2
+
+      # Older zone names such as Europe/Kiev, which PHP reads from the system here.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq tzdata-legacy
 
       # Downloads of release archives from GitHub are limited hard for anonymous callers.
       - run: composer config --global --auth github-oauth.github.com "${{ github.token }}"
