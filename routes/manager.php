@@ -58,6 +58,7 @@ Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina
 Route::post('/reviews/ledger/open', [ModuleController::class, 'ledgerOpen'])->name('afina.manager.ledger_open');
 Route::post('/reviews/ledger/withdraw', [ModuleController::class, 'ledgerWithdraw'])->name('afina.manager.ledger_withdraw');
 Route::post('/reviews/ledger/recheck', [ModuleController::class, 'ledgerRecheck'])->name('afina.manager.ledger_recheck');
+Route::post('/reviews/capture/confirm', [ModuleController::class, 'captureConfirm'])->name('afina.manager.capture_confirm');
 Route::post('/reviews/preview', [ModuleController::class, 'reviewPreview'])->name('afina.manager.review_preview');
 // Changes nothing; a POST so that no link, reload or other site can have personal values read.
 Route::post('/reviews/personal', [ModuleController::class, 'reviewPersonal'])->name('afina.manager.review_personal');

@@ -76,6 +76,7 @@ use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\ManualReceiptException;
+use Elcreator\aFina\SCommerce\Payments\ManualMoneyReviews;
 use Elcreator\aFina\SCommerce\Payments\ManualReceipts;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aFina\SCommerce\OrderBackfill;
@@ -369,7 +370,8 @@ final class Operations
             $source['items'] = array_map(fn (array $item) => $this->itemForAgent($item), $source['items']);
         }
 
-        return $result + (in_array($this->text($a, 'source', 64), ['', PeriodReviews::KEY], true) ? ['open_ledgers' => $this->ledgerAdmin()->standingForAgent()] : []);
+        return $result + (in_array($this->text($a, 'source', 64), ['', PeriodReviews::KEY], true) ? ['open_ledgers' => $this->ledgerAdmin()->standingForAgent()] : [])
+            + ($this->text($a, 'source', 64) === ManualMoneyReviews::KEY ? ['earlier_captures' => $this->earlierCaptureAdmin()->list(Input::revision($a, 'captures_after') ?? 0)] : []);
     }
 
     /**
@@ -759,6 +761,12 @@ final class Operations
     public function ledgerAdmin(): LedgerAdmin
     {
         return new LedgerAdmin($this->app, $this->access, $this->logger(), $this->gate);
+    }
+
+    /** Payments counted from a paid status alone, with this manager, channel and gate. */
+    public function earlierCaptureAdmin(): EarlierCaptureAdmin
+    {
+        return new EarlierCaptureAdmin($this->app, $this->access, $this->logger(), $this->gate);
     }
 
     /** The E-mail tab and its test e-mail, with this manager, channel and gate. */

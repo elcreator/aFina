@@ -40,6 +40,8 @@ number is found here by the e-mail address, so name it too (`--email`).
 
 The note a manager left on a [decision about a correction](legal-documents.md#decisions-by-hand) is blanked with the document; the
 evidence they named stays, as proof of the settlement, so it should hold a reference and no name.
+What a person wrote when they decided on [money of an order](scommerce-adapter.md#checking-earlier-captures) (`afina_shop_manual_money`) is
+blanked with the order's data. The bank or terminal reference stays as evidence, so it should hold no name.
 What a person wrote when they recorded an [obligation](obligations.md) as done by hand (`afina_obligation_marks`: reason,
 evidence, reason to reopen) is blanked for the deadlines of a document that an erasure restricts. The statements about
 other sources have no subject to follow and need none of it.

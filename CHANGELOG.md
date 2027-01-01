@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: the Reviews tab lists payments that were counted from a paid status alone, and a person with `afina_manage` and `afina_capture`
+  [confirms](docs/scommerce-adapter.md#checking-earlier-captures) one at a time that it agrees with the bank. Nothing in Finance changes. One that is not right stays in the list;
+  aFina cannot correct it yet. An agent only reads the list (`earlier_captures` of `afina.review.list`). No migration.
+- Fixed: erasing a buyer's data also blanks what people wrote when they decided on money of the buyer's orders. The bank reference stays.
+- Fixed: `afina:scommerce:paid-status` shows the time the money was counted for. Before, it showed when aFina recorded the payment, which can be the next day.
+- Changed: `afina:scommerce:paid-status` also lists a payment whose paid status the shop took back later, when marking the order paid had made its row.
 - Added: for a ledger whose accounting system tells nothing about its periods, a person with `afina_manage` can say once in the Reviews tab that it is
   [open until they say otherwise](docs/accounting-periods.md#open-until-you-say-otherwise), instead of answering for every posting. It never answers for a reported lock, a refusal, a
   missing date or a posting only people decide about. An agent sees it in `afina.review.list` (`open_ledgers`) and cannot change it.

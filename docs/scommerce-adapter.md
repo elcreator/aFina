@@ -650,13 +650,33 @@ shop takes the status back, the review closes by itself (sCommerce's event or th
 `capture` in `config/aFina.php` counts a paid status at once with the order's method, as earlier versions did. Captures
 made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,
 oldest first, a page of up to 200 at a time (`--after` takes the cursor it prints), so an accountant can compare them
-with the bank. The time is told in the time zone kept with the payment. It changes nothing.
+with the bank. The time is told in the time zone kept with the payment. It changes nothing; a person confirms each
+in the Reviews tab, see [Checking earlier captures](#checking-earlier-captures).
 
 Earlier versions compared the day with the UTC day of the recording: money of 31 December entered at 00:30 on 1 January in
 Bratislava was counted on 1 January. `php artisan afina:scommerce:manual-days` lists money recorded by hand that is counted
 on another day than the one entered (`--limit`, `--after`; `--json` prints `rows` and `next`), in the time zone kept with it;
 `zone_from` is `assumed` where that zone is a guess: the website's at the update, or, for a receipt of an earlier form
 counted later, at the counting. It changes nothing: the event is published and may be booked, so a person corrects it.
+
+### Checking earlier captures
+
+The Reviews tab lists the payments counted from a paid status that nobody checked yet, under *Payments counted from a paid
+status*: order, amount, method, when it was counted, what is not refunded. A person with `afina_manage` and
+`afina_capture` confirms one payment at a time with *It is right*, when money, day and method agree with the bank. It asks
+for a reason or a reference and a confirmation of the order and the amount. aFina keeps who, when and why in
+`afina_shop_manual_money` (state `confirmed`). Nothing in Finance changes and no connector is told. There is no action for
+several, and a confirmation cannot be undone. An agent reads the list (`earlier_captures` of `afina.review.list` with
+`source` `shop_manual_money`) and cannot confirm.
+
+**When a payment is not right,** do not confirm it: it stays in the list. Ask your accountant how to correct it. aFina has no
+action for it yet. A refund recorded in the shop only to correct such a payment reaches the connectors as an ordinary
+`PaymentRefunded`: aFinaFakturoid and aFinaEfaktura then correct or cancel the invoice of the order by themselves, and aZoho does
+with `refund.export` `auto`, although the sale stands. With [e-mails to buyers](integration/buyer-mail.md) on for corrections, the buyer
+gets that document.
+
+Not listed are payments whose shop row is gone and a row of another provider that a manager had set to Paid and later took back:
+nothing tells any more that a paid status made them.
 
 ### Refunds of shop payments
 
