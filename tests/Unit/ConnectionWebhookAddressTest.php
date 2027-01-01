@@ -118,7 +118,8 @@ it('shows the address of a payment provider to copy, in any status, and no event
     $connection = ($this->connect)(MockPaymentProvider::ID, $status);
 
     expect(($this->page)($connection))->toContain('value="https://shop.example/afina/finance/webhooks/' . $connection->publicId() . '"')
-        ->toContain("getElementById('af-webhook-address').value)\">Copy</button>")
+        // Over plain HTTP browsers offer no navigator.clipboard.
+        ->toContain("getElementById('af-webhook-address'); f.select(); navigator.clipboard ? navigator.clipboard.writeText(f.value) : document.execCommand('copy')\">Copy</button>")
         ->not->toContain('Subscribe the webhook to these events');
 })->with(['active', 'pending_auth', 'disabled']);
 

@@ -77,7 +77,7 @@
                 @else
                     <div class="af-form">
                         <label>{{ $ui->t('ui_connection_webhook_address') }}<input type="text" id="af-webhook-address" readonly size="80" value="{{ $edit['webhook']['url'] }}"></label>
-                        <button type="button" class="af-btn is-plain" onclick="navigator.clipboard.writeText(document.getElementById('af-webhook-address').value)">{{ $ui->t('ui_oauth_copy') }}</button>
+                        <button type="button" class="af-btn is-plain" onclick="const f = document.getElementById('af-webhook-address'); f.select(); navigator.clipboard ? navigator.clipboard.writeText(f.value) : document.execCommand('copy')">{{ $ui->t('ui_oauth_copy') }}</button>
                     </div>
                     <p class="af-note">{{ $ui->t('ui_connection_webhook_note', ['setting' => \Elcreator\aFina\Webhooks\WebhookEndpoints::SITE_URL_SETTING]) }}</p>
                 @endif
@@ -175,7 +175,7 @@
                 @if(($oauth['callback'] ?? '') !== '')
                     <div class="af-form">
                         <label>{{ $ui->t('ui_oauth_redirect_uri') }}<input type="text" id="af-oauth-callback" readonly size="60" value="{{ $oauth['callback'] }}"></label>
-                        <button type="button" class="af-btn is-plain" onclick="navigator.clipboard.writeText(document.getElementById('af-oauth-callback').value)">{{ $ui->t('ui_oauth_copy') }}</button>
+                        <button type="button" class="af-btn is-plain" onclick="const f = document.getElementById('af-oauth-callback'); f.select(); navigator.clipboard ? navigator.clipboard.writeText(f.value) : document.execCommand('copy')">{{ $ui->t('ui_oauth_copy') }}</button>
                     </div>
                     <p class="af-note">{{ $ui->t('ui_oauth_redirect_note') }}</p>
                     @if($edit['oauth']['redirect_moved'] ?? false)
