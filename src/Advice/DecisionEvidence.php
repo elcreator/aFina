@@ -246,14 +246,18 @@ final class DecisionEvidence
         return (int) $db->table(self::TABLE)->insertGetId(self::normal(self::bound($db, $row)) + ['submission_key' => $key, 'created_at' => Carbon::now()->utc()]);
     }
 
-    /** The newest row of a kind recorded for a source, such as the answer an acceptance relies on. */
-    public function ofSource(string $type, string $id, string $kind): ?int
+    /**
+     * The newest row of a kind recorded for a source, such as the answer an acceptance relies on. A withdrawal is of the
+     * same kind as what it withdraws: name the $outcome where one can exist.
+     */
+    public function ofSource(string $type, string $id, string $kind, ?string $outcome = null): ?int
     {
         if (!$this->installed()) {
             return null;
         }
 
-        $found = $this->db()->table(self::TABLE)->where('source_type', $type)->where('source_id', $id)->where('kind', $kind)->max('id');
+        $found = $this->db()->table(self::TABLE)->where('source_type', $type)->where('source_id', $id)->where('kind', $kind)
+            ->when($outcome !== null, static fn ($q) => $q->where('outcome', $outcome))->max('id');
 
         return $found === null ? null : (int) $found;
     }
@@ -426,7 +430,8 @@ final class DecisionEvidence
             'flags' => $flags,
             // A record somebody amended, replaced or withdrew is history; the record that followed it is the one to review.
             'needs_review' => in_array($row->kind, [self::CONFIRMATION, self::ACTIVATION, self::DECISION], true) && $row->outcome !== self::WITHDRAWN && $later === null
-                && $flags !== [],
+                // A disagreement asked for nothing but the undo that changed what it relies on.
+                && array_diff($flags, $row->outcome === self::DISAGREED ? ['basis_changed'] : []) !== [],
             'reason_given' => $row->reason !== null,
         ];
 

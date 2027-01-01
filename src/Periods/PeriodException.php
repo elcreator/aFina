@@ -13,6 +13,8 @@ final class PeriodException extends \RuntimeException
     public const STATE = 'state';
     /** Posted or linked twice, under two references. */
     public const DUPLICATE = 'duplicate';
+    /** An agent, or nobody known, asked for what only a person decides. */
+    public const PEOPLE_ONLY = 'people_only';
 
     /** @param list<string> $fields the dates that differ, for DATES_CHANGED */
     public function __construct(public readonly string $reason, string $message, public readonly array $fields = [])
