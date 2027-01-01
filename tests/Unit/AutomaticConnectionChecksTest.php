@@ -412,6 +412,27 @@ it('waits for the end of a rate limit', function () {
         ->and(($this->row)()->failures)->toEqual(0);
 });
 
+it('asks nothing when the connection was paused or rate limited while it was taken', function (array $change, int $wait) {
+    ($this->due)();
+    $done = false;
+    DB::listen(function ($query) use (&$done, $change) {
+        if (!$done && str_starts_with($query->sql, 'update') && str_contains($query->sql, 'claim_token')) {
+            $done = true;
+            DB::table('afina_connections')->where('id', $this->id)->update($change);
+        }
+    });
+    ($this->run)();
+
+    expect($done)->toBeTrue()->and(FakeConnector::$calls)->toBe(0)
+        ->and(($this->row)()->claim_token)->toBeNull()
+        ->and((int) ($this->row)()->next_ts)->toBe(Carbon::now()->getTimestamp() + $wait)
+        ->and(($this->row)()->failures)->toEqual(0);
+})->with([
+    'paused' => [['status' => 'paused'], 3600],
+    'disabled' => [['status' => 'disabled'], 3600],
+    'rate limited' => [['throttled_until' => '2027-02-10 12:00:00.000'], 7201],
+]);
+
 it('says that a package without a check cannot be tested', function () {
     $this->app->make(ConnectionSources::class)->add(new class () extends AbstractConnectionSource {
         public function schemas(): array

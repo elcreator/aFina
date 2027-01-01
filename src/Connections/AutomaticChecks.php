@@ -50,18 +50,6 @@ final class AutomaticChecks
     /** @return ?string the result kept, `dropped`, or null when nothing was asked */
     private function test(string $id, int $next): ?string
     {
-        try {
-            $connection = $this->manager->get($id);
-        } catch (ConnectionRefused) {
-            return null; // deleted meanwhile
-        }
-
-        if ($connection->isThrottled()) {
-            $this->checks->postpone($id, $next, $connection->throttledUntil()->getTimestamp() + 1);
-
-            return null;
-        }
-
         $token = $this->checks->claim($id, $next);
 
         if ($token === null) {
@@ -72,6 +60,19 @@ final class AutomaticChecks
         try {
             $connection = $this->manager->get($id);
         } catch (ConnectionRefused) {
+            return null; // deleted meanwhile
+        }
+
+        // Paused or rate limited since the list was read: the service is not asked.
+        if (!in_array($connection->status(), ConnectionChecks::TESTED, true)) {
+            $this->checks->release($token);
+
+            return null;
+        }
+
+        if ($connection->isThrottled()) {
+            $this->checks->release($token, $connection->throttledUntil()->getTimestamp() + 1);
+
             return null;
         }
 
