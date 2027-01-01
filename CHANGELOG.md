@@ -3,9 +3,8 @@
 ## Unreleased
 
 - Added: the Reviews tab lists payments that were counted from a paid status alone, and a person with `afina_manage` and `afina_capture`
-  [confirms or reverses](docs/scommerce-adapter.md#checking-earlier-captures) one at a time. Confirming changes nothing in Finance. A reversal is a refund dated now, for good;
-  the old payment and its day stay. An agent only reads the list (`earlier_captures` of `afina.review.list`). No migration.
-  **Before reversing a payment of an order with an invoice, ask your accountant:** aFinaFakturoid and aFinaEfaktura correct or cancel the invoice by themselves, also when the sale stands, and the buyer may get the credit note by e-mail.
+  [confirms](docs/scommerce-adapter.md#checking-earlier-captures) one at a time that it agrees with the bank. Nothing in Finance changes. One that is not right stays in the list;
+  aFina cannot correct it yet. An agent only reads the list (`earlier_captures` of `afina.review.list`). No migration.
 - Changed: `afina:scommerce:paid-status` also lists a payment whose paid status the shop took back later, when marking the order paid had made its row.
 - Added: for a ledger whose accounting system tells nothing about its periods, a person with `afina_manage` can say once in the Reviews tab that it is
   [open until they say otherwise](docs/accounting-periods.md#open-until-you-say-otherwise), instead of answering for every posting. It never answers for a reported lock, a refusal, a

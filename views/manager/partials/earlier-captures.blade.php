@@ -1,8 +1,9 @@
-{{-- Payments counted from a paid status alone, one form per payment and decision. Needs $captures (EarlierCaptureAdmin::page()). --}}
+{{-- Payments counted from a paid status alone, one form per payment. Needs $captures (EarlierCaptureAdmin::page()). --}}
 @if($captures['rows'] !== [] || $captures['next'] !== null || $captures['after'] > 0 || $captures['decided'] !== [])
 <section class="af-card" id="af-captures" style="margin-bottom:.75rem">
     <h3>{{ $ui->t('ui_captures') }}</h3>
     <p class="af-small">{{ $ui->t('ui_captures_intro') }}</p>
+    @if($captures['rows'] !== [])<p class="af-small">{{ $ui->t('ui_captures_wrong') }}</p>@endif
     @if(!$captures['ready'])<p class="af-note">{{ $ui->t('ui_captures_migrate') }}</p>@endif
     @if($captures['rows'] === [])
         <p class="af-small af-muted">{{ $ui->t('ui_captures_none') }}</p>
@@ -35,25 +36,6 @@
                                     <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_captures_confirm') }}</button>
                                 </form>
                             </details>
-                            @if($row['held_minor'] > 0)
-                                <details class="af-act"><summary>{{ $ui->t('ui_captures_reverse') }}</summary>
-                                    <form class="af-form" method="post" action="{{ $ui->action('reviews/capture/reverse') }}">
-                                        @include('aFina::manager.partials.form')
-                                        <input type="hidden" name="payment" value="{{ $row['payment'] }}">
-                                        <input type="hidden" name="order" value="{{ $row['order'] }}">
-                                        <input type="hidden" name="held" value="{{ $row['held_minor'] }}">
-                                        <p class="af-small">{{ $ui->t('ui_captures_reverse_note') }}</p>
-                                        <p class="af-small af-warn">{{ $ui->t('ui_captures_reverse_documents') }}</p>
-                                        @if(($captures['consumers'][$row['environment']] ?? []) !== [])
-                                            <p class="af-small">{{ $ui->t('ui_captures_reverse_consumers', ['consumers' => implode(', ', $captures['consumers'][$row['environment']])]) }}</p>
-                                        @endif
-                                        <p class="af-small">{{ $ui->t('ui_captures_reverse_again') }}</p>
-                                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
-                                        <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_captures_reverse_check', ['amount' => $row['holds'], 'order' => $row['order']]) }}</label>
-                                        <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_captures_reverse') }}</button>
-                                    </form>
-                                </details>
-                            @endif
                         @endif
                     </td>
                 </tr>

@@ -41,9 +41,8 @@ final class ManualMoney
     public const CAPTURED = 'captured';
     public const DECLINED = 'declined';
     public const WITHDRAWN = 'withdrawn';
-    /** A payment counted from a paid status that a person checked later: right, or taken back (EarlierCaptures). */
+    /** A payment counted from a paid status that a person checked later and found right (EarlierCaptures). */
     public const CONFIRMED = 'confirmed';
-    public const REVERSED = 'reversed';
 
     /** Review code of a paid status without a recorded receipt. */
     public const CODE_PAID_FLAG = 'SHOP_PAID_WITHOUT_RECEIPT';
@@ -170,11 +169,11 @@ final class ManualMoney
         return Schema::hasTable(self::TABLE);
     }
 
-    /** Whether the row waits for a decision, was decided not to be money or was reversed, so it never becomes a capture by itself. */
+    /** Whether the row waits for a decision or was decided not to be money, so it never becomes a capture by itself. */
     public function keepsOut(int $rowId): bool
     {
         return $this->installed() && DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', $rowId)
-            ->whereIn('state', [self::HELD, self::DECLINED, self::REVERSED])->exists();
+            ->whereIn('state', [self::HELD, self::DECLINED])->exists();
     }
 
     /** A paid status to decide on; nothing when it is there already. */
@@ -315,7 +314,7 @@ final class ManualMoney
 
     /**
      * Captures made from a paid status before it waited for a decision (or while `scommerce.paid_status` is `capture`),
-     * oldest first, read-only: what an accountant compares with the bank. EarlierCaptures decides on one. Reads at most 500 captures a call.
+     * oldest first, read-only: what an accountant compares with the bank. EarlierCaptures confirms one. Reads at most 500 captures a call.
      *
      * @return array{rows: list<array{payment: string, order: string, ledger_row: int, amount: string, method: string, captured_at: string, zone: string, zone_from: string|null, environment: string, held_minor: int, holds: string}>, next: int|null}
      *         captured_at: the local time of `zone`, the time zone kept with the payment

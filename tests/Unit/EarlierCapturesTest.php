@@ -17,18 +17,11 @@ use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\EarlierCaptureAdmin;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\aFinaServiceProvider;
-use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
-use Elcreator\aFina\Documents\Corrections\CorrectionDuty;
-use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
-use Elcreator\aFina\Documents\DocumentLink;
-use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
-use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Mcp\Tools\ReviewsTool;
 use Elcreator\aFina\Review\ReviewException;
-use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\SCommerce\Payments\EarlierCaptures;
 use Elcreator\aFina\SCommerce\Payments\ManualMoney;
 use Elcreator\aFina\SCommerce\Payments\ManualReceipts;
@@ -161,83 +154,10 @@ it('confirms a payment once, keeps who, when and why, and changes nothing in Fin
         // An accounting service's copy is matched as before: the confirmation is no receipt with details.
         ->and($this->money->referenceOf($payment->uuid))->toBeNull()
         ->and($this->money->misdated()['rows'])->toBe([])
-        ->and(afinaEarlierRefused(fn () => $this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:8', 'no')))->toContain('confirmed this payment already')
         ->and(afinaEarlierEvents())->toBe($before[0]);
 });
 
-it('reverses a payment once: one refund now, the capture and its day stay', function () {
-    $payment = afinaEarlierPaid();
-    $capture = DB::table('afina_transactions')->sole();
-    Carbon::setTestNow('2027-02-10 09:00:00');
-
-    expect($this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'a private reason'))->toBeTrue()
-        ->and($this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'a private reason'))->toBeFalse()
-        ->and(afinaEarlierRefused(fn () => $this->earlier->confirm($payment->uuid, 'manager:8', 'yes')))->toContain('reversed this payment already')
-        ->and(DB::table('afina_transactions')->where('type', 'capture')->sole())->toEqual($capture)
-        ->and(DB::table('afina_transactions')->where('type', 'refund')->sole()->occurred_at)->toStartWith('2027-02-10 09:00:00')
-        ->and((array) DB::table('afina_refunds')->sole())->toMatchArray(['amount_minor' => 4990, 'reason' => 'paid_status_reversed', 'actor' => 'manager:7', 'provider_refund_id' => 'reversal:' . $payment->uuid])
-        ->and(array_count_values(afinaEarlierEvents())['PaymentRefunded'])->toBe(1)
-        ->and((string) DB::table('afina_events')->where('event_type', 'PaymentRefunded')->value('payload'))->not->toContain('private')
-        ->and(afinaEarlierHeld($payment))->toBe(0)
-        ->and($this->money->earlier()['rows'])->toBe([])
-        ->and(DB::table(ManualMoney::TABLE)->sole()->state)->toBe('reversed');
-});
-
-it('leaves the invoice of the order due for a correction, as any refund does, and tells it no other way', function () {
-    require_once __DIR__ . '/../documents.php';
-    $payment = afinaEarlierPaid();
-    $invoice = $this->app->make(DocumentRegistry::class)->record(afinaDocInvoice(environment: 'live', links: [DocumentLink::order('scommerce', $payment->order_local_id)]))->document->id;
-    $this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'paid on another day');
-    $position = (new CorrectionQueries())->position($invoice);
-
-    expect(array_map(static fn ($duty) => $duty->kind, $position->duties))->toBe([CorrectionDuty::CORRECT])->and($position->mirrored)->toBe([]);
-});
-
-it('does not count the row of a reversed payment again, and counts the true receipt once', function () {
-    $this->app['config']->set('cms.settings.aFina.scommerce.paid_status', 'review');
-    $payment = afinaEarlierPaid();
-    $rowId = (int) substr($payment->remote_payment_id, 7);
-    $shop = $this->app->make(ShopPayments::class);
-    $row = DB::table('s_order_payments')->where('id', $rowId)->first();
-    $order = FakeOrder::query()->find($payment->order_local_id);
-    $receipts = $this->app->make(ManualReceipts::class);
-    $this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'paid on another day');
-
-    // Still paid in the shop: reported again, scanned again, asked about again.
-    $shop->reported($rowId, false);
-    DB::table('s_order_payments')->where('id', $rowId)->update(['updated_at' => '2027-01-20 10:05:00']);
-    Carbon::setTestNow('2027-01-20 10:06:00');
-    $shop->scan();
-    $this->money->recorded($row, $order, 'live', 'manual', $payment->uuid);
-    $this->money->hold($row, $order, 'live', 'manual');
-    expect($this->money->keepsOut($rowId))->toBeTrue()
-        ->and(DB::table('afina_payments')->count())->toBe(1)
-        ->and(DB::table(ManualMoney::TABLE)->sole()->state)->toBe('reversed')
-        ->and(afinaEarlierHeld($payment))->toBe(0)
-        ->and($receipts->outstanding($order))->toBe(0);
-
-    // Set to pending the amount stays reserved; set to canceled the form takes the money again.
-    DB::table('s_order_payments')->where('id', $rowId)->update(['status' => 'pending']);
-    $shop->reported($rowId, false);
-    expect($receipts->outstanding($order))->toBe(0);
-    DB::table('s_order_payments')->where('id', $rowId)->update(['status' => 'canceled']);
-    $shop->reported($rowId, false);
-    expect($receipts->outstanding($order))->toBe(4990)
-        ->and(DB::table(ManualMoney::TABLE)->sole()->state)->toBe('reversed');
-
-    $receipt = $receipts->record((int) $order->id, '49.90', 'cash', '', str_repeat('a', 32), 7, '2027-01-04', 'slip 9');
-    $shop->reported($receipt['payment'], true);
-    $shop->reported($receipt['payment'], true);
-    $shop->scan();
-
-    $captures = DB::table('afina_transactions')->where('type', 'capture')->orderBy('id')->get();
-    expect($captures)->toHaveCount(2)
-        ->and($captures[1]->occurred_at)->toStartWith('2027-01-04 12:00:00')
-        ->and(afinaEarlierHeld($payment))->toBe(4990)
-        ->and($this->money->earlier()['rows'])->toBe([]);
-});
-
-it('reverses only what a partly refunded payment still holds, and nothing of one refunded in full', function () {
+it('lists what a partly or fully refunded payment still holds, and confirms it', function () {
     $refund = function (object $payment, float $amount, string $ref): void {
         afinaEarlierRow(FakeOrder::query()->find($payment->order_local_id), new LedgerEntry('refund', 'refunded', $amount, 'EUR', 'manual', $ref));
     };
@@ -249,13 +169,9 @@ it('reverses only what a partly refunded payment still holds, and nothing of one
 
     expect($rows[$part->uuid])->toMatchArray(['holds' => '39.90 EUR', 'held_minor' => 3990, 'amount' => '49.90 EUR'])
         ->and($rows[$full->uuid]['held_minor'])->toBe(0)
-        ->and(afinaEarlierRefused(fn () => $this->earlier->reverse($part->uuid, $part->order_local_id, 4990, 'manager:7', 'x')))->toContain('changed since it was shown')
-        ->and(afinaEarlierRefused(fn () => $this->earlier->reverse($part->uuid, '999', 3990, 'manager:7', 'x')))->toContain('changed since it was shown')
-        ->and(afinaEarlierRefused(fn () => $this->earlier->reverse($full->uuid, $full->order_local_id, 0, 'manager:7', 'x')))->toContain('nothing is left')
-        ->and(DB::table(ManualMoney::TABLE)->count())->toBe(0)
-        ->and($this->earlier->reverse($part->uuid, $part->order_local_id, 3990, 'manager:7', 'x'))->toBeTrue()
-        ->and(afinaEarlierHeld($part))->toBe(0)
-        ->and($this->earlier->confirm($full->uuid, 'manager:7', 'x'))->toBeTrue();
+        ->and($this->earlier->confirm($part->uuid, 'manager:7', 'x'))->toBeTrue()
+        ->and($this->earlier->confirm($full->uuid, 'manager:7', 'x'))->toBeTrue()
+        ->and(afinaEarlierHeld($part))->toBe(3990);
 });
 
 it('decides on a payment of a cancelled or erased order, and only while the shop still has its row', function () {
@@ -266,56 +182,36 @@ it('decides on a payment of a cancelled or erased order, and only while the shop
     $gone = afinaEarlierPaid();
     DB::table('s_order_payments')->where('id', (int) substr($gone->remote_payment_id, 7))->delete();
 
-    expect($this->earlier->reverse($cancelled->uuid, $cancelled->order_local_id, 4990, 'manager:7', 'x'))->toBeTrue()
-        ->and($this->earlier->reverse($erased->uuid, $erased->order_local_id, 4990, 'manager:7', 'x'))->toBeTrue()
+    expect($this->earlier->confirm($cancelled->uuid, 'manager:7', 'x'))->toBeTrue()
+        ->and($this->earlier->confirm($erased->uuid, 'manager:7', 'x'))->toBeTrue()
         ->and(array_column($this->money->earlier()['rows'], 'payment'))->not->toContain($gone->uuid)
         ->and(afinaEarlierRefused(fn () => $this->earlier->confirm($gone->uuid, 'manager:7', 'x')))->toContain('does not show the paid status')
-        ->and(afinaEarlierRefused(fn () => $this->earlier->reverse($gone->uuid, $gone->order_local_id, 4990, 'manager:7', 'x')))->toContain('does not show the paid status')
-        ->and(DB::table(ManualMoney::TABLE)->where('payment_uuid', $gone->uuid)->exists())->toBeFalse()
-        ->and(DB::table('afina_refunds')->count())->toBe(2);
+        ->and(DB::table(ManualMoney::TABLE)->where('payment_uuid', $gone->uuid)->exists())->toBeFalse();
 });
 
-it('keeps listing a payment whose paid status the shop took back before anybody reversed it here', function () {
+it('keeps listing a payment whose paid status the shop took back before anybody checked it here', function () {
     $payment = afinaEarlierPaid();
     DB::table('s_order_payments')->where('id', (int) substr($payment->remote_payment_id, 7))
         ->update(['status' => 'canceled', 'metadata' => json_encode(['admin_override' => ['manager_user_id' => 5, 'from' => 'captured', 'to' => 'canceled']])]);
 
     expect(array_column($this->money->earlier()['rows'], 'payment'))->toBe([$payment->uuid])
-        ->and($this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'never came'))->toBeTrue();
+        ->and($this->earlier->confirm($payment->uuid, 'manager:7', 'came in cash'))->toBeTrue();
 });
 
-it('lets one of two people decide when the other one was faster by a moment', function (string $first, string $second, string $answer) {
+it('records one confirmation when another person was faster by a moment', function () {
     $payment = afinaEarlierPaid();
-    $call = fn (string $what, string $who) => $what === 'confirm' ? $this->earlier->confirm($payment->uuid, $who, 'x') : $this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, $who, 'x');
     $raced = false;
     // The other person commits after this one read the payment and before it got the lock of the order.
-    DB::listen(function ($query) use (&$raced, $call, $first): void {
+    DB::listen(function ($query) use (&$raced, $payment): void {
         if (!$raced && str_starts_with(str_replace('`', '"', $query->sql), 'select * from "afina_payments" where "uuid"')) {
             $raced = true;
-            $call($first, 'manager:8');
+            $this->earlier->confirm($payment->uuid, 'manager:8', 'x');
         }
     });
 
-    $told = null;
-    $result = afinaEarlierRefused(function () use ($call, $second, &$told): void {
-        $told = $call($second, 'manager:7');
-    });
-
-    expect($raced)->toBeTrue()
-        ->and($told === null ? $result : 'repeated')->toContain($answer)
-        ->and($told)->not->toBeTrue()
-        ->and(DB::table(ManualMoney::TABLE)->sole()->decided_by)->toBe('manager:8')
-        ->and(DB::table('afina_refunds')->count())->toBe($first === 'reverse' ? 1 : 0);
-})->with([['confirm', 'confirm', 'repeated'], ['reverse', 'reverse', 'repeated'], ['confirm', 'reverse', 'confirmed this payment already'], ['reverse', 'confirm', 'reversed this payment already']]);
-
-it('records no decision when Finance refuses the refund, so the person can try again', function () {
-    $payment = afinaEarlierPaid();
-    $broken = new EarlierCaptures($this->money, new InternalPayments(new ProviderRegistry($this->app), $this->app->make(\Elcreator\aFina\Events\EventPublisher::class)));
-
-    expect(afinaEarlierRefused(fn () => $broken->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'x')))->toContain('Finance could not reverse')
-        ->and(DB::table(ManualMoney::TABLE)->count())->toBe(0)
-        ->and(afinaEarlierHeld($payment))->toBe(4990)
-        ->and($this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'x'))->toBeTrue();
+    expect($this->earlier->confirm($payment->uuid, 'manager:7', 'x'))->toBeFalse()
+        ->and($raced)->toBeTrue()
+        ->and(DB::table(ManualMoney::TABLE)->sole()->decided_by)->toBe('manager:8');
 });
 
 it('decides on a payment whose question the shop took back earlier, and on no other payment', function () {
@@ -331,41 +227,33 @@ it('decides on a payment whose question the shop took back earlier, and on no ot
 
     expect($this->earlier->confirm($payment->uuid, 'manager:7', 'x'))->toBeTrue()
         ->and(DB::table(ManualMoney::TABLE)->where('ledger_row_id', $rowId)->sole())->state->toBe('confirmed')->revision->toEqual(2)
-        ->and(afinaEarlierRefused(fn () => $this->earlier->reverse($told->uuid, $told->order_local_id, 4990, 'manager:7', 'x')))->toContain('decided on before')
+        ->and(afinaEarlierRefused(fn () => $this->earlier->confirm($told->uuid, 'manager:7', 'x')))->toContain('decided on before')
         ->and(afinaEarlierRefused(fn () => $this->earlier->confirm('nope', 'manager:7', 'x')))->toContain('No payment');
 });
 
-it('confirms and reverses on the Reviews tab with a reason and a confirmation that names the order and the amount', function () {
+it('confirms on the Reviews tab with a reason or a reference and a confirmation that names the order and the amount', function () {
     $live = afinaEarlierPaid();
     $test = afinaEarlierPaid('test');
-    $registry = $this->app->make(SubscriptionRegistry::class);
-    $registry->subscribe('books/live/refunds.v1', ['PaymentRefunded'], '', 'live');
-    $registry->subscribe('books/test/refunds.v1', ['PaymentRefunded'], '', 'test');
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::CAPTURE]);
     $page = fn (array $query = []) => html_entity_decode((string) afinaManagerGet(['tab' => 'reviews'] + $query)->getContent(), ENT_QUOTES);
-    $reverse = ['payment' => $live->uuid, 'order' => $live->order_local_id, 'held' => '4990', 'reason' => 'never came', 'confirm' => '1'];
+    $confirm = ['payment' => $live->uuid, 'reason' => 'seen in the bank', 'confirm' => '1'];
 
-    expect($page())->toContain("Reverse 49.90 EUR of order {$live->order_local_id}")->toContain("I checked 49.90 EUR of order {$test->order_local_id}")
-        ->toContain('The refund goes to: books/live/refunds.v1')->toContain('The refund goes to: books/test/refunds.v1')
-        ->toContain('issue a credit note')->not->toContain('ui_captures')
+    expect($page())->toContain("I checked 49.90 EUR of order {$live->order_local_id}")->toContain("I checked 49.90 EUR of order {$test->order_local_id}")
+        ->toContain('do not confirm it')->not->toContain('ui_captures')->not->toContain('capture/reverse')
         ->and($page(['source' => 'periods']))->not->toContain('af-captures')
         ->and($page(['captures_after' => (string) $live->id]))->not->toContain($live->uuid)->toContain($test->uuid)
-        ->and(afinaManagerPost('captureReverse', ['confirm' => ''] + $reverse)->getStatusCode())->toBe(422)
-        ->and(afinaManagerPost('captureReverse', ['reason' => ' '] + $reverse)->getStatusCode())->toBe(422)
-        ->and(afinaManagerPost('captureReverse', ['held' => '1'] + $reverse)->getStatusCode())->toBe(409)
-        ->and(afinaManagerPost('captureConfirm', ['payment' => $test->uuid, 'confirm' => '1'])->getStatusCode())->toBe(422)
+        ->and(afinaManagerPost('captureConfirm', ['confirm' => ''] + $confirm)->getStatusCode())->toBe(422)
+        ->and(afinaManagerPost('captureConfirm', ['reason' => ' '] + $confirm)->getStatusCode())->toBe(422)
         ->and(DB::table(ManualMoney::TABLE)->count())->toBe(0)
-        ->and(afinaManagerPost('captureReverse', $reverse)->headers->get('Location'))->toContain('notice=capture_reversed')->toEndWith('#af-captures')
-        ->and(afinaManagerPost('captureReverse', $reverse)->headers->get('Location'))->toContain('notice=capture_reversed_already')
+        ->and(afinaManagerPost('captureConfirm', $confirm)->headers->get('Location'))->toContain('notice=capture_confirmed')->toEndWith('#af-captures')
+        ->and(afinaManagerPost('captureConfirm', $confirm)->headers->get('Location'))->toContain('notice=capture_confirmed_already')
         ->and(afinaManagerPost('captureConfirm', ['payment' => $test->uuid, 'reference' => 'line 4', 'confirm' => '1'])->headers->get('Location'))->toContain('notice=capture_confirmed')
-        ->and($page())->toContain('reversed by manager:' . AFINA_MCP_MANAGER . '. Reason: never came')->toContain('Reason: line 4')->not->toContain('reviews/capture/')
-        ->and(DB::table('afina_payments')->where('environment', 'test')->value('refunded_minor'))->toEqual(0);
+        ->and($page())->toContain('confirmed by manager:' . AFINA_MCP_MANAGER . '. Reason: seen in the bank')->toContain('Reason: line 4')->not->toContain('reviews/capture/');
 });
 
 it('lets only a person with both permissions decide; an agent reads the list', function () {
     $payment = afinaEarlierPaid();
-    $calls = fn (EarlierCaptureAdmin $admin) => [fn () => $admin->confirm(['payment' => $payment->uuid, 'reason' => 'x', 'confirm' => true]),
-        fn () => $admin->reverse(['payment' => $payment->uuid, 'order' => $payment->order_local_id, 'held' => 4990, 'reason' => 'x', 'confirm' => true])];
+    $calls = fn (EarlierCaptureAdmin $admin) => [fn () => $admin->confirm(['payment' => $payment->uuid, 'reason' => 'x', 'confirm' => true])];
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::CAPTURE]);
 
     foreach ($calls((new Operations($this->app, Access::current(Access::MCP)))->earlierCaptureAdmin()) as $call) {
@@ -398,7 +286,5 @@ it('lists them without a decision until the migration has run', function () {
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::CAPTURE]);
 
     expect((string) afinaManagerGet(['tab' => 'reviews'])->getContent())->toContain($payment->uuid)->toContain('Run the migrations')->not->toContain('reviews/capture/')
-        ->and(afinaEarlierRefused(fn () => $this->earlier->confirm($payment->uuid, 'manager:7', 'x')))->toContain('Run the migrations')
-        ->and(afinaEarlierRefused(fn () => $this->earlier->reverse($payment->uuid, $payment->order_local_id, 4990, 'manager:7', 'x')))->toContain('Run the migrations')
-        ->and(DB::table('afina_refunds')->count())->toBe(0);
+        ->and(afinaEarlierRefused(fn () => $this->earlier->confirm($payment->uuid, 'manager:7', 'x')))->toContain('Run the migrations');
 });
