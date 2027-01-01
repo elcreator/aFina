@@ -345,7 +345,14 @@ final class CorrectionDecisions
     /** Last in the transaction: publishers wait for each other until it ends. */
     private function publish(DbConnection $db, IntegrationEvent $event): void
     {
-        $publisher = $this->publisher ??= Container::getInstance()->make(EventPublisher::class);
+        $app = Container::getInstance();
+
+        // aFina's service provider always binds one. Code that builds this class without it, as a package's test may, has no outbox.
+        if ($this->publisher === null && !$app->bound(EventPublisher::class)) {
+            return;
+        }
+
+        $publisher = $this->publisher ??= $app->make(EventPublisher::class);
 
         if ($publisher instanceof OutboxPublisher && !$publisher->joins($db)) {
             throw new \LogicException('The outbox uses another database connection, so the decision could not commit with its event.');
