@@ -76,8 +76,8 @@ final class AutomaticChecks
             return null;
         }
 
-        [$check, $refused] = $this->manager->probe($connection);
+        [$check, $refused, $until] = $this->manager->probe($connection);
 
-        return $this->checks->finish($token, $connection, $check, $refused) ?? 'dropped';
+        return $this->checks->finish($token, $connection, $check, $refused, $until) ?? 'dropped';
     }
 }

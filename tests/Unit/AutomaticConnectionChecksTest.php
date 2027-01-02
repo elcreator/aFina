@@ -763,3 +763,35 @@ it('warns of a refused key from the environment after the second refusal and kee
     expect(($this->view)()['warning']['code'])->toBe('refused')
         ->and($this->repo->get($this->id)->status())->toBe('active');
 });
+
+it('defers only the next test for a rate limit reported during one', function (int $minutes, int $wait) {
+    $seen = null;
+    FakeConnector::$health = ['status' => 'error', 'message' => '429'];
+    FakeConnector::$during = function ($c) use (&$seen, $minutes) {
+        $this->repo->throttle($c->id(), Carbon::now()->addMinutes($minutes));
+        $this->repo->throttle($c->id(), Carbon::now()->addMinute());
+        $this->repo->throttle($c->id(), null);
+        $seen = $this->repo->get($c->id())->throttledUntil()?->getTimestamp();
+    };
+    ($this->due)();
+    $now = Carbon::now()->getTimestamp();
+
+    expect(($this->run)())->toMatchArray(['tested' => 1, 'failed' => 1])
+        ->and($seen)->toBe($now + $minutes * 60)
+        ->and($this->repo->get($this->id)->throttledUntil())->toBeNull()
+        ->and((int) ($this->row)()->next_ts)->toBe($now + $wait);
+
+    // Outside a test the window is stored as before.
+    expect($this->repo->throttle($this->id, Carbon::now()->addHour())->isThrottled())->toBeTrue();
+})->with(['a long window' => [120, 7201], 'one shorter than the pause' => [10, 3600]]);
+
+it('keeps the reported rate limit when the outcome of the test is thrown away', function () {
+    FakeConnector::$during = function ($c) {
+        $this->repo->throttle($c->id(), Carbon::now()->addHours(2));
+        DB::table('afina_connections')->where('id', $c->id())->update(['config_revision' => 99]);
+    };
+    ($this->due)();
+
+    expect(($this->run)()['dropped'])->toBe(1)
+        ->and((int) ($this->row)()->next_ts)->toBe(Carbon::now()->getTimestamp() + 7201);
+});

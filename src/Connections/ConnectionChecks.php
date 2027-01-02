@@ -127,12 +127,13 @@ final class ConnectionChecks
      *
      * @param Connection $asked the connection as it was before the test
      * @param bool $refused whether the package reported the login as refused during the test
+     * @param ?\DateTimeInterface $until end of a rate limit reported during the test: the next one is not before it
      * @return ?string the result kept, or null
      */
-    public function finish(string $token, Connection $asked, ConnectionCheck $check, bool $refused): ?string
+    public function finish(string $token, Connection $asked, ConnectionCheck $check, bool $refused, ?\DateTimeInterface $until = null): ?string
     {
         try {
-            return $this->connections->withLock($asked->id(), function (Connection $current) use ($token, $asked, $check, $refused): ?string {
+            return $this->connections->withLock($asked->id(), function (Connection $current) use ($token, $asked, $check, $refused, $until): ?string {
                 $row = $this->table()->where('connection_id', $asked->id())->where('claim_token', $token)->first();
 
                 if ($row === null) {
@@ -143,14 +144,14 @@ final class ConnectionChecks
                 if ($current->status() !== $asked->status() || $current->statusChangedAt() != $asked->statusChangedAt() || $current->configRevision() !== $asked->configRevision()
                     || $current->credentialsRevision() !== $asked->credentialsRevision()) {
                     // Not at once: a check that stores something in the settings each time would be asked without end.
-                    $this->release($token);
+                    $this->release($token, $until === null ? null : max(Carbon::now()->getTimestamp() + self::HOUR, $until->getTimestamp() + 1));
 
                     return null;
                 }
 
                 $result = self::result($check, $refused);
                 // The read above takes no lock: another run may have taken the expired claim since.
-                if (!$this->write($row, $current, $check->message, $result, self::AUTOMATIC, $token)) {
+                if (!$this->write($row, $current, $check->message, $result, self::AUTOMATIC, $token, $until === null ? 0 : $until->getTimestamp() + 1)) {
                     return null;
                 }
 
@@ -273,8 +274,11 @@ final class ConnectionChecks
         };
     }
 
-    /** @param ?string $token the claim an automatic test must still hold; a test by hand ends any claim */
-    private function write(object $row, Connection $about, string $message, string $result, string $by, ?string $token = null): bool
+    /**
+     * @param ?string $token the claim an automatic test must still hold; a test by hand ends any claim
+     * @param int $notBefore the next automatic test is not planned earlier than this
+     */
+    private function write(object $row, Connection $about, string $message, string $result, string $by, ?string $token = null, int $notBefore = 0): bool
     {
         $now = Carbon::now()->getTimestamp();
         $days = self::intervalDays();
@@ -319,6 +323,7 @@ final class ConnectionChecks
             $values['next_ts'] = $now + (self::PAUSES[$streak['failures']] ?? self::DAY);
         }
 
+        $values['next_ts'] = max($values['next_ts'], $notBefore);
         $update = $this->table()->where('connection_id', $row->connection_id);
 
         if ($token !== null) {

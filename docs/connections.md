@@ -207,7 +207,8 @@ A check that takes a connection out of `error` before it asks the service sees t
 - *Not reachable since* appears after at least 3 failed tries over at least 3 days. *Login refused since* appears after a second refusal at least an hour after the first. One success ends both; a test that could not be made leaves them as they are.
 - A success moves a connection in `error` to the status a test by hand would give it. Other statuses stay.
 - An outcome is thrown away when the settings or the secrets changed, the connection was paused, disabled, deleted or moved to another status, or someone tested it by hand meanwhile. The next try is then an hour later.
-- While the provider limits the rate (`throttled_until`), the test waits for the end of the limit.
+- While the provider limits the rate (`throttled_until`), the test waits for the end of the limit. A limit reported during a test is not stored, so exports and payments go on;
+  the next automatic test waits for its end, or for the pause after a failed try if that is longer.
 - A test by hand works as before and moves the next automatic one. Pressed again within an hour of a failed try, it does not count as another try.
 - After a stop of the scheduler each connection is tested once, not once for every test that was missed. A run that died is picked up again after 15 minutes.
 

@@ -553,12 +553,13 @@ final class ConnectionManager
      * Asks the service as test() does and records nothing: the automatic test, after which the connection has the
      * status it had before, whatever its package reported meanwhile.
      *
-     * @return array{ConnectionCheck, bool} the outcome, and whether the package reported the login as refused
+     * @return array{ConnectionCheck, bool, ?\DateTimeImmutable} the outcome, whether the package reported the login as refused, and
+     *     the end of a rate limit it reported
      */
     public function probe(Connection $connection): array
     {
         if ($this->sources->schema($connection->provider()) === null) {
-            return [new ConnectionCheck('error', "No installed package offers connections of the provider {$connection->provider()}.", [], false), false];
+            return [new ConnectionCheck('error', "No installed package offers connections of the provider {$connection->provider()}.", [], false), false, null];
         }
 
         return $this->connections->observing($connection, fn () => $this->observe($connection, null)[0]);

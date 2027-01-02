@@ -4,7 +4,7 @@
 
 - Added: aFina [tests every connection by itself](docs/connections.md#automatic-tests), read-only, once every 7 days (`connection_checks.interval_days`; `connection_checks.enabled` switches
   it off). A failed test is repeated after 1 hour, 6 hours, then daily, and **never changes the status or stops a payment**. A warning appears only after at least 3 failed tries over 3 days,
-  or after a login was refused twice. A success takes a connection out of `error`, as a test by hand does.
+  or after a login was refused twice. A rate limit reported during such a test defers only the next test. A success takes a connection out of `error`, as a test by hand does.
 - Added: the Connections and Setup tabs and `afina.connection.list` (`tests`) show when a connection was tested last and how, when it last worked and when it is tested next.
 - Changed: the setup check of a connection relies on the newest successful test, by hand or automatic.
 - **Upgrade:** run migration `2027_02_09_000001_create_afina_connection_checks`. Until then nothing is tested automatically.
