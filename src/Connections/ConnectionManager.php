@@ -1069,6 +1069,11 @@ final class ConnectionManager
             $check = ConnectionCheck::failed((new \ReflectionClass($e))->getShortName() . ': ' . $e->getMessage());
         }
 
+        // The granted scope is no secret, and a short one such as `api` would withhold ordinary answers.
+        if (strlen((string) ($secrets[OAuth\OAuthCredentials::SCOPE] ?? '')) < 4) {
+            unset($secrets[OAuth\OAuthCredentials::SCOPE]);
+        }
+
         $clean = static function (string $text) use ($secrets): string {
             $known = self::maskable($text, $secrets);
 

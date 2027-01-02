@@ -842,3 +842,11 @@ it('keeps the success from before the update when the first test by hand after i
         ->and(($this->view)()['last_ok_at'])->toBe('2027-02-10T10:00:00.000Z')
         ->and($this->checks->evidence($this->repo->get($this->id)))->toMatchArray(['status' => 'error', 'checked_at' => '2027-02-11T10:00:00.000Z']);
 })->with(['as asked' => false, 'with the credentials changed during the check' => true]);
+
+it('does not take a short OAuth scope for a secret in what a check says', function () {
+    $this->repo->replaceOAuthCredentials($this->id, ['oauth_scope' => 'api']);
+    FakeConnector::$health = ['status' => 'error', 'message' => 'The api timed out'];
+    afinaConnections()->test($this->id);
+
+    expect(($this->view)()['last']['message'])->toBe('The api timed out');
+});

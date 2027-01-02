@@ -202,7 +202,7 @@ it('holds a manifest\'s value forms, account form and own settings check on crea
 });
 
 it('says what a failed step means, not only its code', function () {
-    $message = afinaConnections()->create('formerp', '', 'live', 'main', $this->erp['config'], ['api_key' => 'k'])->check->message;
+    $message = afinaConnections()->create('formerp', '', 'live', 'main', $this->erp['config'], ['api_key' => 'key-0001'])->check->message;
 
     expect($message)->toContain('The provider refused the OAuth app: check its client id and secret. (BAD_KEY)')
         ->toContain('probe: SLOW');
