@@ -256,7 +256,8 @@ owner who saves the connection form at the same time.
   `$until`, for example after a daily rate limit or a 429 with a long Retry-After. The window only grows: an earlier
   `$until` than a stored one that has not passed yet changes nothing, so workers that got different Retry-After values
   keep the longest. `throttle($id, null)` lifts it. It is stored in UTC with milliseconds and read back as
-  `Connection::throttledUntil()`; `Connection::isThrottled($now = null)` is true until that time.
+  `Connection::throttledUntil()`; `Connection::isThrottled($now = null)` is true until that time. A call during an [automatic test](#automatic-tests) of that
+  connection stores and lifts nothing: only the test sees the window, and its next run waits for it.
 - **What the kernel does with them.** Nothing on its own: it neither sets these values nor schedules a status change
   back. The delivery worker does not look at the connection status or the throttle window; a subscriber that finds
   its connection in `needs_reauth` or throttled answers `DeliveryOutcome::wait()` (`inactive`, or `deferred` with the

@@ -535,20 +535,15 @@ final class ConnectionManager
      */
     public function test(string $id, ?string $actorId = null): ConnectionSaved
     {
-        $before = null;
-
         // Credentials replaced during the check make its outcome say nothing about the ones stored now: once more with those.
         for ($attempt = 1; ; $attempt++) {
             $asked = $connection = $this->get($id);
             [$check, $missing] = $this->observe($connection, $actorId);
             $checked = $connection->credentialsRevision();
             // One step: an automatic test that ends meanwhile sees none of this or finds its claim gone.
-            $connection = $this->connections->withLock($id, function () use ($id, $asked, $check, $checked, $attempt, &$before): Connection {
-                // Read before it is overwritten, and once: the second attempt would read what the first one stored.
-                if ($attempt === 1) {
-                    $before = $this->connections->lastCheck($id);
-                }
-
+            $connection = $this->connections->withLock($id, function () use ($id, $asked, $check, $checked): Connection {
+                // Read before it is overwritten.
+                $before = $this->connections->lastCheck($id);
                 $stored = $this->connections->recordCheck($id, $check->toArray()
                     // What was checked: a later change of the settings makes the check say nothing about them.
                     + ['config_revision' => $asked->configRevision(), 'credentials_revision' => $checked], $check->status);
