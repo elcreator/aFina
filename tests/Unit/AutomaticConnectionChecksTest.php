@@ -795,3 +795,30 @@ it('keeps the reported rate limit when the outcome of the test is thrown away', 
     expect(($this->run)()['dropped'])->toBe(1)
         ->and((int) ($this->row)()->next_ts)->toBe(Carbon::now()->getTimestamp() + 7201);
 });
+
+it('keeps a stored secret too short to mask out of the test history and its answers', function (string $how) {
+    // Synthetic: three characters that occur in no id, time or markup.
+    $short = 'q~j';
+    $this->repo->replaceCredentials($this->id, $this->repo->get($this->id)->credentialsRevision(), ['pin' => $short]);
+    FakeConnector::$health = ['status' => 'error', 'message' => "Login with {$short} timed out", 'echo' => "sent {$short}"];
+
+    if ($how === 'automatic') {
+        ($this->due)();
+        ($this->run)();
+    } else {
+        afinaConnections()->test($this->id);
+    }
+
+    $admin = new ConnectionAdmin($this->app, new Elcreator\aFina\Admin\Access(7), null);
+    $answers = json_encode([($this->row)(), $this->repo->lastCheck($this->id), ($this->view)(), $admin->view($this->repo->get($this->id)), ($this->setup)()], JSON_THROW_ON_ERROR);
+    $pages = afinaManagerGet(['tab' => 'connections'])->getContent() . afinaManagerGet(['tab' => 'connections', 'edit' => $this->id])->getContent();
+
+    expect($answers)->not->toContain($short)
+        ->and($pages)->not->toContain($short)
+        ->and(($this->view)()['last'])->toMatchArray(['result' => 'no_answer', 'message' => '********']);
+
+    FakeConnector::$health = ['status' => 'error', 'message' => 'timeout'];
+    afinaConnections()->test($this->id);
+
+    expect(($this->view)()['last']['message'])->toBe('timeout');
+})->with(['automatic', 'by hand']);

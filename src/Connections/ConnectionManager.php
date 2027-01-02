@@ -132,29 +132,46 @@ final class ConnectionManager
      */
     private function scrub(Connection $connection, string $text): ?string
     {
-        $values = [];
-
         try {
-            foreach ($connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [] as $value) {
-                $value = is_scalar($value) ? (string) $value : '';
-
-                if ($value === '') {
-                    continue;
-                }
-
-                if (strlen($value) >= 4) {
-                    $values[] = $value;
-                } elseif (str_contains($text, $value)) {
-                    return null;
-                }
-            }
+            $values = self::maskable($text, $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : []);
         } catch (\Throwable) {
+            return null;
+        }
+
+        if ($values === null) {
             return null;
         }
 
         usort($values, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
 
         return $values === [] ? $text : str_replace($values, SecretMask::MASK, $text);
+    }
+
+    /**
+     * The stored values to mask in $text; null when it holds one too short to mask, so it must not be shown.
+     *
+     * @param array<array-key, mixed> $secrets
+     * @return list<string>|null
+     */
+    private static function maskable(string $text, #[\SensitiveParameter] array $secrets): ?array
+    {
+        $values = [];
+
+        foreach ($secrets as $value) {
+            $value = is_scalar($value) ? (string) $value : '';
+
+            if ($value === '') {
+                continue;
+            }
+
+            if (strlen($value) >= 4) {
+                $values[] = $value;
+            } elseif (str_contains($text, $value)) {
+                return null;
+            }
+        }
+
+        return $values;
     }
 
     /**
@@ -1045,8 +1062,11 @@ final class ConnectionManager
             $check = ConnectionCheck::failed((new \ReflectionClass($e))->getShortName() . ': ' . $e->getMessage());
         }
 
-        $known = array_values(array_filter($secrets, static fn ($s) => is_string($s) && strlen($s) >= 4));
-        $clean = static fn (string $text) => SecretMask::redact(SecretMask::scrub($text, $known), 500);
+        $clean = static function (string $text) use ($secrets): string {
+            $known = self::maskable($text, $secrets);
+
+            return $known === null ? SecretMask::MASK : SecretMask::redact(SecretMask::scrub($text, $known), 500);
+        };
         $checks = [];
 
         foreach ($check->checks as $key => $value) {
