@@ -141,8 +141,9 @@ final class ConnectionRepository
                 throw new ConnectionException("Connection {$row->id} is managed in the UI.");
             }
 
-            // A check that stores settings gives back the status it was shown.
-            $status = $change->status === self::seenAs($row) ? $row->status : $change->status;
+            // An automatic test that stores settings gives back the status it was shown; the stored one may be a newer pause.
+            $observed = (self::$observed['id'] ?? null) === $row->id && in_array($change->status, ConnectionCheck::RESULTS, true);
+            $status = $observed ? $row->status : $change->status;
             $update = [
                 'status' => $status,
                 'config_revision' => (int) $row->config_revision + 1,
@@ -252,7 +253,8 @@ final class ConnectionRepository
                 throw new StatusTransitionException($id, $connection->status(), $to, array_values($expectFrom));
             }
 
-            if ($observed && in_array($connection->status(), ConnectionCheck::RESULTS, true)) {
+            // Also when it was paused or disabled meanwhile: the stored status is never the package's here.
+            if ($observed) {
                 // Only out of `error`, which some checks leave before they ask the service.
                 if ($connection->status() !== 'error' || !in_array($to, ['active', 'degraded'], true)) {
                     return $connection;
