@@ -50,14 +50,15 @@ final class ConnectionTester
                 target: 'connection:' . $connection->id(),
                 actorId: $actorId,
             ),
-            static function (OperationContext $op) use ($provider, $connection, $scrubber, &$answer): array {
+            function (OperationContext $op) use ($provider, $connection, $scrubber, &$answer): array {
                 // The runner stores what is returned and thrown here, so both are cleaned first.
                 try {
                     $answer = $provider->health($connection);
                 } catch (\Throwable $e) {
-                    throw self::clean($e, $scrubber);
+                    throw self::clean($e, $scrubber->addStored($this->connections, $connection->id()));
                 }
 
+                $scrubber->addStored($this->connections, $connection->id());
                 $stored = $answer->toArray();
                 $stored['message'] = $scrubber->text($answer->message);
                 $stored['checks'] = $scrubber->checks($answer->checks);

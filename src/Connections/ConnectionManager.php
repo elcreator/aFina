@@ -1035,7 +1035,7 @@ final class ConnectionManager
             $check = ConnectionCheck::failed((new \ReflectionClass($e))->getShortName() . ': ' . $e->getMessage());
         }
 
-        $scrubber = (new CheckScrubber())->add($secrets);
+        $scrubber = (new CheckScrubber())->add($secrets)->addStored($this->connections, $connection->id());
 
         return new ConnectionCheck($check->status, $scrubber->text($check->message), $scrubber->checks($check->checks), $check->checked, $check->outcome());
     }

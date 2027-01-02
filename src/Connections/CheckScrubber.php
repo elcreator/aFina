@@ -13,6 +13,9 @@ final class CheckScrubber
     /** @var list<string> */
     private array $secrets = [];
 
+    /** The credentials as they are now could not be read, so no text can be cleared. */
+    private bool $unread = false;
+
     /** @param array<array-key, mixed> $secrets the credentials of the connection */
     public function add(#[\SensitiveParameter] array $secrets): self
     {
@@ -26,8 +29,27 @@ final class CheckScrubber
         return $this;
     }
 
+    /**
+     * Adds the credentials stored now, after the check: it may have been given new ones, which its answer can hold,
+     * while it can just as well name the ones it replaced.
+     */
+    public function addStored(ConnectionRepository $connections, string $id): self
+    {
+        try {
+            $this->add($connections->get($id)->hasCredentials() ? $connections->credentials($id) : []);
+        } catch (\Throwable) {
+            $this->unread = true;
+        }
+
+        return $this;
+    }
+
     public function text(string $text): string
     {
+        if ($this->unread && $text !== '') {
+            return SecretMask::MASK;
+        }
+
         $known = self::maskable($text, $this->secrets);
 
         return $known === null ? SecretMask::MASK : SecretMask::redact(SecretMask::scrub($text, $known), 500);
@@ -43,7 +65,8 @@ final class CheckScrubber
 
         foreach ($checks as $key => $value) {
             if (is_scalar($value) || $value === null) {
-                $out[$this->text((string) $key)] = is_string($value) ? $this->text($value) : $value;
+                // A name aFina itself reads the outcome from.
+                $out[$key === 'reachable' ? $key : $this->text((string) $key)] = is_string($value) ? $this->text($value) : $value;
             }
         }
 

@@ -894,3 +894,66 @@ it('keeps a stored secret out of the operation record of a payment health check'
         expect(json_decode($operation->result, true)['checks']['plain'])->toBe('kept');
     }
 })->with(['returned' => false, 'thrown' => true]);
+
+it('masks a token issued during the check and the one it replaced', function () {
+    // Synthetic, and of a form only the stored values give away.
+    [$old, $new] = ['old-grant.fixture', 'new-grant.fixture'];
+    $this->repo->replaceOAuthCredentials($this->id, ['access_token' => $old]);
+    $revision = $this->repo->get($this->id)->credentialsRevision();
+    FakeConnector::$during = fn ($c) => $this->repo->replaceOAuthCredentials($c->id(), ['access_token' => $new]);
+    FakeConnector::$health = ['status' => 'error', 'message' => "Refused {$old} and then {$new}"];
+    ($this->due)();
+
+    expect(($this->run)()['tested'])->toBe(1)
+        ->and($this->repo->get($this->id)->credentialsRevision())->toBe($revision)
+        ->and(($this->view)()['last']['result'])->toBe('no_answer');
+
+    $admin = new ConnectionAdmin($this->app, new Elcreator\aFina\Admin\Access(7), null);
+    $answers = json_encode([($this->row)(), ($this->view)(), $admin->view($this->repo->get($this->id))], JSON_THROW_ON_ERROR);
+
+    expect($answers)->not->toContain($old)->not->toContain($new)->toContain('Refused ******** and then ********');
+});
+
+it('withholds the text of a check, not its result, when the credentials cannot be read afterwards', function () {
+    FakeConnector::$during = fn ($c) => DB::table('afina_connections')->where('id', $c->id())->update(['credentials' => 'unreadable']);
+    FakeConnector::$health = ['status' => 'error', 'message' => 'timeout'];
+    ($this->due)();
+
+    expect(($this->run)()['tested'])->toBe(1)
+        ->and(($this->view)()['last'])->toMatchArray(['result' => 'no_answer', 'message' => '********']);
+});
+
+it('masks a token issued during a payment health check in its operation record', function (bool $throws) {
+    $provider = new class () implements PaymentProviderInterface {
+        public static ?Closure $health = null;
+
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            return (self::$health)($connection);
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $provider::$health = function ($c) use ($throws) {
+        $this->repo->replaceOAuthCredentials($c->id(), ['access_token' => 'issued-grant.fixture']);
+
+        return $throws ? throw new RuntimeException('Refused issued-grant.fixture') : new ProviderHealth(false, message: 'Refused issued-grant.fixture');
+    };
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', 'acct', 'active'))->id();
+    $this->checks->plan();
+    ($this->due)($id);
+    ($this->run)();
+
+    $operation = DB::table('afina_operations')->where('connection_id', $id)->first();
+
+    expect((string) $operation->result . $operation->last_error)->toContain('Refused ********')->not->toContain('issued-grant');
+})->with(['returned' => false, 'thrown' => true]);
