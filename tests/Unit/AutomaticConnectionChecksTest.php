@@ -3,6 +3,7 @@
 use AfinaTests\Connections\FakeConnector;
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\ConnectionAdmin;
+use Elcreator\aFina\Connections\CheckOutcome;
 use Elcreator\aFina\Connections\AbstractConnectionSource;
 use Elcreator\aFina\Connections\AutomaticChecks;
 use Elcreator\aFina\Connections\Connection;
@@ -12,6 +13,12 @@ use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Data\PaymentRequest;
+use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\ProviderHealth;
+use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Setup\Checks\ConnectionStatusCheck;
 use Elcreator\aFina\Setup\SetupScope;
@@ -284,16 +291,16 @@ it('shows a status somebody else set during the test, not the one of the test', 
     expect($seen)->toBe('paused')->and($this->repo->get($this->id)->status())->toBe('paused');
 });
 
-it('takes a connection out of error after a success, as a test by hand does', function (string $answer) {
+it('takes a connection out of error after a success, as a test by hand does', function (string $answer, ?string $outcome) {
     FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
     afinaConnections()->test($this->id);
     expect($this->repo->get($this->id)->status())->toBe('error');
-    FakeConnector::$health = ['status' => $answer];
+    FakeConnector::$health = ['status' => $answer] + ($outcome === null ? [] : ['outcome' => $outcome]);
     ($this->tries)(1);
 
     expect($this->repo->get($this->id)->status())->toBe($answer)
         ->and($this->repo->lastCheck($this->id)['status'])->toBe($answer);
-})->with(['active', 'degraded']);
+})->with(['active' => ['active', null], 'degraded but accepted' => ['degraded', 'accepted']]);
 
 it('moves the next automatic test after one by hand and does not count pressing it again as another try', function () {
     FakeConnector::$health = ['status' => 'error'];
@@ -650,3 +657,80 @@ it('keeps a failed test by hand over an earlier automatic success, but not one t
     $this->repo->recordCheck($this->id, $check->toArray() + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $connection->credentialsRevision()], null);
     expect($this->checks->evidence($connection)['status'])->toBe($made ? 'error' : 'degraded');
 })->with(['made and failed' => [true, 'error'], 'not made' => [false, 'active']]);
+
+it('reads the outcome of a check from what the package said, else from the status and the checks', function (ConnectionCheck $check, ?CheckOutcome $outcome) {
+    expect($check->outcome())->toBe($outcome)->and($check->toArray()['outcome'])->toBe($outcome?->value);
+})->with([
+    'explicit wins' => [new ConnectionCheck('error', checked: false, checks: ['reachable' => false], outcome: CheckOutcome::Refused), CheckOutcome::Refused],
+    'not asked' => [new ConnectionCheck('active', checked: false), CheckOutcome::NotAsked],
+    'not reachable' => [new ConnectionCheck('active', checks: ['reachable' => false]), CheckOutcome::Unreachable],
+    'active' => [new ConnectionCheck('active'), CheckOutcome::Accepted],
+    'reachable not told' => [new ConnectionCheck('active', checks: ['reachable' => null]), CheckOutcome::Accepted],
+    'needs_reauth' => [new ConnectionCheck('needs_reauth'), CheckOutcome::Refused],
+    'pending_auth' => [new ConnectionCheck('pending_auth'), CheckOutcome::Misconfigured],
+    'error' => [new ConnectionCheck('error'), CheckOutcome::Unreachable],
+    'degraded' => [new ConnectionCheck('degraded'), null],
+]);
+
+it('keeps the outcome of a payment health check through arrays and later failures', function () {
+    $health = new ProviderHealth(false, outcome: CheckOutcome::Refused);
+
+    expect(ProviderHealth::fromArray($health->toArray())->outcome)->toBe(CheckOutcome::Refused)
+        ->and($health->failed('account', 'x')->outcome)->toBe(CheckOutcome::Refused)
+        ->and(ProviderHealth::fromArray(['ok' => true, 'outcome' => 'nonsense'])->outcome)->toBeNull()
+        ->and(ProviderHealth::fromArray(['ok' => true, 'outcome' => 5])->outcome)->toBeNull()
+        // The wrong account or environment is no success.
+        ->and((new ProviderHealth(true, outcome: CheckOutcome::Accepted))->failed('account', 'x')->outcome)->toBeNull();
+});
+
+it('takes a degraded answer without an outcome neither for a success nor for a failure', function () {
+    FakeConnector::$health = ['status' => 'needs_reauth'];
+    ($this->tries)(2);
+    $warned = ($this->view)()['warning'];
+    FakeConnector::$health = ['status' => 'error'];
+    afinaConnections()->test($this->id);
+    $ok = ($this->row)()->ok_ts;
+    FakeConnector::$health = ['status' => 'degraded', 'message' => 'timeout'];
+    ($this->tries)(1);
+
+    expect(($this->view)()['last']['result'])->toBe('unclear')
+        ->and(($this->row)())->ok_ts->toBe($ok)->refusals->toEqual(2)
+        ->and((int) ($this->row)()->next_ts - Carbon::now()->getTimestamp())->toBeGreaterThan(0)->toBeLessThanOrEqual(86400)
+        ->and($this->repo->get($this->id)->status())->toBe('error')
+        ->and($warned['code'])->toBe('refused')
+        ->and(($this->view)()['warning']['code'])->toBe('refused')
+        ->and(afinaManagerGet(['tab' => 'connections'])->getContent())->toContain('The package did not say whether the service answered');
+});
+
+it('warns of a payment key refused twice and takes a plain failure for no answer', function (?CheckOutcome $outcome, string $result, ?string $warning) {
+    $provider = new class () implements PaymentProviderInterface {
+        public static ?CheckOutcome $outcome = null;
+
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            return new ProviderHealth(false, message: 'no', outcome: self::$outcome);
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $provider::$outcome = $outcome;
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', 'acct', 'active'))->id();
+    $this->checks->plan();
+    ($this->due)($id);
+    ($this->run)();
+    Carbon::setTestNow(Carbon::createFromTimestampUTC((int) ($this->row)($id)->next_ts));
+    ($this->run)();
+
+    expect(($this->row)($id)->result)->toBe($result)
+        ->and($this->checks->view($this->repo->get($id))['warning']['code'] ?? null)->toBe($warning)
+        ->and($this->repo->get($id)->status())->toBe('active');
+})->with(['refused' => [CheckOutcome::Refused, 'refused', 'refused'], 'plain' => [null, 'no_answer', null]]);

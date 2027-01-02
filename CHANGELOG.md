@@ -8,7 +8,8 @@
 - Added: the Connections and Setup tabs and `afina.connection.list` (`tests`) show when a connection was tested last and how, when it last worked and when it is tested next.
 - Changed: the setup check of a connection relies on the newest successful test, by hand or automatic.
 - **Upgrade:** run migration `2027_02_09_000001_create_afina_connection_checks`. Until then nothing is tested automatically.
-- **For packages:** answer a check with `needs_reauth` when the service refused the login, and never with `degraded` when it did not answer.
+- **For packages:** say [what a check showed](docs/connections.md#automatic-tests) with an `outcome` (`accepted`, `refused`, `unreachable`, `not_asked`, `misconfigured`). Without one, aFina reads it
+  from the status; `needs_reauth` is a refused login. `degraded` without an outcome is neither a success nor a failure of an automatic test.
 - Added: event `CorrectionDecided` (v1, entity `document_correction`), published once for every decision a person takes about a correction on the Documents tab: settled, recorded as
   issued by hand, abandoned, moved or released. It has ids, codes and amounts only and [is no refund](docs/legal-documents.md#the-event-of-a-decision). The decision and its event are
   stored together, so a decision fails when the event cannot be stored. No released package subscribes to it; one that takes every type gets it. No migration.

@@ -23,6 +23,7 @@ final class ConnectionChecks
     public const NO_ANSWER = 'no_answer';
     public const REFUSED = 'refused';
     public const UNTESTABLE = 'untestable';
+    public const UNCLEAR = 'unclear';
 
     public const AUTOMATIC = 'automatic';
     public const HAND = 'hand';
@@ -153,7 +154,7 @@ final class ConnectionChecks
                     return null;
                 }
 
-                if ($result === self::OK && $current->status() === 'error') {
+                if ($result === self::OK && $current->status() === 'error' && in_array($check->status, ['active', 'degraded'], true)) {
                     $this->connections->recordCheck($current->id(), $check->toArray()
                         + ['config_revision' => $current->configRevision(), 'credentials_revision' => $current->credentialsRevision()], $check->status);
                 }
@@ -257,13 +258,16 @@ final class ConnectionChecks
             ->map(static fn (object $r) => [(string) $r->connection_id, (int) $r->checked_ts, (string) $r->result, (int) $r->failures, (int) $r->refusals])->all()] : [];
     }
 
-    /** `needs_reauth` is the only way a check says that the login was refused; no text is read for it. */
+    /** The one place that turns what a check showed into a stored result; no message is read for it. */
     private static function result(ConnectionCheck $check, bool $refused): string
     {
+        $outcome = $check->outcome();
+
         return match (true) {
-            !$check->checked => self::UNTESTABLE,
-            in_array($check->status, ['active', 'degraded'], true) => self::OK,
-            $refused, $check->status === 'needs_reauth' => self::REFUSED,
+            $outcome === CheckOutcome::NotAsked => self::UNTESTABLE,
+            $outcome === CheckOutcome::Accepted => self::OK,
+            $refused, $outcome === CheckOutcome::Refused => self::REFUSED,
+            $outcome === null => self::UNCLEAR,
             default => self::NO_ANSWER,
         };
     }
@@ -278,11 +282,14 @@ final class ConnectionChecks
             'message' => $message === '' ? null : $message] + $revisions;
         $streak = ['failures' => 0, 'first_failed_ts' => null, 'failed_ts' => null, 'refusals' => 0, 'refused_ts' => null];
 
-        if ($result === self::UNTESTABLE && (int) $row->failures > 0 && self::sameRevisions($row, $about)) {
+        // Neither a success nor a failure.
+        $nothing = $result === self::UNTESTABLE || $result === self::UNCLEAR;
+
+        if ($nothing && (int) $row->failures > 0 && self::sameRevisions($row, $about)) {
             // Nothing was learned, so the failures before it still stand.
             $streak = [];
             $values['next_ts'] = $now + (self::PAUSES[(int) $row->failures] ?? self::DAY);
-        } elseif ($result === self::OK || $result === self::UNTESTABLE) {
+        } elseif ($result === self::OK || $nothing) {
             // A little early, so connections tested together do not stay together.
             $values['next_ts'] = $now + $days * self::DAY - random_int(0, intdiv($days * self::DAY, 10));
 
@@ -357,7 +364,8 @@ final class ConnectionChecks
         }
 
         $status = in_array($check['status'] ?? null, ConnectionCheck::RESULTS, true) ? $check['status'] : 'error';
-        $result = self::result(new ConnectionCheck($status, '', [], ($check['checked'] ?? true) === true), false);
+        $result = self::result(new ConnectionCheck($status, '', is_array($check['checks'] ?? null) ? $check['checks'] : [], ($check['checked'] ?? true) === true,
+            is_string($check['outcome'] ?? null) ? CheckOutcome::tryFrom($check['outcome']) : null), false);
         $revisions = [self::int($check['config_revision'] ?? null), self::int($check['credentials_revision'] ?? null)];
 
         return ['checked_ts' => $at, 'checked_by' => self::HAND, 'result' => $result, 'message' => is_string($check['message'] ?? null) ? $check['message'] : null,

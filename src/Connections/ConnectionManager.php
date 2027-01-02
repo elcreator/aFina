@@ -584,7 +584,9 @@ final class ConnectionManager
         }
 
         if ($missing !== [] && (!$check->checked || !in_array($check->status, ['active', 'degraded'], true))) {
-            return [new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked), $missing];
+            // The status says what to fill in; what the service answered stays, e.g. a refused key from the environment.
+            return [new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked,
+                $check->outcome()), $missing];
         }
 
         // The service accepted the connection: whatever is not stored, its package found elsewhere.
@@ -1050,7 +1052,7 @@ final class ConnectionManager
             $checks[$clean((string) $key)] = is_string($value) ? $clean($value) : $value;
         }
 
-        return new ConnectionCheck($check->status, $clean($check->message), $checks, $check->checked);
+        return new ConnectionCheck($check->status, $clean($check->message), $checks, $check->checked, $check->outcome());
     }
 
     /** @return string|int|bool|array<array-key, mixed> */

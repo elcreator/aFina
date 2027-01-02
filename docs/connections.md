@@ -214,8 +214,22 @@ A check that takes a connection out of `error` before it asks the service sees t
 The list and the *Edit* panel of the Connections tab, the Setup tab and `afina.connection.list` (`tests`) show the last test, by whom and with what result, when the connection
 last worked and when it is tested next: the stored time a run goes by, *due* when it passed, or that automatic tests are off.
 
-**For packages:** return the status `needs_reauth` from `check()` or `health()` when the service refused the login (401, 403). Everything else that is not `active` or `degraded` counts
-as no usable answer; aFina reads no message to find out more. `degraded` counts as working, so do not return it when the service did not answer. A `check()` that returns null is shown as *cannot be tested*.
+**For packages:** say what the test showed, apart from the status. `check()` takes it as the `outcome` of `ConnectionCheck`, a payment provider's `health()` as the `outcome` of `ProviderHealth`,
+a connector's `health()` as the key `outcome` with the value of `Connections\CheckOutcome`. aFina reads no message to find out more.
+
+| Outcome | Say it when | Kept as | Without an outcome it is read from |
+| --- | --- | --- | --- |
+| `accepted` | the service took the login, also with limited functionality (then with status `degraded`) | it works | status `active` |
+| `refused` | the service refused the login (401, 403) | the login was refused | status `needs_reauth` |
+| `unreachable` | no usable answer: timeout, outage, rate limit | no usable answer | status `error`, or the check `reachable` is `false` |
+| `not_asked` | the service was not asked | cannot be tested | `checked` is `false`; a `check()` that returns null |
+| `misconfigured` | something has to be filled in first | no usable answer | status `pending_auth` |
+
+An explicit outcome wins. Without one, `checked` `false` and then a `reachable` of `false` decide before the status; a missing `reachable` means nothing.
+
+`degraded` without an outcome says nothing, as packages use it both for an outage and for limited access. It is shown as *The package did not say whether the service answered*: it is no success
+(the connection does not leave `error`, *last worked* stays) and no failure (the failed tries and the warning stay). A package whose service answered with limits says `accepted`.
+A payment health result that fails the account or environment check of aFina is never `accepted`.
 
 ## Connection status and throttling
 
