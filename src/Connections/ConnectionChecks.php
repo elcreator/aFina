@@ -154,7 +154,7 @@ final class ConnectionChecks
                     return null;
                 }
 
-                if ($result === self::OK && $current->status() === 'error' && in_array($check->status, ['active', 'degraded'], true)) {
+                if ($result === self::OK && $current->status() === 'error') {
                     $this->connections->recordCheck($current->id(), $check->toArray()
                         + ['config_revision' => $current->configRevision(), 'credentials_revision' => $current->credentialsRevision()], $check->status);
                 }
@@ -265,7 +265,8 @@ final class ConnectionChecks
 
         return match (true) {
             $outcome === CheckOutcome::NotAsked => self::UNTESTABLE,
-            $outcome === CheckOutcome::Accepted => self::OK,
+            // A check that fails all the same, e.g. for another account, is no success.
+            $outcome === CheckOutcome::Accepted && in_array($check->status, ['active', 'degraded'], true) => self::OK,
             $refused, $outcome === CheckOutcome::Refused => self::REFUSED,
             $outcome === null => self::UNCLEAR,
             default => self::NO_ANSWER,

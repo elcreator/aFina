@@ -364,7 +364,7 @@ return [
     'ui_tests_result_no_answer' => 'no usable answer',
     'ui_tests_result_refused' => 'the login was refused',
     'ui_tests_result_untestable' => 'cannot be tested',
-    'ui_tests_result_unclear' => 'The package did not say whether the service answered',
+    'ui_tests_result_unclear' => 'the package did not say whether the service answered',
     'ui_tests_worked' => 'Last worked: :time',
     'ui_tests_next_planned' => 'Next automatic test: :time',
     'ui_tests_next_running' => 'An automatic test is running; if it was interrupted, it is repeated after :time',

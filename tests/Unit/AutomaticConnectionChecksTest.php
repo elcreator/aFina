@@ -699,7 +699,7 @@ it('takes a degraded answer without an outcome neither for a success nor for a f
         ->and($this->repo->get($this->id)->status())->toBe('error')
         ->and($warned['code'])->toBe('refused')
         ->and(($this->view)()['warning']['code'])->toBe('refused')
-        ->and(afinaManagerGet(['tab' => 'connections'])->getContent())->toContain('The package did not say whether the service answered');
+        ->and(afinaManagerGet(['tab' => 'connections'])->getContent())->toContain('the package did not say whether the service answered');
 });
 
 it('warns of a payment key refused twice and takes a plain failure for no answer', function (?CheckOutcome $outcome, string $result, ?string $warning) {
@@ -727,6 +727,7 @@ it('warns of a payment key refused twice and takes a plain failure for no answer
     $this->checks->plan();
     ($this->due)($id);
     ($this->run)();
+    expect($this->checks->view($this->repo->get($id))['warning'])->toBeNull();
     Carbon::setTestNow(Carbon::createFromTimestampUTC((int) ($this->row)($id)->next_ts));
     ($this->run)();
 
@@ -734,3 +735,31 @@ it('warns of a payment key refused twice and takes a plain failure for no answer
         ->and($this->checks->view($this->repo->get($id))['warning']['code'] ?? null)->toBe($warning)
         ->and($this->repo->get($id)->status())->toBe('active');
 })->with(['refused' => [CheckOutcome::Refused, 'refused', 'refused'], 'plain' => [null, 'no_answer', null]]);
+
+it('takes an accepted login with a failing status for no success', function () {
+    $ok = ($this->row)()->ok_ts;
+    Carbon::setTestNow(Carbon::now()->addDay());
+    ($this->due)();
+    $token = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+    $check = new ConnectionCheck('error', 'x', outcome: CheckOutcome::Accepted);
+
+    expect($this->checks->finish($token, $this->repo->get($this->id), $check, false))->toBe('no_answer')
+        ->and(($this->row)()->ok_ts)->toBe($ok);
+});
+
+it('records a degraded answer by hand as unclear and still sets its status', function () {
+    FakeConnector::$health = ['status' => 'degraded'];
+    afinaConnections()->test($this->id);
+
+    expect($this->repo->get($this->id)->status())->toBe('degraded')->and(($this->row)()->result)->toBe('unclear');
+});
+
+it('warns of a refused key from the environment after the second refusal and keeps the status', function () {
+    $config = $this->repo->get($this->id)->config() + ['api_key_env' => 'X'];
+    DB::table('afina_connections')->where('id', $this->id)->update(['credentials' => null, 'config' => json_encode($config)]);
+    FakeConnector::$health = ['status' => 'needs_reauth', 'message' => '401'];
+    ($this->tries)(2);
+
+    expect(($this->view)()['warning']['code'])->toBe('refused')
+        ->and($this->repo->get($this->id)->status())->toBe('active');
+});

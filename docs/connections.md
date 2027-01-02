@@ -219,7 +219,7 @@ a connector's `health()` as the key `outcome` with the value of `Connections\Che
 
 | Outcome | Say it when | Kept as | Without an outcome it is read from |
 | --- | --- | --- | --- |
-| `accepted` | the service took the login, also with limited functionality (then with status `degraded`) | it works | status `active` |
+| `accepted` | the service took the login, also with limited functionality (then with status `degraded`); with another status it is no success | it works | status `active` |
 | `refused` | the service refused the login (401, 403) | the login was refused | status `needs_reauth` |
 | `unreachable` | no usable answer: timeout, outage, rate limit | no usable answer | status `error`, or the check `reachable` is `false` |
 | `not_asked` | the service was not asked | cannot be tested | `checked` is `false`; a `check()` that returns null |
@@ -227,8 +227,8 @@ a connector's `health()` as the key `outcome` with the value of `Connections\Che
 
 An explicit outcome wins. Without one, `checked` `false` and then a `reachable` of `false` decide before the status; a missing `reachable` means nothing.
 
-`degraded` without an outcome says nothing, as packages use it both for an outage and for limited access. It is shown as *The package did not say whether the service answered*: it is no success
-(the connection does not leave `error`, *last worked* stays) and no failure (the failed tries and the warning stay). A package whose service answered with limits says `accepted`.
+`degraded` without an outcome says nothing, as packages use it both for an outage and for limited access. It is shown as *the package did not say whether the service answered*: it is no success
+(an automatic test does not take the connection out of `error`, *last worked* stays) and no failure (the failed tries and the warning stay). A test by hand sets the status `degraded` as before. A package whose service answered with limits says `accepted`.
 A payment health result that fails the account or environment check of aFina is never `accepted`.
 
 ## Connection status and throttling
