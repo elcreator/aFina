@@ -198,14 +198,21 @@ Each answer, acceptance, refusal and applied value is also recorded as [decision
 accountant's own answer apart from advice the owner entered, and the acceptance apart from the value put in force.
 
 **Through an agent.** The [agent tools](mcp.md) `afina.advice.ask`, `afina.advice.answers` and `afina.advice.review` do steps
-1, 2 and 4 for a manager with `afina_manage`, under the same rules. Every write needs `confirm=true`. The owner may tell the
+1, 2 and 4 for a manager with `afina_manage`, under the same rules. Every write needs `confirm=true`. `afina.advice.ask` with `action=subjects` lists
+what a request may be about, so that an account with `afina_manage` alone can ask: `afina.setup.list` needs `afina_view`. Its `known` is false when the checks did not run or are out of date, so decisions may be missing. The owner may tell the
 agent to skip the reason: none is stored then, while the page always asks for one. Accepting an answer that proposes a value
 first gives the settings preview and applies it only with its token; recording the advice alone has to be asked for
 (`advice_only`). The list names nobody; one request, asked for by its id, shows the names and texts, which then go to the
 AI provider. No tool answers for the accountant, enters offline advice, edits or revokes a request, or undoes an answer.
 
-The page where the accountant answers and buttons to undo an answer or flag it (steps 5 and 6) are not there yet: the
-kernel calls are.
+**Undo and disagree on the Setup tab (steps 5 and 6).** An answer whose acceptance changed a setting has *Undo this
+answer*: it shows what undoing does to the setting, asks for a reason and carries the token of what is shown. When that
+is stale by the time of the click, nothing happens and the page shows a fresh preview. After a later edit of the setting
+there is no button, only what blocks the undo. An accepted answer has *I disagree with this answer*, which says that it
+changes no setting, and shows that the disagreement is recorded. It is offered once, and not after an undo. Both are for
+people with `afina_manage`; those who only view aFina see neither.
+
+The page where the accountant answers is not there yet: the kernel calls are.
 
 | Who | Needs |
 | --- | --- |

@@ -165,7 +165,7 @@ it('records an offline answer and applies its value only with the token of the e
     $advice = array_values(array_filter((new AdviceBoard($this->app))->rows(), fn ($r) => $r->connectionId === $this->live->id() && $r->subject === AFINA_MQ_MODE))[0];
     $again = ($this->post)('questionsAccept', ['answer' => (string) $answer, 'reason' => 'again'], $id);
 
-    expect($after)->toContain('data-answer-status="applied"')->toContain('Letter checked')->toMatch('~tab=settings&amp;change=\d+~')->not->toContain('data-review=')->toContain('1 received, 0 to review')
+    expect($after)->toContain('data-answer-status="applied"')->toContain('Letter checked')->toMatch('~tab=settings&amp;change=\d+~')->not->toContain('data-review="apply"')->not->toContain('data-review="advice"')->not->toContain('data-review="reject"')->toContain('1 received, 0 to review')
         ->and($advice->state->value)->toBe('confirmed')->and($again->getStatusCode())->toBe(422)->and((string) $again->getContent())->toContain('reviewed already');
 });
 
@@ -371,3 +371,112 @@ it('needs afina_manage and the token of the session for every step', function (s
         ->and($state())->not->toBe($before);
 })->with([['questionsDraft', 'draft'], ['questionsEdit', 'edit'], ['questionsShare', 'share'], ['questionsRevoke', 'revoke'], ['questionsPrint', 'print'], ['questionsOffline', 'offline'],
     ['questionsAccept', 'accept'], ['questionsReject', 'reject']]);
+
+/** An accepted offline answer whose value was applied, or planned for the date of the request. */
+function afinaMqAccepted(object $t, array $more = []): array
+{
+    $id = ($t->shared)($more);
+    ($t->offline)($id);
+    $answer = ($t->answer)();
+    ($t->post)('questionsAccept', ['answer' => (string) $answer, 'reason' => 'ok', 'apply' => '1', 'token' => ($t->field)(($t->section)(['request' => $id]), 'token')], $id);
+
+    return [$id, $answer];
+}
+
+/** The POST of the undo form as the page shows it now. */
+function afinaMqUndo(object $t, string $id, int $answer, array $more = [])
+{
+    return ($t->post)('questionsUndo', $more + ['answer' => (string) $answer, 'token' => ($t->field)(($t->section)(['request' => $id]), 'token'), 'reason' => 'Wrong letter'], $id);
+}
+
+it('undoes an applied answer from the page once, with the preview, its token and a reason', function () {
+    $before = ($this->mode)();
+    [$id, $answer] = afinaMqAccepted($this);
+    $html = ($this->section)(['request' => $id]);
+    expect($html)->toContain('data-undo="revert"')->toContain('data-review="undo"')->toContain('/mode')->toContain('as a new version in the settings history')
+        ->and(WordingCheck::text($html, WordingCheck::HTML))->toBe([])->and($html)->not->toContain('ui_questions');
+    $token = ($this->field)($html, 'token');
+
+    expect(afinaMqUndo($this, $id, $answer, ['reason' => ''])->getStatusCode())->toBe(422)->and(($this->mode)())->toBe('invoices')
+        ->and(($this->notice)(afinaMqUndo($this, $id, $answer)))->toBe('questions_undone')->and(($this->mode)())->toBe($before);
+    $changes = DB::table('afina_setting_changes')->count();
+    // The same form sent again.
+    expect(($this->notice)(afinaMqUndo($this, $id, $answer, ['token' => $token])))->toBe('questions_undone_already')
+        ->and(DB::table('afina_setting_changes')->count())->toBe($changes)
+        ->and(DB::table(Questionnaires::EVENTS)->where('event', 'undone')->count())->toBe(1)
+        ->and(($this->section)(['request' => $id]))->toContain('data-answer-status="undone"')->not->toContain('data-undo')->not->toContain('data-review="disagree"');
+});
+
+it('cancels a planned change by undoing it', function () {
+    $before = ($this->mode)();
+    [$id, $answer] = afinaMqAccepted($this, ['effective_on' => '2027-02-01', 'time_zone' => 'Europe/Bratislava']);
+
+    expect(($this->section)(['request' => $id]))->toContain('data-undo="cancel"')->toContain('cancels the planned change')
+        ->and(($this->notice)(afinaMqUndo($this, $id, $answer)))->toBe('questions_undone')
+        ->and(DB::table('afina_setting_changes')->where('status', 'cancelled')->count())->toBe(1)->and(($this->mode)())->toBe($before);
+});
+
+it('finishes an undo that stopped after the setting had been reverted', function () {
+    [$id, $answer] = afinaMqAccepted($this);
+    $changes = $this->app->make(SettingChanges::class);
+    $accepted = (int) DB::table('afina_setting_changes')->max('id');
+    $proposals = $changes->revert($accepted);
+    $changes->apply($proposals, $changes->preview($proposals)->token, 'manager:1', 'Undo stopped', null, $accepted);
+    $count = DB::table('afina_setting_changes')->count();
+
+    expect(($this->section)(['request' => $id]))->toContain('data-undo="record"')->toContain('only records that the answer is undone')
+        ->and(($this->notice)(afinaMqUndo($this, $id, $answer)))->toBe('questions_undone')->and(DB::table('afina_setting_changes')->count())->toBe($count);
+});
+
+it('shows a fresh preview when the previewed undo is stale', function () {
+    [$id, $answer] = afinaMqAccepted($this);
+    $token = ($this->field)(($this->section)(['request' => $id]), 'token');
+    $stale = afinaMqUndo($this, $id, $answer, ['token' => 'other']);
+    $page = (string) strstr((string) $stale->getContent(), 'id="af-questions"');
+
+    expect($stale->getStatusCode())->toBe(409)->and(($this->field)($page, 'token'))->toBe($token)->and($page)->toContain('value="Wrong letter"')->and(($this->mode)())->toBe('invoices')
+        ->and(($this->notice)(afinaMqUndo($this, $id, $answer)))->toBe('questions_undone');
+});
+
+it('offers no undo over a later edit of the setting and overwrites nothing', function () {
+    [$id, $answer] = afinaMqAccepted($this);
+    $token = ($this->field)(($this->section)(['request' => $id]), 'token');
+    $changes = $this->app->make(SettingChanges::class);
+    $connection = $this->app->make(ConnectionRepository::class)->get($this->live->id());
+    $value = new SettingProposal(ConnectionSettingKind::key($connection), ['mode' => 'orders'] + $connection->config());
+    $changes->apply([$value], $changes->preview([$value])->token, 'manager:2', 'By hand');
+    $refused = afinaMqUndo($this, $id, $answer, ['token' => $token]);
+
+    expect(($this->section)(['request' => $id]))->toContain('data-undo="blocked"')->toContain('was changed again')->not->toContain('data-review="undo"')->toContain('data-review="disagree"')
+        ->and($refused->getStatusCode())->toBe(409)->and(($this->mode)())->toBe('orders')
+        ->and(DB::table(Questionnaires::EVENTS)->where('event', 'undone')->count())->toBe(0);
+});
+
+it('records a disagreement once and changes no setting, also for advice that changed none', function () {
+    $id = ($this->shared)();
+    ($this->offline)($id, ['subject' => AFINA_MQ_GIFT, 'value' => '']);
+    $answer = ($this->answer)();
+    expect(($this->section)(['request' => $id]))->not->toContain('data-review="disagree"');
+    ($this->post)('questionsAccept', ['answer' => (string) $answer, 'reason' => 'Clear'], $id);
+    $before = ($this->mode)();
+    $changes = DB::table('afina_setting_changes')->count();
+    $html = ($this->section)(['request' => $id]);
+    $send = fn (string $reason = 'Ask again') => ($this->post)('questionsDisagree', ['answer' => (string) $answer, 'reason' => $reason], $id);
+
+    expect($html)->toContain('data-review="disagree"')->toContain('It changes no setting')->not->toContain('data-undo')
+        ->and($send('')->getStatusCode())->toBe(422)->and(($this->notice)($send()))->toBe('questions_disagreed')
+        ->and(($this->notice)($send()))->toBe('questions_disagreed_already')
+        ->and(DB::table(Questionnaires::EVENTS)->where('event', 'disagreed')->count())->toBe(1)
+        ->and(DB::table('afina_setting_changes')->count())->toBe($changes)->and(($this->mode)())->toBe($before)
+        ->and(($this->section)(['request' => $id]))->toContain('data-answer-status="accepted"')->toContain('data-disagreed')->not->toContain('data-review="disagree"');
+});
+
+it('gives those who only view aFina neither button nor effect', function () {
+    [$id, $answer] = afinaMqAccepted($this);
+    ($this->viewer)();
+
+    expect(($this->section)(['request' => $id]))->not->toContain('data-undo')->not->toContain('data-review=')
+        ->and(($this->post)('questionsUndo', ['answer' => (string) $answer, 'token' => 'x', 'reason' => 'x'], $id)->getStatusCode())->toBe(403)
+        ->and(($this->post)('questionsDisagree', ['answer' => (string) $answer, 'reason' => 'x'], $id)->getStatusCode())->toBe(403)
+        ->and(DB::table(Questionnaires::EVENTS)->whereIn('event', ['undone', 'disagreed'])->count())->toBe(0);
+});

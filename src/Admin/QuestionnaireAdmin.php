@@ -75,7 +75,8 @@ final class QuestionnaireAdmin
 
     /**
      * One request for the screen: the questions as the accountant sees them, the answers with what can be done with
-     * each, and the event log. An answer that waits and proposes a setting value carries the preview of applying it.
+     * each, and the event log. An answer that waits and proposes a setting value carries the preview of applying it, one
+     * whose acceptance changed a setting the preview of undoing it.
      * Those who only view aFina get the states without names, values, explanations, reasons and actors. Writes nothing.
      *
      * @param array<string, mixed> $a id
@@ -106,7 +107,14 @@ final class QuestionnaireAdmin
             // The setting changed already: accepting again only records the acceptance.
             $finish = $answer['hold']['changed'] ?? false;
             $review = $waits && !$own && !$held;
-            $answers[$i] = ['proposed' => Questionnaires::masked($answer['subject'], $answer['proposed']), 'own' => $own && $waits, 'can_accept' => $review, 'can_reject' => $review && !$finish]
+            $reviewed = $answer['review']['status'] ?? null;
+            $stands = $reviewed !== null && $answer['undone'] === null;
+            // After an undo there is nothing left to disagree with.
+            $disagree = $stands && $reviewed !== Questionnaires::REJECTED && !$answer['disagreed'];
+            $changed = $stands && ($answer['review']['change'] ?? $answer['late_change']) !== null;
+            $answers[$i] = ['proposed' => Questionnaires::masked($answer['subject'], $answer['proposed']), 'own' => $own && $waits, 'can_accept' => $review, 'can_reject' => $review && !$finish,
+                'can_disagree' => $disagree]
+                + ($changed ? $this->shownUndo($answer['id']) : ['undo' => null, 'undo_error' => null])
                 + $answer + ($review && !$finish && $answer['proposes'] ? $this->shownPreview($answer['id']) : ['preview' => null, 'preview_error' => null]);
         }
 
@@ -237,12 +245,16 @@ final class QuestionnaireAdmin
     /**
      * Asking for an agent: drafts a request, shows it as the accountant will see it, and shares what was shown.
      *
-     * @param array<string, mixed> $a action (draft, preview, share); to draft: as draft(); to share: request, hash, expires_on; reason, confirm
+     * @param array<string, mixed> $a action (subjects, draft, preview, share); subjects: connection (optional); to draft: as draft(); to share: request, hash, expires_on; reason, confirm
      */
     public function ask(array $a): array
     {
         $this->manage(false);
         $action = self::text($a, 'action', 16);
+
+        if ($action === 'subjects') {
+            return (new SetupAdmin($this->app, $this->access))->askable(self::text($a, 'connection', 36));
+        }
 
         if ($action === 'draft') {
             $this->confirmed($a, 'Tell the owner which questions go into the draft, for which connection and accountant, and call again with confirm=true only after they agreed.');
@@ -258,7 +270,7 @@ final class QuestionnaireAdmin
         }
 
         if ($action !== 'share') {
-            throw AdminFailure::invalid('action', 'action is draft, preview or share.');
+            throw AdminFailure::invalid('action', 'action is subjects, draft, preview or share.');
         }
 
         $this->confirmed($a, 'Show the owner the preview, the accountant and the last day, and call again with confirm=true only after they agreed.');
@@ -385,8 +397,27 @@ final class QuestionnaireAdmin
     /** @return ?array<string, mixed> the preview without the whole settings; null when the answer proposes no setting value */
     private function settingPreview(int $answerId): ?array
     {
-        $preview = $this->previewAnswer(['answer' => $answerId])['preview'];
+        return self::shown($this->previewAnswer(['answer' => $answerId])['preview']);
+    }
 
+    /** @return array{undo: ?array<string, mixed>, undo_error: ?string} */
+    private function shownUndo(int $answerId): array
+    {
+        try {
+            $undo = $this->undoPreview(['answer' => $answerId]);
+        } catch (AdminFailure $e) {
+            return ['undo' => null, 'undo_error' => $e->getMessage()];
+        }
+
+        return ['undo' => ['preview' => self::shown($undo['preview'])] + $undo, 'undo_error' => null];
+    }
+
+    /**
+     * @param ?array<string, mixed> $preview
+     * @return ?array<string, mixed>
+     */
+    private static function shown(?array $preview): ?array
+    {
         foreach ($preview['items'] ?? [] as $i => $item) {
             unset($preview['items'][$i]['current'], $preview['items'][$i]['proposed']);
             $preview['items'][$i]['hides_change'] = array_filter($item['diff'], static fn (array $place) => isset($place['hidden'])) !== [];

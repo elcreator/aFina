@@ -56,7 +56,7 @@ final class ModuleController
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
         'deadline_waived', 'correction_settled', 'correction_recorded', 'correction_abandoned', 'correction_moved', 'correction_released', 'correction_handed_over', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'ledger_opened', 'ledger_open_already', 'ledger_withdrawn', 'ledger_withdrawn_already', 'ledger_rechecked', 'capture_confirmed', 'capture_confirmed_already', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'questions_drafted', 'questions_edited', 'questions_shared', 'questions_revoked',
-        'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'setting_applied', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'questions_offline', 'questions_offline_same', 'questions_accepted', 'questions_applied', 'questions_planned', 'questions_rejected', 'issuer_assigned', 'questions_undone', 'questions_undone_already', 'questions_disagreed', 'questions_disagreed_already', 'setting_applied', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'external_money_adopted', 'external_money_matched', 'external_money_unchanged', 'external_money_review', 'external_money_own_export',
         'external_money_declined', 'external_money_changed',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy',
@@ -349,6 +349,26 @@ final class ModuleController
         return $this->change($request, 'setup', static fn (Operations $o, array $in) => [
             $o->questionnaireAdmin()->reject(self::pick($in, ['answer', 'reason'])), 'questions_rejected', null, [], 'af-questions',
         ]);
+    }
+
+    /** The token is that of the undo preview shown with the answer; a refused undo shows the page with a fresh one. */
+    public function questionsUndo(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static function (Operations $o, array $in) {
+            $done = $o->questionnaireAdmin()->undo(self::pick($in, ['answer', 'token', 'reason']));
+            $o->setupAdmin()->settingChanged();
+
+            return [$done, $done['duplicate'] ? 'questions_undone_already' : 'questions_undone', null, [], 'af-questions'];
+        });
+    }
+
+    public function questionsDisagree(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static function (Operations $o, array $in) {
+            $done = $o->questionnaireAdmin()->disagree(self::pick($in, ['answer', 'reason']));
+
+            return [$done, $done['duplicate'] ? 'questions_disagreed_already' : 'questions_disagreed', null, [], 'af-questions'];
+        });
     }
 
     public function obligationFulfil(Request $request): HttpResponse
