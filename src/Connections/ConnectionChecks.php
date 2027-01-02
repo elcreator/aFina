@@ -121,7 +121,7 @@ final class ConnectionChecks
 
     /**
      * Keeps the outcome of an automatic test. Thrown away when the claim is not this run's any more (another run or a
-     * test by hand came in), or the connection was deleted, switched off or given other settings or secrets meanwhile.
+     * test by hand came in), or the connection was deleted, moved to another status or given other settings or secrets meanwhile.
      * Only a success touches the connection itself, and only one in `error`: as after a test by hand.
      *
      * @param Connection $asked the connection as it was before the test
@@ -138,7 +138,8 @@ final class ConnectionChecks
                     return null;
                 }
 
-                if (!in_array($current->status(), self::TESTED, true) || $current->configRevision() !== $asked->configRevision()
+                // Any move of the status is newer than the question; what the package itself sets during the test is never stored.
+                if ($current->status() !== $asked->status() || $current->statusChangedAt() != $asked->statusChangedAt() || $current->configRevision() !== $asked->configRevision()
                     || $current->credentialsRevision() !== $asked->credentialsRevision()) {
                     // Not at once: a check that stores something in the settings each time would be asked without end.
                     $this->release($token);

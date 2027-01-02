@@ -210,6 +210,27 @@ it('never undoes a pause made during the test, whatever the package sets or stor
     'stored settings' => [fn ($c) => $this->repo->upsert(new ConnectionChange($c->provider(), $c->type(), $c->environment(), $c->accountKey(), $c->status(), $c->config(), $c->configRevision()))],
 ]);
 
+it('throws a success away when another worker moved the connection meanwhile', function (string $before, array $moves, string $after) {
+    $put = fn (string $status) => $this->app['db']->table('afina_connections')->where('id', $this->id)
+        ->update(['status' => $status, 'status_changed_at' => Carbon::now()->format('Y-m-d H:i:s.v')]);
+    $put($before);
+    FakeConnector::$during = function () use ($put, $moves) {
+        foreach ($moves as $status) {
+            Carbon::setTestNow(Carbon::now()->addSecond());
+            $put($status);
+        }
+    };
+    ($this->due)();
+    $ok = ($this->row)()->ok_ts;
+
+    expect(($this->run)()['dropped'])->toBe(1)
+        ->and($this->repo->get($this->id)->status())->toBe($after)
+        ->and(($this->row)())->claim_token->toBeNull()->ok_ts->toBe($ok);
+})->with([
+    'a newer error' => ['active', ['error'], 'error'],
+    'an error that came back' => ['error', ['active', 'error'], 'error'],
+]);
+
 it('keeps a warning while the connection cannot be tested', function () {
     FakeConnector::$health = ['status' => 'needs_reauth'];
     ($this->tries)(2);
