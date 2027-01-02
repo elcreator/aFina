@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Setup\Checks;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\CheckOutcome;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Security\Crypt;
@@ -49,7 +50,9 @@ final class ConnectionStatusCheck extends ConnectionKernelCheck
         if (in_array($connection->status(), ['active', 'degraded'], true)) {
             $days = $this->setting('evidence_days', 30);
             $code = match (true) {
-                $at === null, ($check['checked'] ?? true) !== true, !in_array($check['status'] ?? null, ['active', 'degraded'], true) => 'connection_unchecked',
+                $at === null, ($check['checked'] ?? true) !== true, !in_array($check['status'] ?? null, ['active', 'degraded'], true),
+                // A check that says what it showed confirms only an accepted login; one without is read by its status.
+                isset($check['outcome']) && $check['outcome'] !== CheckOutcome::Accepted->value => 'connection_unchecked',
                 // Older versions of aFina did not store which settings they checked.
                 !isset($check['config_revision'], $check['credentials_revision']) => 'connection_unrevised',
                 $check['config_revision'] !== $connection->configRevision(), $check['credentials_revision'] !== $connection->credentialsRevision() => 'connection_changed',

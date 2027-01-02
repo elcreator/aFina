@@ -245,7 +245,7 @@ final class ConnectionChecks
         $check = $this->connections->lastCheck($connection->id());
         $row = $this->installed() ? $this->row($connection->id()) : null;
 
-        $notMade = ($check['checked'] ?? true) === false && $row !== null
+        $notMade = (self::told($check)['result'] ?? null) === self::UNTESTABLE && $row !== null
             && (int) $row->ok_config_revision === $connection->configRevision() && (int) $row->ok_credentials_revision === $connection->credentialsRevision();
 
         if ($row?->ok_ts === null || (!$notMade && (int) $row->ok_ts <= (self::told($check)['checked_ts'] ?? 0))) {

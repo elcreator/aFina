@@ -6,7 +6,7 @@
   it off). A failed test is repeated after 1 hour, 6 hours, then daily, and **never changes the status or stops a payment**. A warning appears only after at least 3 failed tries over 3 days,
   or after a login was refused twice. A rate limit reported during such a test defers only the next test. A token refresh refused during it keeps the stored access token. A success takes a connection out of `error`, as a test by hand does.
 - Added: the Connections and Setup tabs and `afina.connection.list` (`tests`) show when a connection was tested last and how, when it last worked and when it is tested next.
-- Changed: the setup check of a connection relies on the newest successful test, by hand or automatic.
+- Changed: the setup check of a connection relies on the newest successful test, by hand or automatic. A test by hand that says the service did not answer or refused the login is no success, also when it leaves the connection `active`.
 - **Upgrade:** run migration `2027_02_09_000001_create_afina_connection_checks`. Until then nothing is tested automatically.
 - **For packages:** say [what a check showed](docs/connections.md#automatic-tests) with an `outcome` (`accepted`, `refused`, `unreachable`, `not_asked`, `misconfigured`). Without one, aFina reads it
   from the status; `needs_reauth` is a refused login. `degraded` without an outcome is neither a success nor a failure of an automatic test.
