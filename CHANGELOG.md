@@ -24,6 +24,7 @@
   aFina cannot correct it yet. An agent only reads the list (`earlier_captures` of `afina.review.list`). No migration.
 - Fixed: what a connection check answers is withheld when it holds a stored secret shorter than 4 characters, which cannot be masked. Before, it could be stored and shown. The operation record of a payment provider's check is masked before it is written; before, it held the answer and the error as the provider gave them.
 - Fixed: a connection check that renews an OAuth token has the new token masked in what it answers too.
+- Fixed: a payment health check that ended without an answer no longer keeps its connection from being deleted.
 - Fixed: erasing a buyer's data also blanks what people wrote when they decided on money of the buyer's orders. The bank reference stays.
 - Fixed: `afina:scommerce:paid-status` shows the time the money was counted for. Before, it showed when aFina recorded the payment, which can be the next day.
 - Changed: `afina:scommerce:paid-status` also lists a payment whose paid status the shop took back later, when marking the order paid had made its row.

@@ -10,6 +10,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionChecks;
+use Elcreator\aFina\Connections\ConnectionRefused;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -998,3 +999,52 @@ it('keeps a rate limit reported during a test when the interval is shortened or 
     expect(FakeConnector::$calls)->toBe($calls + 1)
         ->and((int) ($this->row)()->next_ts)->toBeLessThanOrEqual($limit + 86400);
 })->with(['kept', 'discarded', 'tested by hand', 'overtaken by hand']);
+
+it('lets a connection go whose automatic health check was left unknown', function () {
+    $provider = new class () implements PaymentProviderInterface {
+        public static int $calls = 0;
+
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            return ++self::$calls === 1 ? throw new RuntimeException('timeout') : new ProviderHealth(true);
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', 'acct', 'active'))->id();
+    $this->checks->plan();
+    ($this->due)($id);
+    ($this->run)();
+    ($this->due)($id);
+    ($this->run)();
+    $states = fn () => DB::table('afina_operations')->where('connection_id', $id)->orderBy('state')->pluck('state')->all();
+
+    expect($states())->toBe(['succeeded', 'unknown'])
+        ->and(afinaConnections()->deleteBlockers($this->repo->get($id)))->toBe([]);
+
+    afinaConnections()->delete($id);
+
+    // The record of the check stays.
+    expect($states())->toBe(['succeeded', 'unknown']);
+});
+
+it('still keeps a connection with an unsettled operation of another kind', function (string $class, string $scope) {
+    DB::table('afina_operations')->insert(['id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e09', 'idempotency_key' => 'blocker', 'class' => $class, 'scope' => $scope,
+        'connection_id' => $this->id, 'state' => 'unknown', 'created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+
+    expect(afinaConnections()->deleteBlockers($this->repo->get($this->id)))->toBe(['1 operations on it are not settled.'])
+        ->and(fn () => afinaConnections()->delete($this->id))->toThrow(ConnectionRefused::class);
+})->with([
+    'a payment write' => ['financial_write', 'finance.payment.create'],
+    'a write in the health scope' => ['normal_write', 'finance.provider.health'],
+    'another read' => ['read', 'finance.payment.status'],
+]);

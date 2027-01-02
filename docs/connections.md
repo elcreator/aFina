@@ -63,7 +63,7 @@ so the rules are the same everywhere:
 - Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
   and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then. An
   `expected_revision` given to disable or enable is compared under the same row lock as the status move.
-- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled,
+- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled (a payment provider's health check, which only reads, does not count),
   payments refer to it, external references link its records to the service's, or a poller holds its checkpoint
   lease; disable it instead. External references are never removed by a delete, so a connection that has synced
   records cannot be deleted at all: a new connection would not find them and could create the records again. A

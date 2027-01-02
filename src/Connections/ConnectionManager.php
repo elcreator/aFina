@@ -5,10 +5,13 @@ namespace Elcreator\aFina\Connections;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Payments\ConnectionTester;
+use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\SettingDecision;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
@@ -606,7 +609,10 @@ final class ConnectionManager
         }
 
         $operations = DB::connection()->table('afina_operations')->where('connection_id', $connection->id())
-            ->whereIn('state', [OperationState::PENDING->value, OperationState::RUNNING->value, OperationState::UNKNOWN->value])->count();
+            ->whereIn('state', [OperationState::PENDING->value, OperationState::RUNNING->value, OperationState::UNKNOWN->value])
+            // A payment health check only reads, each run opens a new one, and nothing ever settles an unknown one.
+            ->where(static fn (Builder $q) => $q->where('class', '!=', OperationClass::READ->value)->orWhere('scope', '!=', ConnectionTester::SCOPE))
+            ->count();
 
         if ($operations > 0) {
             $out[] = "{$operations} operations on it are not settled.";
