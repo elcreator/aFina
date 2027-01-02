@@ -229,7 +229,8 @@ final class ConnectionChecks
 
     /**
      * An automatic success newer than the last test by hand, told as ConnectionRepository::lastCheck() tells one; else that
-     * test, also a failed one. A failed automatic test is no evidence against a connection, only view() tells of it.
+     * test, also a failed one. A test by hand that was not made never hides an earlier success of the same settings and secrets.
+     * A failed automatic test is no evidence against a connection, only view() tells of it.
      *
      * @return array<string, mixed>|null
      */
@@ -238,7 +239,10 @@ final class ConnectionChecks
         $check = $this->connections->lastCheck($connection->id());
         $row = $this->installed() ? $this->row($connection->id()) : null;
 
-        if ($row?->ok_ts === null || (int) $row->ok_ts <= (self::told($check)['checked_ts'] ?? 0)) {
+        $notMade = ($check['checked'] ?? true) === false && $row !== null
+            && (int) $row->ok_config_revision === $connection->configRevision() && (int) $row->ok_credentials_revision === $connection->credentialsRevision();
+
+        if ($row?->ok_ts === null || (!$notMade && (int) $row->ok_ts <= (self::told($check)['checked_ts'] ?? 0))) {
             return $check;
         }
 

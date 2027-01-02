@@ -630,3 +630,23 @@ it('ends a claim with a test by hand', function () {
         ->and($this->checks->finish($token, $asked, new ConnectionCheck('active', 'late'), false))->toBeNull()
         ->and(($this->row)()->checked_by)->toBe('hand');
 });
+
+it('keeps a failed test by hand over an earlier automatic success, but not one that was never made', function (bool $made, string $status) {
+    Carbon::setTestNow(Carbon::now()->addDay());
+    ($this->due)();
+    ($this->run)();
+    Carbon::setTestNow(Carbon::now()->addHour());
+    $connection = $this->repo->get($this->id);
+    $check = new ConnectionCheck($made ? 'error' : 'degraded', 'by hand', [], $made);
+    $this->repo->recordCheck($this->id, $check->toArray() + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $connection->credentialsRevision()], null);
+    $this->checks->byHand($connection, $check);
+
+    $evidence = $this->checks->evidence($this->repo->get($this->id));
+    expect([$evidence['checked'], $evidence['status']])->toBe([true, $status]);
+
+    // A success of other settings says nothing about the present ones.
+    DB::table('afina_connections')->where('id', $this->id)->increment('config_revision');
+    $connection = $this->repo->get($this->id);
+    $this->repo->recordCheck($this->id, $check->toArray() + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $connection->credentialsRevision()], null);
+    expect($this->checks->evidence($connection)['status'])->toBe($made ? 'error' : 'degraded');
+})->with(['made and failed' => [true, 'error'], 'not made' => [false, 'active']]);
