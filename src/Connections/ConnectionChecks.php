@@ -79,7 +79,16 @@ final class ConnectionChecks
             ->whereNotIn('id', static fn (Builder $q) => $q->select('connection_id')->from(self::TABLE))->orderBy('id')->pluck('id');
 
         foreach ($missing as $id) {
-            $this->table()->insertOrIgnore(self::first((string) $id, $now + self::spread($days), $days) + self::told($this->connections->lastCheck((string) $id)));
+            try {
+                // Under the lock a delete takes, so no record is made for a connection that is gone.
+                $this->connections->withLock((string) $id, function (Connection $current) use ($now, $days): void {
+                    if (in_array($current->status(), self::TESTED, true)) {
+                        $this->table()->insertOrIgnore(self::first($current->id(), $now + self::spread($days), $days) + self::told($this->connections->lastCheck($current->id())));
+                    }
+                });
+            } catch (ConnectionException) {
+                // Deleted meanwhile.
+            }
         }
 
         foreach ($this->table()->where('interval_days', '!=', $days)->where('failures', 0)->whereNull('claim_token')->orderBy('connection_id')->get() as $row) {

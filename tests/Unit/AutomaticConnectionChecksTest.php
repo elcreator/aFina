@@ -1048,3 +1048,20 @@ it('still keeps a connection with an unsettled operation of another kind', funct
     'a write in the health scope' => ['normal_write', 'finance.provider.health'],
     'another read' => ['read', 'finance.payment.status'],
 ]);
+
+it('plans no test for a connection that left while the plan was made', function (bool $deleted) {
+    DB::table('afina_connection_checks')->delete();
+    $done = false;
+    // Another process, between the search for connections without a plan and their insert.
+    DB::listen(function ($q) use (&$done, $deleted) {
+        if (!$done && str_contains($q->sql, 'afina_connection_checks') && str_contains($q->sql, 'not in (select')) {
+            $done = true;
+            $deleted ? afinaConnections()->delete($this->id) : afinaConnections()->disable($this->id);
+        }
+    });
+    $this->checks->plan();
+
+    expect($done)->toBeTrue()
+        ->and(DB::table('afina_connections')->where('id', $this->id)->exists())->toBe(!$deleted)
+        ->and(($this->row)())->toBeNull();
+})->with(['deleted' => true, 'disabled' => false]);
