@@ -202,6 +202,15 @@ The service of a single order is chosen in the manager (Reviews tab, or Invoicin
 | --- | --- | --- | --- |
 | `obligations.poll_stale_days` | config file | `7` | Linked entities not read back from the accounting service for this many days, or whose last read failed, show as an obligation of unknown outcome. See [Obligations](obligations.md). |
 
+## Automatic tests of connections
+
+See [Automatic tests](connections.md#automatic-tests).
+
+| Option | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `connection_checks.enabled` | config file | `true` | Tests every connection in use by itself, read-only. `false`: only the test by hand. |
+| `connection_checks.interval_days` | config file | `7` | Days from a test that worked to the next automatic one, 1 to 365. Keep it below `setup.evidence_days`. |
+
 ## Setup checks
 
 See [Setup checks](setup-checks.md).

@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Admin;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionField;
+use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRefused;
 use Elcreator\aFina\Connections\ConnectionSaved;
@@ -324,6 +325,8 @@ final class ConnectionAdmin
                 'checks' => self::checkDetails($check['checks'] ?? null),
                 'checked_at' => is_string($check['checked_at'] ?? null) ? $check['checked_at'] : null,
             ],
+            // By hand and automatic: when, when it last worked, when it is tested next. Null until the migrations ran.
+            'tests' => $this->app->make(ConnectionChecks::class)->view($c),
         ];
     }
 

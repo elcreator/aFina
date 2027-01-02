@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Setup;
 
 use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
+use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Delivery\ConsumerPauses;
@@ -37,6 +38,7 @@ class SetupState
 
             return hash('sha256', json_encode([
                 $connections,
+                $this->app->make(ConnectionChecks::class)->state(),
                 // The time too: one mapping deleted and another added leave both numbers as they were.
                 [(int) $mappings->n, (int) $mappings->revisions, (string) $mappings->changed],
                 $rules,

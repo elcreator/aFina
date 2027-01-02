@@ -170,6 +170,8 @@ class aFinaServiceProvider extends ServiceProvider
             return $registry;
         });
         $this->app->singleton(ConnectionRepository::class);
+        $this->app->bind(Connections\AutomaticChecks::class, static fn ($app) => new Connections\AutomaticChecks(
+            $app->make(Connections\ConnectionChecks::class), $app->make(Connections\ConnectionManager::class), self::logger($app)));
         // Other packages add their kinds with afterResolving (Finance: payment providers).
         $this->app->singleton(ConnectionSources::class, static function ($app) {
             $sources = new ConnectionSources();
@@ -535,7 +537,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->ensureTranslationFallback();
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
-            DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
+            DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, Console\ConnectionsCheckCommand::class, DocumentDeadlinesCommand::class,
             DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class, Console\ServicePeriodsExportCommand::class,
             Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\AgentHoldNoticesCommand::class, Console\BuyerMailsCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class, Console\SecretRotateCommand::class,
             Console\SettingsActivateCommand::class, Console\GuidanceReportCommand::class]);
@@ -548,6 +550,7 @@ class aFinaServiceProvider extends ServiceProvider
         Schedules::everyMinute($this->app, 'afina:documents:issuers');
         Schedules::everyMinute($this->app, 'afina:setup:check --due');
         Schedules::every($this->app, 'afina:webhooks:purge-bodies', 60);
+        Schedules::every($this->app, 'afina:connections:check', 5, 20);
         Schedules::daily($this->app, 'afina:reviews:digest', (string) $this->app['config']->get('cms.settings.' . self::NAME . '.reviews.digest_at', '08:00'));
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.

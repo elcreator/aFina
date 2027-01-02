@@ -5,10 +5,12 @@ namespace Elcreator\aFina\Connections;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\SettingDecision;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
@@ -34,8 +36,10 @@ final class ConnectionManager
         private ?SubscriptionRegistry $subscriptions = null,
         private ?DeliveryOperations $deliveries = null,
         private ?LoggerInterface $logger = null,
+        private ?ConnectionChecks $checks = null,
     ) {
         $this->logger ??= new NullLogger();
+        $this->checks ??= new ConnectionChecks($connections);
     }
 
     /** @return list<ConnectionSchema> */
@@ -130,27 +134,15 @@ final class ConnectionManager
      */
     private function scrub(Connection $connection, string $text): ?string
     {
-        $values = [];
-
         try {
-            foreach ($connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [] as $value) {
-                $value = is_scalar($value) ? (string) $value : '';
-
-                if ($value === '') {
-                    continue;
-                }
-
-                if (strlen($value) >= 4) {
-                    $values[] = $value;
-                } elseif (str_contains($text, $value)) {
-                    return null;
-                }
-            }
+            $values = CheckScrubber::maskable($text, $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : []);
         } catch (\Throwable) {
             return null;
         }
 
-        usort($values, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
+        if ($values === null) {
+            return null;
+        }
 
         return $values === [] ? $text : str_replace($values, SecretMask::MASK, $text);
     }
@@ -518,12 +510,23 @@ final class ConnectionManager
     {
         // Credentials replaced during the check make its outcome say nothing about the ones stored now: once more with those.
         for ($attempt = 1; ; $attempt++) {
-            $connection = $this->get($id);
+            $asked = $connection = $this->get($id);
             [$check, $missing] = $this->observe($connection, $actorId);
             $checked = $connection->credentialsRevision();
-            $connection = $this->connections->recordCheck($id, $check->toArray()
-                // What was checked: a later change of the settings makes the check say nothing about them.
-                + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $checked], $check->status);
+            // One step: an automatic test that ends meanwhile sees none of this or finds its claim gone.
+            $connection = $this->connections->withLock($id, function () use ($id, $asked, $check, $checked): Connection {
+                // Read before it is overwritten.
+                $before = $this->connections->lastCheck($id);
+                $stored = $this->connections->recordCheck($id, $check->toArray()
+                    // What was checked: a later change of the settings makes the check say nothing about them.
+                    + ['config_revision' => $asked->configRevision(), 'credentials_revision' => $checked], $check->status);
+
+                if ($stored->credentialsRevision() === $checked) {
+                    $this->checks->byHand($asked, $check, $before);
+                }
+
+                return $stored;
+            });
 
             if ($connection->credentialsRevision() === $checked) {
                 return new ConnectionSaved($connection, $check, $missing);
@@ -536,6 +539,22 @@ final class ConnectionManager
                     'The credentials were changed during the check, so its outcome was not kept. Check the connection again.', [], false), $missing);
             }
         }
+    }
+
+    /**
+     * Asks the service as test() does and records nothing: the automatic test, after which the connection has the
+     * status it had before, whatever its package reported meanwhile.
+     *
+     * @return array{ConnectionCheck, bool, ?\DateTimeImmutable} the outcome, whether the package reported the login as refused, and
+     *     the end of a rate limit it reported
+     */
+    public function probe(Connection $connection): array
+    {
+        if ($this->sources->schema($connection->provider()) === null) {
+            return [new ConnectionCheck('error', "No installed package offers connections of the provider {$connection->provider()}.", [], false), false, null];
+        }
+
+        return $this->connections->observing($connection, fn () => $this->observe($connection, null)[0]);
     }
 
     /** @return array{ConnectionCheck, list<string>} the outcome of a check and the required settings or secrets not stored; nothing is recorded */
@@ -558,7 +577,9 @@ final class ConnectionManager
         }
 
         if ($missing !== [] && (!$check->checked || !in_array($check->status, ['active', 'degraded'], true))) {
-            return [new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked), $missing];
+            // The status says what to fill in; what the service answered stays, e.g. a refused key from the environment.
+            return [new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked,
+                $check->outcome()), $missing];
         }
 
         // The service accepted the connection: whatever is not stored, its package found elsewhere.
@@ -587,7 +608,10 @@ final class ConnectionManager
         }
 
         $operations = DB::connection()->table('afina_operations')->where('connection_id', $connection->id())
-            ->whereIn('state', [OperationState::PENDING->value, OperationState::RUNNING->value, OperationState::UNKNOWN->value])->count();
+            ->whereIn('state', [OperationState::PENDING->value, OperationState::RUNNING->value, OperationState::UNKNOWN->value])
+            // A payment health check only reads, each run opens a new one, and nothing ever settles an unknown one.
+            ->where(static fn (Builder $q) => $q->where('class', '!=', OperationClass::READ->value)->orWhere('scope', '!=', 'finance.provider.health'))
+            ->count();
 
         if ($operations > 0) {
             $out[] = "{$operations} operations on it are not settled.";
@@ -1016,15 +1040,9 @@ final class ConnectionManager
             $check = ConnectionCheck::failed((new \ReflectionClass($e))->getShortName() . ': ' . $e->getMessage());
         }
 
-        $known = array_values(array_filter($secrets, static fn ($s) => is_string($s) && strlen($s) >= 4));
-        $clean = static fn (string $text) => SecretMask::redact(SecretMask::scrub($text, $known), 500);
-        $checks = [];
+        $scrubber = (new CheckScrubber())->add($secrets)->addStored($this->connections, $connection->id());
 
-        foreach ($check->checks as $key => $value) {
-            $checks[$clean((string) $key)] = is_string($value) ? $clean($value) : $value;
-        }
-
-        return new ConnectionCheck($check->status, $clean($check->message), $checks, $check->checked);
+        return new ConnectionCheck($check->status, $scrubber->text($check->message), $scrubber->checks($check->checks), $check->checked, $check->outcome());
     }
 
     /** @return string|int|bool|array<array-key, mixed> */

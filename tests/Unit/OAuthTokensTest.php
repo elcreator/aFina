@@ -408,3 +408,54 @@ it('refreshes a token that lives shorter than the margin once, at half its lifet
 it('keeps no expiry of the token handed out, which nothing read', function () {
     expect(property_exists(OAuthTokens::class, 'expiresAt'))->toBeFalse();
 });
+
+it('keeps the access token when only the refresh of an automatic test is refused', function (string $how) {
+    $manager = afinaConnections();
+    $old = OAuthTokens::for($this->books)->accessToken();
+    $stored = afinaOAuthStored($this->books);
+    $seen = [];
+    afinaOAuthServer()->revokeAll();
+
+    [$answer, $refused] = afinaOAuthRepo()->observing($manager->get($this->books->id()), function () use ($how, &$seen) {
+        $tokens = OAuthTokens::forCheck($this->books);
+
+        if ($how === 'renewal') {
+            $seen[] = afinaOAuthCatch(fn () => $tokens->renew())?->reason;
+        } else {
+            $tokens->accessToken();
+            $how === 'invalidated' ? $tokens->invalidate() : $tokens->reportRevoked();
+        }
+
+        // A retry within the test does not get the token it just gave up on.
+        $seen[] = afinaOAuthCatch(fn () => $tokens->accessToken())?->reason;
+
+        return 'done';
+    });
+    $calls = count($this->server->calls('/oauth/token'));
+
+    expect(end($seen))->toBe(OAuthException::REFUSED)
+        ->and($refused)->toBeTrue()
+        ->and(afinaOAuthStored($this->books))->toBe($stored)
+        ->and(afinaOAuthRepo()->get($this->books->id())->status())->toBe('active')
+        ->and(OAuthTokens::for($this->books)->accessToken())->toBe($old)
+        ->and(count($this->server->calls('/oauth/token')))->toBe($calls);
+})->with(['renewal', 'invalidated', 'reported']);
+
+it('stores a rotated grant of a refresh made during an automatic test', function () {
+    $this->server->rotate = true;
+    $invoice = afinaInvoiceConnection();
+    afinaOAuthConnected($invoice);
+    $before = afinaOAuthStored($invoice);
+
+    [$token] = afinaOAuthRepo()->observing(afinaOAuthRepo()->get($invoice->id()), function () use ($invoice) {
+        $tokens = OAuthTokens::forCheck($invoice);
+        $tokens->accessToken();
+        $tokens->invalidate();
+
+        return $tokens->accessToken();
+    });
+
+    expect(afinaOAuthStored($invoice))->toMatchArray([OAuthCredentials::ACCESS_TOKEN => $token])
+        ->and($token)->not->toBe($before[OAuthCredentials::ACCESS_TOKEN])
+        ->and(afinaOAuthStored($invoice)[OAuthCredentials::REFRESH_TOKEN])->not->toBe($before[OAuthCredentials::REFRESH_TOKEN]);
+});

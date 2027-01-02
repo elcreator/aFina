@@ -88,6 +88,7 @@
                         @endif
                     </div>
                 @endforeach
+                @include('aFina::manager.partials.connection-tests', ['tests' => $check['tests'] ?? null])
                 <p class="af-small af-muted">
                     {{ $check['evidence_at'] === null ? $ui->t('ui_setup_evidence_local') : $ui->t('ui_setup_evidence', ['time' => $ui->time($check['evidence_at'])]) }}
                     {{ $ui->t('ui_setup_since', ['time' => $ui->time($check['since'])]) }}

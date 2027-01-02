@@ -36,6 +36,14 @@ final class ConnectionRepository
     /** ... and by provider, account key and environment. */
     private const ACCOUNT_ROWS_BY_SCOPE = ['afina_facts', 'afina_event_aliases'];
 
+    /**
+     * The connection an automatic test is asking about in this process, see observing(). Static, as a package may
+     * hold a repository of its own.
+     *
+     * @var array{id: string, refused: bool, as: ?string, until: ?\DateTimeImmutable, dropped: list<string>}|null
+     */
+    private static ?array $observed = null;
+
     /** @param ?SettingRecorder $recorder keeps the versions of the settings; null keeps none */
     public function __construct(private Crypt $crypt, private ?SettingRecorder $recorder = null)
     {
@@ -133,13 +141,16 @@ final class ConnectionRepository
                 throw new ConnectionException("Connection {$row->id} is managed in the UI.");
             }
 
+            // An automatic test that stores settings gives back the status it was shown; the stored one may be a newer pause.
+            $observed = (self::$observed['id'] ?? null) === $row->id && in_array($change->status, ConnectionCheck::RESULTS, true);
+            $status = $observed ? $row->status : $change->status;
             $update = [
-                'status' => $change->status,
+                'status' => $status,
                 'config_revision' => (int) $row->config_revision + 1,
                 'updated_at' => Carbon::now(),
             ];
 
-            if ($change->status !== $row->status) {
+            if ($status !== $row->status) {
                 // A reason from an earlier transitionStatus() would describe a status that no longer holds.
                 $update['status_reason'] = null;
                 $update['status_changed_at'] = self::utc(Carbon::now());
@@ -228,6 +239,12 @@ final class ConnectionRepository
         }
 
         return $this->withLock($id, function (Connection $connection) use ($id, $to, $reason, $expectFrom) {
+            $observed = self::$observed !== null && self::$observed['id'] === $id && in_array($to, ConnectionCheck::RESULTS, true);
+
+            if ($observed && $to === 'needs_reauth') {
+                self::$observed['refused'] = true;
+            }
+
             if ($connection->status() === $to) {
                 return $connection;
             }
@@ -236,10 +253,82 @@ final class ConnectionRepository
                 throw new StatusTransitionException($id, $connection->status(), $to, array_values($expectFrom));
             }
 
+            // Also when it was paused or disabled meanwhile: the stored status is never the package's here.
+            if ($observed) {
+                // Only out of `error`, which some checks leave before they ask the service.
+                if ($connection->status() !== 'error' || !in_array($to, ['active', 'degraded'], true)) {
+                    return $connection;
+                }
+
+                self::$observed['as'] = $to;
+
+                return $this->get($id);
+            }
+
             $this->moveStatus($id, $to, $reason);
 
             return $this->get($id);
         });
+    }
+
+    /**
+     * Runs the check of a package for an automatic test, which must never stop a connection: a status the package sets
+     * from within it (an OAuth refresh that was refused, a check that reports by itself) is not kept. A connection
+     * in `error` may leave it while it is asked, for this process only: the stored status stays `error`, so no other
+     * worker uses the connection and a run that dies leaves nothing behind.
+     *
+     * @template T
+     * @param callable(): T $check
+     * @return array{T, bool, ?\DateTimeImmutable} its answer, whether the package asked for `needs_reauth`, and the end of a rate
+     *     limit it reported
+     */
+    public function observing(Connection $connection, callable $check): array
+    {
+        $outer = self::$observed;
+        self::$observed = ['id' => $connection->id(), 'refused' => false, 'as' => null, 'until' => null, 'dropped' => []];
+
+        try {
+            return [$check(), self::$observed['refused'], self::$observed['until']];
+        } finally {
+            self::$observed = $outer;
+        }
+    }
+
+    /**
+     * Gives up an access token for the automatic test of this connection only, leaving it stored.
+     *
+     * @return bool false outside such a test: the caller then clears the stored token itself
+     */
+    public function dropInTest(string $id, #[\SensitiveParameter] string $token): bool
+    {
+        if ((self::$observed['id'] ?? null) !== $id) {
+            return false;
+        }
+
+        self::$observed['dropped'][] = hash('sha256', $token);
+
+        return true;
+    }
+
+    /** Whether the running automatic test of this connection gave this access token up, see dropInTest(). */
+    public function droppedInTest(string $id, #[\SensitiveParameter] string $token): bool
+    {
+        return (self::$observed['id'] ?? null) === $id && in_array(hash('sha256', $token), self::$observed['dropped'], true);
+    }
+
+    /** The status an automatic test of this process sees instead of the stored `error`; null for the stored one. */
+    private static function seenAs(object $row): ?string
+    {
+        return $row->status === 'error' && (self::$observed['id'] ?? null) === $row->id ? self::$observed['as'] : null;
+    }
+
+    /** The stored window, or a later one reported during the automatic test of this process. */
+    private static function seenThrottle(object $row): ?\DateTimeImmutable
+    {
+        $stored = self::readTime($row->throttled_until ?? null);
+        $reported = (self::$observed['id'] ?? null) === $row->id ? self::$observed['until'] : null;
+
+        return $reported !== null && ($stored === null || $stored < $reported) ? $reported : $stored;
     }
 
     /** Status, scrubbed reason and time of change in one write; the caller holds the row lock. */
@@ -263,11 +352,22 @@ final class ConnectionRepository
      * Null lifts the window. Stored in UTC with milliseconds; config_revision is untouched.
      * The kernel does not act on it: callers check Connection::isThrottled() themselves.
      *
+     * During an automatic test of this connection nothing is stored or lifted: a window reported then is seen by this
+     * process only and moves the next test, see observing().
+     *
      * @throws ConnectionException when the connection does not exist
      */
     public function throttle(string $id, ?\DateTimeInterface $until): Connection
     {
         $until = $until === null ? null : self::toMilliseconds($until);
+
+        if ((self::$observed['id'] ?? null) === $id) {
+            if ($until !== null && (self::$observed['until'] === null || self::$observed['until'] < $until)) {
+                self::$observed['until'] = $until;
+            }
+
+            return $this->get($id);
+        }
 
         return $this->withLock($id, function (Connection $connection) use ($id, $until) {
             $stored = $connection->throttledUntil();
@@ -594,6 +694,11 @@ final class ConnectionRepository
 
             $this->recordSettings($connection, $this->settingState($connection), new SettingState(null, $connection->configRevision()), $decision);
             $this->db()->table('afina_checkpoints')->where('connection_id', $id)->delete();
+
+            if ($this->db()->getSchemaBuilder()->hasTable(ConnectionChecks::TABLE)) {
+                $this->db()->table(ConnectionChecks::TABLE)->where('connection_id', $id)->delete();
+            }
+
             $this->db()->table(self::TABLE)->where('id', $id)->delete();
         });
     }
@@ -678,7 +783,7 @@ final class ConnectionRepository
             $row->type,
             $row->environment,
             $row->account_key,
-            $row->status,
+            self::seenAs($row) ?? $row->status,
             $row->config === null ? [] : json_decode($row->config, true, 512, JSON_THROW_ON_ERROR),
             (int) $row->config_revision,
             (int) $row->credentials_revision,
@@ -689,7 +794,7 @@ final class ConnectionRepository
             [],
             (string) ($row->sync_mode ?? Connection::SYNC_DIRECT),
             (string) ($row->polling_owner ?? Connection::POLL_INSTANCE),
-            self::readTime($row->throttled_until ?? null),
+            self::seenThrottle($row),
             isset($row->status_reason) ? (string) $row->status_reason : null,
             self::readTime($row->status_changed_at ?? null),
             property_exists($row, 'account_key_bound_at') && $row->account_key_bound_at === null,

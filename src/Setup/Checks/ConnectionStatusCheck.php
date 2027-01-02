@@ -3,8 +3,9 @@
 namespace Elcreator\aFina\Setup\Checks;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\CheckOutcome;
 use Elcreator\aFina\Connections\Connection;
-use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Setup\SetupBasis;
 use Elcreator\aFina\Setup\SetupResult;
@@ -32,7 +33,8 @@ final class ConnectionStatusCheck extends ConnectionKernelCheck
     {
         $findings = [];
         $edit = self::edit($connection);
-        $check = $this->app->make(ConnectionRepository::class)->lastCheck($connection->id());
+        $checks = $this->app->make(ConnectionChecks::class);
+        $check = $checks->evidence($connection);
         $at = is_string($check['checked_at'] ?? null) ? Carbon::parse($check['checked_at']) : null;
 
         if ($connection->hasCredentials() && in_array(Crypt::source(), ['missing', 'unreadable', 'invalid'], true)) {
@@ -48,7 +50,9 @@ final class ConnectionStatusCheck extends ConnectionKernelCheck
         if (in_array($connection->status(), ['active', 'degraded'], true)) {
             $days = $this->setting('evidence_days', 30);
             $code = match (true) {
-                $at === null, ($check['checked'] ?? true) !== true, !in_array($check['status'] ?? null, ['active', 'degraded'], true) => 'connection_unchecked',
+                $at === null, ($check['checked'] ?? true) !== true, !in_array($check['status'] ?? null, ['active', 'degraded'], true),
+                // A check that says what it showed confirms only an accepted login; one without is read by its status.
+                isset($check['outcome']) && $check['outcome'] !== CheckOutcome::Accepted->value => 'connection_unchecked',
                 // Older versions of aFina did not store which settings they checked.
                 !isset($check['config_revision'], $check['credentials_revision']) => 'connection_unrevised',
                 $check['config_revision'] !== $connection->configRevision(), $check['credentials_revision'] !== $connection->credentialsRevision() => 'connection_changed',
@@ -56,6 +60,11 @@ final class ConnectionStatusCheck extends ConnectionKernelCheck
                 default => null,
             };
             $code === null || $findings[] = $this->unknown($code, ['days' => $days], $edit);
+        }
+
+        // Nothing is stopped for it: the connection goes on and is tried again.
+        if (($warning = $checks->view($connection)['warning'] ?? null) !== null) {
+            $findings[] = $this->finding(SetupStatus::ATTENTION, 'connection_' . $warning['code'], true, [], $edit);
         }
 
         return SetupResult::of($findings, 'aFina::setup.ok_connection', $at, [], $at === null ? SetupBasis::LOCAL : self::basis($connection));

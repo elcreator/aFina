@@ -215,6 +215,13 @@ return [
         'confirm_all_actions' => true,
     ],
 
+    // The automatic, read-only test of connections (afina:connections:check). A failed one changes no status.
+    'connection_checks' => [
+        'enabled' => true,
+        // Days from a test that worked to the next one (1 to 365). A failed test is repeated after 1 hour, 6 hours, then daily.
+        'interval_days' => 7,
+    ],
+
     // The checks of the accounting setup (the Setup tab, afina:setup:check). They read this site's data only.
     'setup' => [
         // The scheduler runs them after a setting changed, and at least this often.

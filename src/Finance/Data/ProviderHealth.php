@@ -2,12 +2,15 @@
 
 namespace Elcreator\aFina\Finance\Data;
 
+use Elcreator\aFina\Connections\CheckOutcome;
+
 /** Evidence of a read-only connection check. */
 final readonly class ProviderHealth
 {
     /**
      * @param string|null $environment test|live as the provider verified it, if it can tell
      * @param array<string, scalar|null> $checks
+     * @param CheckOutcome|null $outcome what the check showed, when the provider can tell, e.g. that the login was refused
      */
     public function __construct(
         public bool $ok,
@@ -15,6 +18,7 @@ final readonly class ProviderHealth
         public ?string $accountKey = null,
         public array $checks = [],
         public string $message = '',
+        public ?CheckOutcome $outcome = null,
     ) {
     }
 
@@ -27,6 +31,7 @@ final readonly class ProviderHealth
             $data['account_key'] ?? null,
             (array) ($data['checks'] ?? []),
             (string) ($data['message'] ?? ''),
+            is_string($data['outcome'] ?? null) ? CheckOutcome::tryFrom($data['outcome']) : null,
         );
     }
 
@@ -38,11 +43,14 @@ final readonly class ProviderHealth
             'account_key' => $this->accountKey,
             'checks' => $this->checks,
             'message' => $this->message,
+            'outcome' => $this->outcome?->value,
         ];
     }
 
     public function failed(string $check, string $message): self
     {
-        return new self(false, $this->environment, $this->accountKey, [...$this->checks, $check => false], $message);
+        // A failure found afterwards, such as the wrong account, is no success, whatever the provider said.
+        return new self(false, $this->environment, $this->accountKey, [...$this->checks, $check => false], $message,
+            $this->outcome === CheckOutcome::Accepted ? null : $this->outcome);
     }
 }

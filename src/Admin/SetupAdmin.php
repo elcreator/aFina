@@ -6,6 +6,7 @@ use Elcreator\aFina\Advice\AdviceBoard;
 use Elcreator\aFina\Advice\AdviceNotes;
 use Elcreator\aFina\Advice\AdviceRow;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Events\Timestamp;
@@ -239,7 +240,7 @@ final class SetupAdmin
             'ran_at' => Timestamp::format($row->ranAt),
             'since' => Timestamp::format($row->since),
             'findings' => array_map(fn (SetupFinding $f) => $this->finding($f), $row->result->findings),
-        ];
+        ] + ($row->check === 'connection' && $connection !== null ? ['tests' => $this->app->make(ConnectionChecks::class)->view($connection)] : []);
     }
 
     /**

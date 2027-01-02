@@ -23,7 +23,7 @@ nothing by itself.
 | Check | Looks at |
 | --- | --- |
 | `workers` | `afina:deliver` and `afina:jobs:drain` reported in during the last 10 minutes |
-| `connection` | The status, and a successful test of the present settings and secrets in the last `setup.evidence_days` days |
+| `connection` | The status, and a successful test of the present settings and secrets, by hand or [automatic](connections.md#automatic-tests), in the last `setup.evidence_days` days; a test that says what it showed counts only when the service took the login. Automatic tests that failed often enough need attention; a single failed one does not |
 | `permissions` | The permissions that the [declared capabilities](accounting-capabilities.md) of the package need |
 | `issuers` | [Who issues the invoices](document-issuers.md): services without rules, wrong rules, buyers no rule matches |
 | `routes` | Two accounts of one service in one environment that may both take an order; rules that are never used |
