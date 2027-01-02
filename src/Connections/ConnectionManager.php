@@ -5,7 +5,6 @@ namespace Elcreator\aFina\Connections;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\SubscriptionRegistry;
-use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Security\CryptException;
@@ -611,7 +610,7 @@ final class ConnectionManager
         $operations = DB::connection()->table('afina_operations')->where('connection_id', $connection->id())
             ->whereIn('state', [OperationState::PENDING->value, OperationState::RUNNING->value, OperationState::UNKNOWN->value])
             // A payment health check only reads, each run opens a new one, and nothing ever settles an unknown one.
-            ->where(static fn (Builder $q) => $q->where('class', '!=', OperationClass::READ->value)->orWhere('scope', '!=', ConnectionTester::SCOPE))
+            ->where(static fn (Builder $q) => $q->where('class', '!=', OperationClass::READ->value)->orWhere('scope', '!=', 'finance.provider.health'))
             ->count();
 
         if ($operations > 0) {
