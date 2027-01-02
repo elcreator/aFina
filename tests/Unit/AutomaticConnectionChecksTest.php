@@ -822,3 +822,23 @@ it('keeps a stored secret too short to mask out of the test history and its answ
 
     expect(($this->view)()['last']['message'])->toBe('timeout');
 })->with(['automatic', 'by hand']);
+
+it('keeps the success from before the update when the first test by hand after it fails', function (bool $credentialsChange) {
+    // As after the migration, before the scheduler planned anything.
+    DB::table('afina_connection_checks')->delete();
+    Carbon::setTestNow(Carbon::now()->addDay());
+    FakeConnector::$health = ['status' => 'error', 'message' => 'timeout'];
+
+    if ($credentialsChange) {
+        FakeConnector::$during = function ($c) {
+            FakeConnector::$during = null;
+            $this->repo->replaceCredentials($c->id(), $this->repo->get($c->id())->credentialsRevision(), ['api_key' => 'another' . '-key']);
+        };
+    }
+
+    afinaConnections()->test($this->id);
+
+    expect(($this->view)()['last'])->toMatchArray(['at' => '2027-02-11T10:00:00.000Z', 'by' => 'hand', 'result' => 'no_answer'])
+        ->and(($this->view)()['last_ok_at'])->toBe('2027-02-10T10:00:00.000Z')
+        ->and($this->checks->evidence($this->repo->get($this->id)))->toMatchArray(['status' => 'error', 'checked_at' => '2027-02-11T10:00:00.000Z']);
+})->with(['as asked' => false, 'with the credentials changed during the check' => true]);

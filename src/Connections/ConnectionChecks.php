@@ -167,20 +167,24 @@ final class ConnectionChecks
         }
     }
 
-    /** Keeps the outcome of a test by hand, which the connection has already, and moves the next automatic one. */
-    public function byHand(Connection $asked, ConnectionCheck $check): void
+    /**
+     * Keeps the outcome of a test by hand, which the connection has already, and moves the next automatic one.
+     *
+     * @param array<string, mixed>|null $before the check stored before this one, which starts a record that is not there yet
+     */
+    public function byHand(Connection $asked, ConnectionCheck $check, ?array $before = null): void
     {
         if (!$this->installed()) {
             return;
         }
 
         try {
-            $this->connections->withLock($asked->id(), function (Connection $current) use ($asked, $check): void {
+            $this->connections->withLock($asked->id(), function (Connection $current) use ($asked, $check, $before): void {
                 if ($current->credentialsRevision() !== $asked->credentialsRevision()) {
                     return;
                 }
 
-                $this->table()->insertOrIgnore(self::first($asked->id(), Carbon::now()->getTimestamp(), self::intervalDays()));
+                $this->table()->insertOrIgnore(self::first($asked->id(), Carbon::now()->getTimestamp(), self::intervalDays()) + self::told($before));
                 $this->write($this->table()->where('connection_id', $asked->id())->first(), $asked, $check->message, self::result($check, false), self::HAND);
             });
         } catch (ConnectionException) {
