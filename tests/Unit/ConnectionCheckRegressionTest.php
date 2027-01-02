@@ -85,3 +85,31 @@ it('keeps an earlier success after a test by hand that could not be made', funct
 
     expect($setup())->not->toContain('connection_unchecked');
 });
+
+it('goes by what a newer test by hand showed, not by the status it left', function (string $outcome, string $result, bool $confirmed) {
+    $codes = fn () => array_map(fn ($f) => $f->code, (new ConnectionStatusCheck($this->app))->run(SetupScope::connection($this->repo->get($this->id)))->findings);
+    Carbon::setTestNow('2027-02-11 10:00:00');
+    ($this->due)();
+    $this->app->make(AutomaticChecks::class)->run(10, 60);
+
+    Carbon::setTestNow('2027-02-11 11:00:00');
+    FakeConnector::$health = ['status' => 'active', 'outcome' => $outcome];
+    afinaConnections()->test($this->id);
+
+    expect($this->repo->get($this->id)->status())->toBe('active')
+        ->and($this->checks->view($this->repo->get($this->id))['last']['result'])->toBe($result)
+        ->and(in_array('connection_unchecked', $codes(), true))->toBe(!$confirmed)
+        // A test that was not made leaves the earlier success as the evidence.
+        ->and($this->checks->evidence($this->repo->get($this->id))['checked_at'])->toBe($confirmed ? '2027-02-11T10:00:00.000Z' : '2027-02-11T11:00:00.000Z');
+})->with(['unreachable' => ['unreachable', 'no_answer', false], 'not asked' => ['not_asked', 'untestable', true]]);
+
+it('reads a degraded check without an outcome from before the update as before', function (array $checks) {
+    DB::table('afina_connection_checks')->delete();
+    $c = $this->repo->get($this->id);
+    $this->repo->recordCheck($this->id, ['status' => 'degraded', 'checked' => true, 'checks' => $checks,
+        'config_revision' => $c->configRevision(), 'credentials_revision' => $c->credentialsRevision()], 'degraded');
+
+    $codes = array_map(fn ($f) => $f->code, (new ConnectionStatusCheck($this->app))->run(SetupScope::connection($this->repo->get($this->id)))->findings);
+
+    expect($codes)->toBe(['connection_degraded']);
+})->with(['without checks' => [[]], 'with reachable false' => [['reachable' => false]]]);

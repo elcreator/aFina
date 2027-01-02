@@ -63,7 +63,7 @@ so the rules are the same everywhere:
 - Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
   and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then. An
   `expected_revision` given to disable or enable is compared under the same row lock as the status move.
-- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled,
+- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled (a payment provider's health check, which only reads, does not count),
   payments refer to it, external references link its records to the service's, or a poller holds its checkpoint
   lease; disable it instead. External references are never removed by a delete, so a connection that has synced
   records cannot be deleted at all: a new connection would not find them and could create the records again. A
@@ -199,7 +199,7 @@ process; a refused refresh moves the connection to `needs_reauth`, and paused or
 `afina:connections:check` (CMS scheduler, every 5 minutes) tests every connection that is `active`, `degraded` or `error` once every `connection_checks.interval_days` (7)
 days with the check its package offers, the same as *Check connection*. The first tests after an update are spread over that time.
 
-What a check answers is kept and shown with every stored value masked; a text that holds a value shorter than 4 characters is withheld as a whole. A granted OAuth scope that short is no secret and withholds nothing.
+What a check answers is kept and shown with every stored value masked, as stored before the check and after it (a check may be given a new OAuth token); when they cannot be read afterwards, the text is withheld and the result is kept; a text that holds a value shorter than 4 characters is withheld as a whole. A granted OAuth scope that short is no secret and withholds nothing. The operation record of a payment provider's check is masked the same way.
 
 **A failed automatic test stops nothing.** It is kept beside the connection, never as its status, so the checkout, refunds and exports go on. Also a status
 the package itself sets during such a test, such as `needs_reauth` after a refused token refresh, is not kept, and the stored access token stays, so it serves until it expires; the next real request that meets the same refusal sets the status.
@@ -210,7 +210,7 @@ A check that takes a connection out of `error` before it asks the service sees t
 - A success moves a connection in `error` to the status a test by hand would give it. Other statuses stay.
 - An outcome is thrown away when the settings or the secrets changed, the connection was paused, disabled, deleted or moved to another status, or someone tested it by hand meanwhile. The next try is then an hour later.
 - While the provider limits the rate (`throttled_until`), the test waits for the end of the limit. A limit reported during a test is not stored, so exports and payments go on;
-  the next automatic test waits for its end, or for the pause after a failed try if that is longer.
+  the next automatic test waits for its end, or for the pause after a failed try if that is longer. A shorter interval or a test by hand does not bring it before that end.
 - A test by hand works as before and moves the next automatic one. Pressed again within an hour of a failed try, it does not count as another try.
 - After a stop of the scheduler each connection is tested once, not once for every test that was missed. A run that died is picked up again after 15 minutes.
 

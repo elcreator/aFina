@@ -79,13 +79,23 @@ final class ConnectionChecks
             ->whereNotIn('id', static fn (Builder $q) => $q->select('connection_id')->from(self::TABLE))->orderBy('id')->pluck('id');
 
         foreach ($missing as $id) {
-            $this->table()->insertOrIgnore(self::first((string) $id, $now + self::spread($days), $days) + self::told($this->connections->lastCheck((string) $id)));
+            try {
+                // Under the lock a delete takes, so no record is made for a connection that is gone.
+                $this->connections->withLock((string) $id, function (Connection $current) use ($now, $days): void {
+                    if (in_array($current->status(), self::TESTED, true)) {
+                        $this->table()->insertOrIgnore(self::first($current->id(), $now + self::spread($days), $days) + self::told($this->connections->lastCheck($current->id())));
+                    }
+                });
+            } catch (ConnectionException) {
+                // Deleted meanwhile.
+            }
         }
 
         foreach ($this->table()->where('interval_days', '!=', $days)->where('failures', 0)->whereNull('claim_token')->orderBy('connection_id')->get() as $row) {
             $next = $row->checked_ts === null ? 0 : (int) $row->checked_ts + $days * self::DAY;
+            $next = max($next > $now ? $next : $now + self::spread($days), (int) $row->not_before_ts);
             $this->table()->where('connection_id', $row->connection_id)->where('next_ts', $row->next_ts)->whereNull('claim_token')
-                ->update(['next_ts' => $next > $now ? $next : $now + self::spread($days), 'interval_days' => $days]);
+                ->update(['next_ts' => $next, 'interval_days' => $days]);
         }
     }
 
@@ -134,6 +144,11 @@ final class ConnectionChecks
     {
         try {
             return $this->connections->withLock($asked->id(), function (Connection $current) use ($token, $asked, $check, $refused, $until): ?string {
+                // Whatever becomes of the outcome, the service asked not to be called before that time.
+                if ($until !== null) {
+                    $this->hold($asked->id(), $until->getTimestamp() + 1);
+                }
+
                 $row = $this->table()->where('connection_id', $asked->id())->where('claim_token', $token)->first();
 
                 if ($row === null) {
@@ -151,7 +166,7 @@ final class ConnectionChecks
 
                 $result = self::result($check, $refused);
                 // The read above takes no lock: another run may have taken the expired claim since.
-                if (!$this->write($row, $current, $check->message, $result, self::AUTOMATIC, $token, $until === null ? 0 : $until->getTimestamp() + 1)) {
+                if (!$this->write($row, $current, $check->message, $result, self::AUTOMATIC, $token)) {
                     return null;
                 }
 
@@ -245,7 +260,7 @@ final class ConnectionChecks
         $check = $this->connections->lastCheck($connection->id());
         $row = $this->installed() ? $this->row($connection->id()) : null;
 
-        $notMade = ($check['checked'] ?? true) === false && $row !== null
+        $notMade = (self::told($check)['result'] ?? null) === self::UNTESTABLE && $row !== null
             && (int) $row->ok_config_revision === $connection->configRevision() && (int) $row->ok_credentials_revision === $connection->credentialsRevision();
 
         if ($row?->ok_ts === null || (!$notMade && (int) $row->ok_ts <= (self::told($check)['checked_ts'] ?? 0))) {
@@ -279,10 +294,19 @@ final class ConnectionChecks
     }
 
     /**
-     * @param ?string $token the claim an automatic test must still hold; a test by hand ends any claim
-     * @param int $notBefore the next automatic test is not planned earlier than this
+     * Keeps a rate limit that is not stored with the connection: no automatic test is planned before its end, whoever
+     * plans it. A passed one holds nothing back, since every time planned is later than now.
      */
-    private function write(object $row, Connection $about, string $message, string $result, string $by, ?string $token = null, int $notBefore = 0): bool
+    private function hold(string $id, int $until): void
+    {
+        $this->table()->where('connection_id', $id)->where(static fn (Builder $q) => $q->whereNull('not_before_ts')->orWhere('not_before_ts', '<', $until))
+            ->update(['not_before_ts' => $until]);
+        // A claimed one gets its time when the claim ends.
+        $this->table()->where('connection_id', $id)->whereNull('claim_token')->where('next_ts', '<', $until)->update(['next_ts' => $until]);
+    }
+
+    /** @param ?string $token the claim an automatic test must still hold; a test by hand ends any claim */
+    private function write(object $row, Connection $about, string $message, string $result, string $by, ?string $token = null): bool
     {
         $now = Carbon::now()->getTimestamp();
         $days = self::intervalDays();
@@ -327,7 +351,7 @@ final class ConnectionChecks
             $values['next_ts'] = $now + (self::PAUSES[$streak['failures']] ?? self::DAY);
         }
 
-        $values['next_ts'] = max($values['next_ts'], $notBefore);
+        $values['next_ts'] = max($values['next_ts'], (int) $row->not_before_ts);
         $update = $this->table()->where('connection_id', $row->connection_id);
 
         if ($token !== null) {

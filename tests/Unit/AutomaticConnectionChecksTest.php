@@ -10,6 +10,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionChecks;
+use Elcreator\aFina\Connections\ConnectionRefused;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -849,4 +850,246 @@ it('does not take a short OAuth scope for a secret in what a check says', functi
     afinaConnections()->test($this->id);
 
     expect(($this->view)()['last']['message'])->toBe('The api timed out');
+});
+
+it('keeps a stored secret out of the operation record of a payment health check', function (bool $throws) {
+    $provider = new class () implements PaymentProviderInterface {
+        public static bool $throws = false;
+
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            if (self::$throws) {
+                throw new RuntimeException('Login with q~j timed out');
+            }
+
+            return new ProviderHealth(false, checks: ['echo' => 'sent q~j', 'q~j' => false, 'plain' => 'kept'], message: 'Login with q~j timed out');
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $provider::$throws = $throws;
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', 'acct', 'active'))->id();
+    // Synthetic: three characters that occur in no id, time or markup.
+    $this->repo->replaceCredentials($id, 0, ['pin' => 'q~j']);
+    $this->checks->plan();
+    ($this->due)($id);
+    ($this->run)();
+
+    $operation = DB::table('afina_operations')->where('scope', 'finance.provider.health')->where('connection_id', $id)->first();
+
+    expect((string) $operation->result . $operation->last_error)->not->toContain('q~j')
+        ->and($operation->state)->toBe($throws ? 'unknown' : 'succeeded')
+        ->and(($this->row)($id)->result)->toBe('no_answer')
+        ->and($this->repo->get($id)->status())->toBe('active');
+
+    if (!$throws) {
+        expect(json_decode($operation->result, true)['checks']['plain'])->toBe('kept');
+    }
+})->with(['returned' => false, 'thrown' => true]);
+
+it('masks a token issued during the check and the one it replaced', function () {
+    // Synthetic, and of a form only the stored values give away.
+    [$old, $new] = ['old-grant.fixture', 'new-grant.fixture'];
+    $this->repo->replaceOAuthCredentials($this->id, ['access_token' => $old]);
+    $revision = $this->repo->get($this->id)->credentialsRevision();
+    FakeConnector::$during = fn ($c) => $this->repo->replaceOAuthCredentials($c->id(), ['access_token' => $new]);
+    FakeConnector::$health = ['status' => 'error', 'message' => "Refused {$old} and then {$new}"];
+    ($this->due)();
+
+    expect(($this->run)()['tested'])->toBe(1)
+        ->and($this->repo->get($this->id)->credentialsRevision())->toBe($revision)
+        ->and(($this->view)()['last']['result'])->toBe('no_answer');
+
+    $admin = new ConnectionAdmin($this->app, new Elcreator\aFina\Admin\Access(7), null);
+    $answers = json_encode([($this->row)(), ($this->view)(), $admin->view($this->repo->get($this->id))], JSON_THROW_ON_ERROR);
+
+    expect($answers)->not->toContain($old)->not->toContain($new)->toContain('Refused ******** and then ********');
+});
+
+it('withholds the text of a check, not its result, when the credentials cannot be read afterwards', function () {
+    FakeConnector::$during = fn ($c) => DB::table('afina_connections')->where('id', $c->id())->update(['credentials' => 'unreadable']);
+    FakeConnector::$health = ['status' => 'error', 'message' => 'timeout'];
+    ($this->due)();
+
+    expect(($this->run)()['tested'])->toBe(1)
+        ->and(($this->view)()['last'])->toMatchArray(['result' => 'no_answer', 'message' => '********']);
+});
+
+it('masks a token issued during a payment health check in its operation record', function (bool $throws) {
+    $provider = new class () implements PaymentProviderInterface {
+        public static ?Closure $health = null;
+
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            return (self::$health)($connection);
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $provider::$health = function ($c) use ($throws) {
+        $this->repo->replaceOAuthCredentials($c->id(), ['access_token' => 'issued-grant.fixture']);
+
+        return $throws ? throw new RuntimeException('Refused issued-grant.fixture') : new ProviderHealth(false, message: 'Refused issued-grant.fixture');
+    };
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', 'acct', 'active'))->id();
+    $this->checks->plan();
+    ($this->due)($id);
+    ($this->run)();
+
+    $operation = DB::table('afina_operations')->where('connection_id', $id)->first();
+
+    expect((string) $operation->result . $operation->last_error)->toContain('Refused ********')->not->toContain('issued-grant');
+})->with(['returned' => false, 'thrown' => true]);
+
+it('keeps a rate limit reported during a test when the interval is shortened or it is tested by hand', function (string $how) {
+    $limit = Carbon::now()->addDays(2)->getTimestamp() + 1;
+    FakeConnector::$health = $how === 'kept' ? ['status' => 'active'] : ['status' => 'error', 'message' => '429'];
+    FakeConnector::$during = function ($c) use ($how) {
+        FakeConnector::$during = null;
+        $this->repo->throttle($c->id(), Carbon::now()->addDays(2));
+
+        if ($how === 'discarded') {
+            DB::table('afina_connections')->where('id', $c->id())->update(['config_revision' => 99]);
+        } elseif ($how === 'overtaken by hand') {
+            FakeConnector::$health = ['status' => 'active'];
+            afinaConnections()->test($c->id());
+        }
+    };
+    ($this->due)();
+    ($this->run)();
+    FakeConnector::$health = ['status' => 'active'];
+
+    if ($how === 'tested by hand') {
+        afinaConnections()->test($this->id);
+    }
+
+    $this->app['config']->set('cms.settings.aFina.connection_checks.interval_days', 1);
+    $this->checks->plan();
+    $calls = FakeConnector::$calls;
+
+    expect((int) ($this->row)()->failures)->toBe(0)
+        ->and((int) ($this->row)()->next_ts)->toBe($limit)
+        ->and($this->repo->get($this->id)->throttledUntil())->toBeNull();
+
+    Carbon::setTestNow(Carbon::now()->addDay());
+    ($this->run)();
+    expect(FakeConnector::$calls)->toBe($calls);
+
+    // Once it has passed, it holds nothing back.
+    Carbon::setTestNow(Carbon::createFromTimestampUTC($limit));
+    ($this->run)();
+    expect(FakeConnector::$calls)->toBe($calls + 1)
+        ->and((int) ($this->row)()->next_ts)->toBeLessThanOrEqual($limit + 86400);
+})->with(['kept', 'discarded', 'tested by hand', 'overtaken by hand']);
+
+it('lets a connection go whose automatic health check was left unknown', function () {
+    $provider = new class () implements PaymentProviderInterface {
+        public static int $calls = 0;
+
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            return ++self::$calls === 1 ? throw new RuntimeException('timeout') : new ProviderHealth(true);
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', 'acct', 'active'))->id();
+    $this->checks->plan();
+    ($this->due)($id);
+    ($this->run)();
+    ($this->due)($id);
+    ($this->run)();
+    $states = fn () => DB::table('afina_operations')->where('connection_id', $id)->orderBy('state')->pluck('state')->all();
+
+    expect($states())->toBe(['succeeded', 'unknown'])
+        ->and(afinaConnections()->deleteBlockers($this->repo->get($id)))->toBe([]);
+
+    afinaConnections()->delete($id);
+
+    // The record of the check stays.
+    expect($states())->toBe(['succeeded', 'unknown']);
+});
+
+it('still keeps a connection with an unsettled operation of another kind', function (string $class, string $scope) {
+    DB::table('afina_operations')->insert(['id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e09', 'idempotency_key' => 'blocker', 'class' => $class, 'scope' => $scope,
+        'connection_id' => $this->id, 'state' => 'unknown', 'created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+
+    expect(afinaConnections()->deleteBlockers($this->repo->get($this->id)))->toBe(['1 operations on it are not settled.'])
+        ->and(fn () => afinaConnections()->delete($this->id))->toThrow(ConnectionRefused::class);
+})->with([
+    'a payment write' => ['financial_write', 'finance.payment.create'],
+    'a write in the health scope' => ['normal_write', 'finance.provider.health'],
+    'another read' => ['read', 'finance.payment.status'],
+]);
+
+it('plans no test for a connection that left while the plan was made', function (bool $deleted) {
+    DB::table('afina_connection_checks')->delete();
+    $done = false;
+    // Another process, between the search for connections without a plan and their insert.
+    DB::listen(function ($q) use (&$done, $deleted) {
+        if (!$done && str_contains($q->sql, 'afina_connection_checks') && str_contains($q->sql, 'not in (select')) {
+            $done = true;
+            $deleted ? afinaConnections()->delete($this->id) : afinaConnections()->disable($this->id);
+        }
+    });
+    $this->checks->plan();
+
+    expect($done)->toBeTrue()
+        ->and(DB::table('afina_connections')->where('id', $this->id)->exists())->toBe(!$deleted)
+        ->and(($this->row)())->toBeNull();
+})->with(['deleted' => true, 'disabled' => false]);
+
+it('records a long account identifier of a payment health check as the provider gave it', function () {
+    $provider = new class () implements PaymentProviderInterface {
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $account = str_repeat('0123456789abcdef', 2);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', $account, 'active'))->id();
+
+    $health = $this->app->make(Elcreator\aFina\Finance\Payments\ConnectionTester::class)->test($id);
+
+    expect($health->ok)->toBeTrue()
+        ->and($health->accountKey)->toBe($account)
+        ->and(json_decode(DB::table('afina_operations')->where('connection_id', $id)->value('result'), true)['account_key'])->toBe($account);
 });

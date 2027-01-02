@@ -5,10 +5,12 @@ namespace Elcreator\aFina\Connections;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\SettingDecision;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
@@ -133,7 +135,7 @@ final class ConnectionManager
     private function scrub(Connection $connection, string $text): ?string
     {
         try {
-            $values = self::maskable($text, $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : []);
+            $values = CheckScrubber::maskable($text, $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : []);
         } catch (\Throwable) {
             return null;
         }
@@ -142,36 +144,7 @@ final class ConnectionManager
             return null;
         }
 
-        usort($values, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
-
         return $values === [] ? $text : str_replace($values, SecretMask::MASK, $text);
-    }
-
-    /**
-     * The stored values to mask in $text; null when it holds one too short to mask, so it must not be shown.
-     *
-     * @param array<array-key, mixed> $secrets
-     * @return list<string>|null
-     */
-    private static function maskable(string $text, #[\SensitiveParameter] array $secrets): ?array
-    {
-        $values = [];
-
-        foreach ($secrets as $value) {
-            $value = is_scalar($value) ? (string) $value : '';
-
-            if ($value === '') {
-                continue;
-            }
-
-            if (strlen($value) >= 4) {
-                $values[] = $value;
-            } elseif (str_contains($text, $value)) {
-                return null;
-            }
-        }
-
-        return $values;
     }
 
     /**
@@ -635,7 +608,10 @@ final class ConnectionManager
         }
 
         $operations = DB::connection()->table('afina_operations')->where('connection_id', $connection->id())
-            ->whereIn('state', [OperationState::PENDING->value, OperationState::RUNNING->value, OperationState::UNKNOWN->value])->count();
+            ->whereIn('state', [OperationState::PENDING->value, OperationState::RUNNING->value, OperationState::UNKNOWN->value])
+            // A payment health check only reads, each run opens a new one, and nothing ever settles an unknown one.
+            ->where(static fn (Builder $q) => $q->where('class', '!=', OperationClass::READ->value)->orWhere('scope', '!=', 'finance.provider.health'))
+            ->count();
 
         if ($operations > 0) {
             $out[] = "{$operations} operations on it are not settled.";
@@ -1064,23 +1040,9 @@ final class ConnectionManager
             $check = ConnectionCheck::failed((new \ReflectionClass($e))->getShortName() . ': ' . $e->getMessage());
         }
 
-        // The granted scope is no secret, and a short one such as `api` would withhold ordinary answers.
-        if (strlen((string) ($secrets[OAuth\OAuthCredentials::SCOPE] ?? '')) < 4) {
-            unset($secrets[OAuth\OAuthCredentials::SCOPE]);
-        }
+        $scrubber = (new CheckScrubber())->add($secrets)->addStored($this->connections, $connection->id());
 
-        $clean = static function (string $text) use ($secrets): string {
-            $known = self::maskable($text, $secrets);
-
-            return $known === null ? SecretMask::MASK : SecretMask::redact(SecretMask::scrub($text, $known), 500);
-        };
-        $checks = [];
-
-        foreach ($check->checks as $key => $value) {
-            $checks[$clean((string) $key)] = is_string($value) ? $clean($value) : $value;
-        }
-
-        return new ConnectionCheck($check->status, $clean($check->message), $checks, $check->checked, $check->outcome());
+        return new ConnectionCheck($check->status, $scrubber->text($check->message), $scrubber->checks($check->checks), $check->checked, $check->outcome());
     }
 
     /** @return string|int|bool|array<array-key, mixed> */
