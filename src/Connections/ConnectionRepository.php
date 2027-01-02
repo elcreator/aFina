@@ -40,7 +40,7 @@ final class ConnectionRepository
      * The connection an automatic test is asking about in this process, see observing(). Static, as a package may
      * hold a repository of its own.
      *
-     * @var array{id: string, refused: bool, as: ?string, until: ?\DateTimeImmutable}|null
+     * @var array{id: string, refused: bool, as: ?string, until: ?\DateTimeImmutable, dropped: list<string>}|null
      */
     private static ?array $observed = null;
 
@@ -285,13 +285,35 @@ final class ConnectionRepository
     public function observing(Connection $connection, callable $check): array
     {
         $outer = self::$observed;
-        self::$observed = ['id' => $connection->id(), 'refused' => false, 'as' => null, 'until' => null];
+        self::$observed = ['id' => $connection->id(), 'refused' => false, 'as' => null, 'until' => null, 'dropped' => []];
 
         try {
             return [$check(), self::$observed['refused'], self::$observed['until']];
         } finally {
             self::$observed = $outer;
         }
+    }
+
+    /**
+     * Gives up an access token for the automatic test of this connection only, leaving it stored.
+     *
+     * @return bool false outside such a test: the caller then clears the stored token itself
+     */
+    public function dropInTest(string $id, #[\SensitiveParameter] string $token): bool
+    {
+        if ((self::$observed['id'] ?? null) !== $id) {
+            return false;
+        }
+
+        self::$observed['dropped'][] = hash('sha256', $token);
+
+        return true;
+    }
+
+    /** Whether the running automatic test of this connection gave this access token up, see dropInTest(). */
+    public function droppedInTest(string $id, #[\SensitiveParameter] string $token): bool
+    {
+        return (self::$observed['id'] ?? null) === $id && in_array(hash('sha256', $token), self::$observed['dropped'], true);
     }
 
     /** The status an automatic test of this process sees instead of the stored `error`; null for the stored one. */

@@ -200,7 +200,7 @@ process; a refused refresh moves the connection to `needs_reauth`, and paused or
 days with the check its package offers, the same as *Check connection*. The first tests after an update are spread over that time.
 
 **A failed automatic test stops nothing.** It is kept beside the connection, never as its status, so the checkout, refunds and exports go on. Also a status
-the package itself sets during such a test, such as `needs_reauth` after a refused token refresh, is not kept; the next real request meets the same refusal and sets it.
+the package itself sets during such a test, such as `needs_reauth` after a refused token refresh, is not kept, and the stored access token stays, so it serves until it expires; the next real request that meets the same refusal sets the status.
 A check that takes a connection out of `error` before it asks the service sees the new status in its own process only; the stored one stays `error` until the test worked.
 
 - A failed test is repeated after 1 hour, then 6 hours, then daily, until one works.
