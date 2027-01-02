@@ -597,3 +597,36 @@ it('shows the tests of a connection in the Setup tab', function () {
 
     expect(substr_count($html, 'Next automatic test:'))->toBe(1)->and($html)->toContain('by hand: it works');
 });
+
+it('leaves a connection in error to the run that took over, also when the late one saw it work', function () {
+    FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
+    afinaConnections()->test($this->id);
+    ($this->due)();
+    $a = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+    $asked = $this->repo->get($this->id);
+    Carbon::setTestNow(Carbon::now()->addSeconds(ConnectionChecks::LEASE + 1));
+    $b = null;
+    // The other run takes the expired claim between the late run's read and its write.
+    DB::listen(function ($q) use (&$b) {
+        if ($b === null && str_starts_with($q->sql, 'select') && str_contains($q->sql, 'afina_connection_checks') && str_contains($q->sql, 'claim_token')) {
+            $b = '';
+            $b = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+        }
+    });
+
+    expect($this->checks->finish($a, $asked, new ConnectionCheck('active', 'old'), false))->toBeNull()
+        ->and($b)->toBeString()->not->toBe('')
+        ->and(($this->row)()->claim_token)->toBe($b)
+        ->and($this->repo->get($this->id)->status())->toBe('error');
+});
+
+it('ends a claim with a test by hand', function () {
+    ($this->due)();
+    $token = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+    $asked = $this->repo->get($this->id);
+    afinaConnections()->test($this->id);
+
+    expect(($this->row)()->claim_token)->toBeNull()
+        ->and($this->checks->finish($token, $asked, new ConnectionCheck('active', 'late'), false))->toBeNull()
+        ->and(($this->row)()->checked_by)->toBe('hand');
+});

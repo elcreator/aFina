@@ -148,7 +148,10 @@ final class ConnectionChecks
                 }
 
                 $result = self::result($check, $refused);
-                $this->write($row, $current, $check->message, $result, self::AUTOMATIC);
+                // The read above takes no lock: another run may have taken the expired claim since.
+                if (!$this->write($row, $current, $check->message, $result, self::AUTOMATIC, $token)) {
+                    return null;
+                }
 
                 if ($result === self::OK && $current->status() === 'error') {
                     $this->connections->recordCheck($current->id(), $check->toArray()
@@ -261,7 +264,8 @@ final class ConnectionChecks
         };
     }
 
-    private function write(object $row, Connection $about, string $message, string $result, string $by): void
+    /** @param ?string $token the claim an automatic test must still hold; a test by hand ends any claim */
+    private function write(object $row, Connection $about, string $message, string $result, string $by, ?string $token = null): bool
     {
         $now = Carbon::now()->getTimestamp();
         $days = self::intervalDays();
@@ -303,7 +307,13 @@ final class ConnectionChecks
             $values['next_ts'] = $now + (self::PAUSES[$streak['failures']] ?? self::DAY);
         }
 
-        $this->table()->where('connection_id', $row->connection_id)->update($values + $streak);
+        $update = $this->table()->where('connection_id', $row->connection_id);
+
+        if ($token !== null) {
+            $update->where('claim_token', $token);
+        }
+
+        return $update->update($values + $streak) === 1;
     }
 
     /** @return array{code: string, since: string}|null */
