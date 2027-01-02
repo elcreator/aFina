@@ -55,6 +55,14 @@ final class CheckScrubber
         return $known === null ? SecretMask::MASK : SecretMask::redact(SecretMask::scrub($text, $known), 500);
     }
 
+    /** For an account or environment name: only stored values are masked, as a long one is no secret for its length. */
+    public function identifier(string $text): string
+    {
+        $known = $this->unread ? null : self::maskable($text, $this->secrets);
+
+        return $known === null ? SecretMask::MASK : SecretMask::scrub($text, $known);
+    }
+
     /**
      * @param array<array-key, mixed> $checks
      * @return array<string, scalar|null>

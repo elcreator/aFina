@@ -98,7 +98,9 @@ it('goes by what a newer test by hand showed, not by the status it left', functi
 
     expect($this->repo->get($this->id)->status())->toBe('active')
         ->and($this->checks->view($this->repo->get($this->id))['last']['result'])->toBe($result)
-        ->and(in_array('connection_unchecked', $codes(), true))->toBe(!$confirmed);
+        ->and(in_array('connection_unchecked', $codes(), true))->toBe(!$confirmed)
+        // A test that was not made leaves the earlier success as the evidence.
+        ->and($this->checks->evidence($this->repo->get($this->id))['checked_at'])->toBe($confirmed ? '2027-02-11T10:00:00.000Z' : '2027-02-11T11:00:00.000Z');
 })->with(['unreachable' => ['unreachable', 'no_answer', false], 'not asked' => ['not_asked', 'untestable', true]]);
 
 it('reads a degraded check without an outcome from before the update as before', function (array $checks) {

@@ -1065,3 +1065,31 @@ it('plans no test for a connection that left while the plan was made', function 
         ->and(DB::table('afina_connections')->where('id', $this->id)->exists())->toBe(!$deleted)
         ->and(($this->row)())->toBeNull();
 })->with(['deleted' => true, 'disabled' => false]);
+
+it('records a long account identifier of a payment health check as the provider gave it', function () {
+    $provider = new class () implements PaymentProviderInterface {
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $account = str_repeat('0123456789abcdef', 2);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', $account, 'active'))->id();
+
+    $health = $this->app->make(Elcreator\aFina\Finance\Payments\ConnectionTester::class)->test($id);
+
+    expect($health->ok)->toBeTrue()
+        ->and($health->accountKey)->toBe($account)
+        ->and(json_decode(DB::table('afina_operations')->where('connection_id', $id)->value('result'), true)['account_key'])->toBe($account);
+});

@@ -64,7 +64,7 @@ final class ConnectionTester
                 $stored['checks'] = $scrubber->checks($answer->checks);
 
                 foreach (['environment', 'account_key'] as $key) {
-                    $stored[$key] = $stored[$key] === null ? null : $scrubber->text((string) $stored[$key]);
+                    $stored[$key] = $stored[$key] === null ? null : $scrubber->identifier((string) $stored[$key]);
                 }
 
                 return $stored;
