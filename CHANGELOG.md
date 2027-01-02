@@ -22,7 +22,7 @@
 - Added: the Reviews tab lists payments that were counted from a paid status alone, and a person with `afina_manage` and `afina_capture`
   [confirms](docs/scommerce-adapter.md#checking-earlier-captures) one at a time that it agrees with the bank. Nothing in Finance changes. One that is not right stays in the list;
   aFina cannot correct it yet. An agent only reads the list (`earlier_captures` of `afina.review.list`). No migration.
-- Fixed: what a connection check answers is withheld when it holds a stored secret shorter than 4 characters, which cannot be masked. Before, it could be stored and shown.
+- Fixed: what a connection check answers is withheld when it holds a stored secret shorter than 4 characters, which cannot be masked. Before, it could be stored and shown. The operation record of a payment provider's check is masked before it is written; before, it held the answer and the error as the provider gave them.
 - Fixed: erasing a buyer's data also blanks what people wrote when they decided on money of the buyer's orders. The bank reference stays.
 - Fixed: `afina:scommerce:paid-status` shows the time the money was counted for. Before, it showed when aFina recorded the payment, which can be the next day.
 - Changed: `afina:scommerce:paid-status` also lists a payment whose paid status the shop took back later, when marking the order paid had made its row.

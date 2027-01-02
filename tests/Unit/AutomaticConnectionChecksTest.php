@@ -850,3 +850,47 @@ it('does not take a short OAuth scope for a secret in what a check says', functi
 
     expect(($this->view)()['last']['message'])->toBe('The api timed out');
 });
+
+it('keeps a stored secret out of the operation record of a payment health check', function (bool $throws) {
+    $provider = new class () implements PaymentProviderInterface {
+        public static bool $throws = false;
+
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            if (self::$throws) {
+                throw new RuntimeException('Login with q~j timed out');
+            }
+
+            return new ProviderHealth(false, checks: ['echo' => 'sent q~j', 'q~j' => false, 'plain' => 'kept'], message: 'Login with q~j timed out');
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $provider::$throws = $throws;
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', 'acct', 'active'))->id();
+    // Synthetic: three characters that occur in no id, time or markup.
+    $this->repo->replaceCredentials($id, 0, ['pin' => 'q~j']);
+    $this->checks->plan();
+    ($this->due)($id);
+    ($this->run)();
+
+    $operation = DB::table('afina_operations')->where('scope', 'finance.provider.health')->where('connection_id', $id)->first();
+
+    expect((string) $operation->result . $operation->last_error)->not->toContain('q~j')
+        ->and($operation->state)->toBe($throws ? 'unknown' : 'succeeded')
+        ->and(($this->row)($id)->result)->toBe('no_answer')
+        ->and($this->repo->get($id)->status())->toBe('active');
+
+    if (!$throws) {
+        expect(json_decode($operation->result, true)['checks']['plain'])->toBe('kept');
+    }
+})->with(['returned' => false, 'thrown' => true]);
