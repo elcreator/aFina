@@ -3,6 +3,7 @@
 use AfinaTests\Connections\FakeConnector;
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\ConnectionAdmin;
+use Elcreator\aFina\Connections\CheckOutcome;
 use Elcreator\aFina\Connections\AbstractConnectionSource;
 use Elcreator\aFina\Connections\AutomaticChecks;
 use Elcreator\aFina\Connections\Connection;
@@ -12,6 +13,12 @@ use Elcreator\aFina\Connections\ConnectionChecks;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Data\PaymentRequest;
+use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\ProviderHealth;
+use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Setup\Checks\ConnectionStatusCheck;
 use Elcreator\aFina\Setup\SetupScope;
@@ -284,16 +291,16 @@ it('shows a status somebody else set during the test, not the one of the test', 
     expect($seen)->toBe('paused')->and($this->repo->get($this->id)->status())->toBe('paused');
 });
 
-it('takes a connection out of error after a success, as a test by hand does', function (string $answer) {
+it('takes a connection out of error after a success, as a test by hand does', function (string $answer, ?string $outcome) {
     FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
     afinaConnections()->test($this->id);
     expect($this->repo->get($this->id)->status())->toBe('error');
-    FakeConnector::$health = ['status' => $answer];
+    FakeConnector::$health = ['status' => $answer] + ($outcome === null ? [] : ['outcome' => $outcome]);
     ($this->tries)(1);
 
     expect($this->repo->get($this->id)->status())->toBe($answer)
         ->and($this->repo->lastCheck($this->id)['status'])->toBe($answer);
-})->with(['active', 'degraded']);
+})->with(['active' => ['active', null], 'degraded but accepted' => ['degraded', 'accepted']]);
 
 it('moves the next automatic test after one by hand and does not count pressing it again as another try', function () {
     FakeConnector::$health = ['status' => 'error'];
@@ -596,4 +603,250 @@ it('shows the tests of a connection in the Setup tab', function () {
     $html = afinaManagerGet(['tab' => 'setup'])->getContent();
 
     expect(substr_count($html, 'Next automatic test:'))->toBe(1)->and($html)->toContain('by hand: it works');
+});
+
+it('leaves a connection in error to the run that took over, also when the late one saw it work', function () {
+    FakeConnector::$health = ['status' => 'error', 'message' => 'down'];
+    afinaConnections()->test($this->id);
+    ($this->due)();
+    $a = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+    $asked = $this->repo->get($this->id);
+    Carbon::setTestNow(Carbon::now()->addSeconds(ConnectionChecks::LEASE + 1));
+    $b = null;
+    // The other run takes the expired claim between the late run's read and its write.
+    DB::listen(function ($q) use (&$b) {
+        if ($b === null && str_starts_with($q->sql, 'select') && str_contains($q->sql, 'afina_connection_checks') && str_contains($q->sql, 'claim_token')) {
+            $b = '';
+            $b = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+        }
+    });
+
+    expect($this->checks->finish($a, $asked, new ConnectionCheck('active', 'old'), false))->toBeNull()
+        ->and($b)->toBeString()->not->toBe('')
+        ->and(($this->row)()->claim_token)->toBe($b)
+        ->and($this->repo->get($this->id)->status())->toBe('error');
+});
+
+it('ends a claim with a test by hand', function () {
+    ($this->due)();
+    $token = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+    $asked = $this->repo->get($this->id);
+    afinaConnections()->test($this->id);
+
+    expect(($this->row)()->claim_token)->toBeNull()
+        ->and($this->checks->finish($token, $asked, new ConnectionCheck('active', 'late'), false))->toBeNull()
+        ->and(($this->row)()->checked_by)->toBe('hand');
+});
+
+it('keeps a failed test by hand over an earlier automatic success, but not one that was never made', function (bool $made, string $status) {
+    Carbon::setTestNow(Carbon::now()->addDay());
+    ($this->due)();
+    ($this->run)();
+    Carbon::setTestNow(Carbon::now()->addHour());
+    $connection = $this->repo->get($this->id);
+    $check = new ConnectionCheck($made ? 'error' : 'degraded', 'by hand', [], $made);
+    $this->repo->recordCheck($this->id, $check->toArray() + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $connection->credentialsRevision()], null);
+    $this->checks->byHand($connection, $check);
+
+    $evidence = $this->checks->evidence($this->repo->get($this->id));
+    expect([$evidence['checked'], $evidence['status']])->toBe([true, $status]);
+
+    // A success of other settings says nothing about the present ones.
+    DB::table('afina_connections')->where('id', $this->id)->increment('config_revision');
+    $connection = $this->repo->get($this->id);
+    $this->repo->recordCheck($this->id, $check->toArray() + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $connection->credentialsRevision()], null);
+    expect($this->checks->evidence($connection)['status'])->toBe($made ? 'error' : 'degraded');
+})->with(['made and failed' => [true, 'error'], 'not made' => [false, 'active']]);
+
+it('reads the outcome of a check from what the package said, else from the status and the checks', function (ConnectionCheck $check, ?CheckOutcome $outcome) {
+    expect($check->outcome())->toBe($outcome)->and($check->toArray()['outcome'])->toBe($outcome?->value);
+})->with([
+    'explicit wins' => [new ConnectionCheck('error', checked: false, checks: ['reachable' => false], outcome: CheckOutcome::Refused), CheckOutcome::Refused],
+    'not asked' => [new ConnectionCheck('active', checked: false), CheckOutcome::NotAsked],
+    'not reachable' => [new ConnectionCheck('active', checks: ['reachable' => false]), CheckOutcome::Unreachable],
+    'active' => [new ConnectionCheck('active'), CheckOutcome::Accepted],
+    'reachable not told' => [new ConnectionCheck('active', checks: ['reachable' => null]), CheckOutcome::Accepted],
+    'needs_reauth' => [new ConnectionCheck('needs_reauth'), CheckOutcome::Refused],
+    'pending_auth' => [new ConnectionCheck('pending_auth'), CheckOutcome::Misconfigured],
+    'error' => [new ConnectionCheck('error'), CheckOutcome::Unreachable],
+    'degraded' => [new ConnectionCheck('degraded'), null],
+]);
+
+it('keeps the outcome of a payment health check through arrays and later failures', function () {
+    $health = new ProviderHealth(false, outcome: CheckOutcome::Refused);
+
+    expect(ProviderHealth::fromArray($health->toArray())->outcome)->toBe(CheckOutcome::Refused)
+        ->and($health->failed('account', 'x')->outcome)->toBe(CheckOutcome::Refused)
+        ->and(ProviderHealth::fromArray(['ok' => true, 'outcome' => 'nonsense'])->outcome)->toBeNull()
+        ->and(ProviderHealth::fromArray(['ok' => true, 'outcome' => 5])->outcome)->toBeNull()
+        // The wrong account or environment is no success.
+        ->and((new ProviderHealth(true, outcome: CheckOutcome::Accepted))->failed('account', 'x')->outcome)->toBeNull();
+});
+
+it('takes a degraded answer without an outcome neither for a success nor for a failure', function () {
+    FakeConnector::$health = ['status' => 'needs_reauth'];
+    ($this->tries)(2);
+    $warned = ($this->view)()['warning'];
+    FakeConnector::$health = ['status' => 'error'];
+    afinaConnections()->test($this->id);
+    $ok = ($this->row)()->ok_ts;
+    FakeConnector::$health = ['status' => 'degraded', 'message' => 'timeout'];
+    ($this->tries)(1);
+
+    expect(($this->view)()['last']['result'])->toBe('unclear')
+        ->and(($this->row)())->ok_ts->toBe($ok)->refusals->toEqual(2)
+        ->and((int) ($this->row)()->next_ts - Carbon::now()->getTimestamp())->toBeGreaterThan(0)->toBeLessThanOrEqual(86400)
+        ->and($this->repo->get($this->id)->status())->toBe('error')
+        ->and($warned['code'])->toBe('refused')
+        ->and(($this->view)()['warning']['code'])->toBe('refused')
+        ->and(afinaManagerGet(['tab' => 'connections'])->getContent())->toContain('the package did not say whether the service answered');
+});
+
+it('warns of a payment key refused twice and takes a plain failure for no answer', function (?CheckOutcome $outcome, string $result, ?string $warning) {
+    $provider = new class () implements PaymentProviderInterface {
+        public static ?CheckOutcome $outcome = null;
+
+        public function manifest(): ProviderManifest
+        {
+            return new ProviderManifest('fakepay', 'Fake pay', '1.0', 'afina/tests', '1.0.0', [], ['EUR'], ['card'], [ProviderManifest::CAPABILITY_CREATE], sandbox: true);
+        }
+
+        public function health(Elcreator\aFina\Connections\ConnectionInterface $connection): ProviderHealth
+        {
+            return new ProviderHealth(false, message: 'no', outcome: self::$outcome);
+        }
+
+        public function create(PaymentRequest $request): PaymentResult
+        {
+            throw new LogicException('Not called.');
+        }
+    };
+    $provider::$outcome = $outcome;
+    $this->app->make(ProviderRegistry::class)->registerProvider($provider->manifest(), $provider::class);
+    $id = $this->repo->upsert(new ConnectionChange('fakepay', 'payment', 'test', 'acct', 'active'))->id();
+    $this->checks->plan();
+    ($this->due)($id);
+    ($this->run)();
+    expect($this->checks->view($this->repo->get($id))['warning'])->toBeNull();
+    Carbon::setTestNow(Carbon::createFromTimestampUTC((int) ($this->row)($id)->next_ts));
+    ($this->run)();
+
+    expect(($this->row)($id)->result)->toBe($result)
+        ->and($this->checks->view($this->repo->get($id))['warning']['code'] ?? null)->toBe($warning)
+        ->and($this->repo->get($id)->status())->toBe('active');
+})->with(['refused' => [CheckOutcome::Refused, 'refused', 'refused'], 'plain' => [null, 'no_answer', null]]);
+
+it('takes an accepted login with a failing status for no success', function () {
+    $ok = ($this->row)()->ok_ts;
+    Carbon::setTestNow(Carbon::now()->addDay());
+    ($this->due)();
+    $token = $this->checks->claim($this->id, (int) ($this->row)()->next_ts);
+    $check = new ConnectionCheck('error', 'x', outcome: CheckOutcome::Accepted);
+
+    expect($this->checks->finish($token, $this->repo->get($this->id), $check, false))->toBe('no_answer')
+        ->and(($this->row)()->ok_ts)->toBe($ok);
+});
+
+it('records a degraded answer by hand as unclear and still sets its status', function () {
+    FakeConnector::$health = ['status' => 'degraded'];
+    afinaConnections()->test($this->id);
+
+    expect($this->repo->get($this->id)->status())->toBe('degraded')->and(($this->row)()->result)->toBe('unclear');
+});
+
+it('warns of a refused key from the environment after the second refusal and keeps the status', function () {
+    $config = $this->repo->get($this->id)->config() + ['api_key_env' => 'X'];
+    DB::table('afina_connections')->where('id', $this->id)->update(['credentials' => null, 'config' => json_encode($config)]);
+    FakeConnector::$health = ['status' => 'needs_reauth', 'message' => '401'];
+    ($this->tries)(2);
+
+    expect(($this->view)()['warning']['code'])->toBe('refused')
+        ->and($this->repo->get($this->id)->status())->toBe('active');
+});
+
+it('defers only the next test for a rate limit reported during one', function (int $minutes, int $wait) {
+    $seen = null;
+    FakeConnector::$health = ['status' => 'error', 'message' => '429'];
+    FakeConnector::$during = function ($c) use (&$seen, $minutes) {
+        $this->repo->throttle($c->id(), Carbon::now()->addMinutes($minutes));
+        $this->repo->throttle($c->id(), Carbon::now()->addMinute());
+        $this->repo->throttle($c->id(), null);
+        $seen = $this->repo->get($c->id())->throttledUntil()?->getTimestamp();
+    };
+    ($this->due)();
+    $now = Carbon::now()->getTimestamp();
+
+    expect(($this->run)())->toMatchArray(['tested' => 1, 'failed' => 1])
+        ->and($seen)->toBe($now + $minutes * 60)
+        ->and($this->repo->get($this->id)->throttledUntil())->toBeNull()
+        ->and((int) ($this->row)()->next_ts)->toBe($now + $wait);
+
+    // Outside a test the window is stored as before.
+    expect($this->repo->throttle($this->id, Carbon::now()->addHour())->isThrottled())->toBeTrue();
+})->with(['a long window' => [120, 7201], 'one shorter than the pause' => [10, 3600]]);
+
+it('keeps the reported rate limit when the outcome of the test is thrown away', function () {
+    FakeConnector::$during = function ($c) {
+        $this->repo->throttle($c->id(), Carbon::now()->addHours(2));
+        DB::table('afina_connections')->where('id', $c->id())->update(['config_revision' => 99]);
+    };
+    ($this->due)();
+
+    expect(($this->run)()['dropped'])->toBe(1)
+        ->and((int) ($this->row)()->next_ts)->toBe(Carbon::now()->getTimestamp() + 7201);
+});
+
+it('keeps a stored secret too short to mask out of the test history and its answers', function (string $how) {
+    // Synthetic: three characters that occur in no id, time or markup.
+    $short = 'q~j';
+    $this->repo->replaceCredentials($this->id, $this->repo->get($this->id)->credentialsRevision(), ['pin' => $short]);
+    FakeConnector::$health = ['status' => 'error', 'message' => "Login with {$short} timed out", 'echo' => "sent {$short}"];
+
+    if ($how === 'automatic') {
+        ($this->due)();
+        ($this->run)();
+    } else {
+        afinaConnections()->test($this->id);
+    }
+
+    $admin = new ConnectionAdmin($this->app, new Elcreator\aFina\Admin\Access(7), null);
+    $answers = json_encode([($this->row)(), $this->repo->lastCheck($this->id), ($this->view)(), $admin->view($this->repo->get($this->id)), ($this->setup)()], JSON_THROW_ON_ERROR);
+    $pages = afinaManagerGet(['tab' => 'connections'])->getContent() . afinaManagerGet(['tab' => 'connections', 'edit' => $this->id])->getContent();
+
+    expect($answers)->not->toContain($short)
+        ->and($pages)->not->toContain($short)
+        ->and(($this->view)()['last'])->toMatchArray(['result' => 'no_answer', 'message' => '********']);
+
+    FakeConnector::$health = ['status' => 'error', 'message' => 'timeout'];
+    afinaConnections()->test($this->id);
+
+    expect(($this->view)()['last']['message'])->toBe('timeout');
+})->with(['automatic', 'by hand']);
+
+it('keeps the success from before the update when the first test by hand after it fails', function (bool $credentialsChange) {
+    // As after the migration, before the scheduler planned anything.
+    DB::table('afina_connection_checks')->delete();
+    Carbon::setTestNow(Carbon::now()->addDay());
+    FakeConnector::$health = ['status' => 'error', 'message' => 'timeout'];
+
+    if ($credentialsChange) {
+        FakeConnector::$during = function ($c) {
+            FakeConnector::$during = null;
+            $this->repo->replaceCredentials($c->id(), $this->repo->get($c->id())->credentialsRevision(), ['api_key' => 'another' . '-key']);
+        };
+    }
+
+    afinaConnections()->test($this->id);
+
+    expect(($this->view)()['last'])->toMatchArray(['at' => '2027-02-11T10:00:00.000Z', 'by' => 'hand', 'result' => 'no_answer'])
+        ->and(($this->view)()['last_ok_at'])->toBe('2027-02-10T10:00:00.000Z')
+        ->and($this->checks->evidence($this->repo->get($this->id)))->toMatchArray(['status' => 'error', 'checked_at' => '2027-02-11T10:00:00.000Z']);
+})->with(['as asked' => false, 'with the credentials changed during the check' => true]);
+
+it('does not take a short OAuth scope for a secret in what a check says', function () {
+    $this->repo->replaceOAuthCredentials($this->id, ['oauth_scope' => 'api']);
+    FakeConnector::$health = ['status' => 'error', 'message' => 'The api timed out'];
+    afinaConnections()->test($this->id);
+
+    expect(($this->view)()['last']['message'])->toBe('The api timed out');
 });

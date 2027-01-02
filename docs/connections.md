@@ -199,23 +199,40 @@ process; a refused refresh moves the connection to `needs_reauth`, and paused or
 `afina:connections:check` (CMS scheduler, every 5 minutes) tests every connection that is `active`, `degraded` or `error` once every `connection_checks.interval_days` (7)
 days with the check its package offers, the same as *Check connection*. The first tests after an update are spread over that time.
 
+What a check answers is kept and shown with every stored value masked; a text that holds a value shorter than 4 characters is withheld as a whole. A granted OAuth scope that short is no secret and withholds nothing.
+
 **A failed automatic test stops nothing.** It is kept beside the connection, never as its status, so the checkout, refunds and exports go on. Also a status
-the package itself sets during such a test, such as `needs_reauth` after a refused token refresh, is not kept; the next real request meets the same refusal and sets it.
+the package itself sets during such a test, such as `needs_reauth` after a refused token refresh, is not kept, and the stored access token stays, so it serves until it expires; the next real request that meets the same refusal sets the status.
 A check that takes a connection out of `error` before it asks the service sees the new status in its own process only; the stored one stays `error` until the test worked.
 
 - A failed test is repeated after 1 hour, then 6 hours, then daily, until one works.
 - *Not reachable since* appears after at least 3 failed tries over at least 3 days. *Login refused since* appears after a second refusal at least an hour after the first. One success ends both; a test that could not be made leaves them as they are.
 - A success moves a connection in `error` to the status a test by hand would give it. Other statuses stay.
 - An outcome is thrown away when the settings or the secrets changed, the connection was paused, disabled, deleted or moved to another status, or someone tested it by hand meanwhile. The next try is then an hour later.
-- While the provider limits the rate (`throttled_until`), the test waits for the end of the limit.
+- While the provider limits the rate (`throttled_until`), the test waits for the end of the limit. A limit reported during a test is not stored, so exports and payments go on;
+  the next automatic test waits for its end, or for the pause after a failed try if that is longer.
 - A test by hand works as before and moves the next automatic one. Pressed again within an hour of a failed try, it does not count as another try.
 - After a stop of the scheduler each connection is tested once, not once for every test that was missed. A run that died is picked up again after 15 minutes.
 
 The list and the *Edit* panel of the Connections tab, the Setup tab and `afina.connection.list` (`tests`) show the last test, by whom and with what result, when the connection
 last worked and when it is tested next: the stored time a run goes by, *due* when it passed, or that automatic tests are off.
 
-**For packages:** return the status `needs_reauth` from `check()` or `health()` when the service refused the login (401, 403). Everything else that is not `active` or `degraded` counts
-as no usable answer; aFina reads no message to find out more. `degraded` counts as working, so do not return it when the service did not answer. A `check()` that returns null is shown as *cannot be tested*.
+**For packages:** say what the test showed, apart from the status. `check()` takes it as the `outcome` of `ConnectionCheck`, a payment provider's `health()` as the `outcome` of `ProviderHealth`,
+a connector's `health()` as the key `outcome` with the value of `Connections\CheckOutcome`. aFina reads no message to find out more.
+
+| Outcome | Say it when | Kept as | Without an outcome it is read from |
+| --- | --- | --- | --- |
+| `accepted` | the service took the login, also with limited functionality (then with status `degraded`); with another status it is no success | it works | status `active` |
+| `refused` | the service refused the login (401, 403) | the login was refused | status `needs_reauth` |
+| `unreachable` | no usable answer: timeout, outage, rate limit | no usable answer | status `error`, or the check `reachable` is `false` |
+| `not_asked` | the service was not asked | cannot be tested | `checked` is `false`; a `check()` that returns null |
+| `misconfigured` | something has to be filled in first | no usable answer | status `pending_auth` |
+
+An explicit outcome wins. Without one, `checked` `false` and then a `reachable` of `false` decide before the status; a missing `reachable` means nothing.
+
+`degraded` without an outcome says nothing, as packages use it both for an outage and for limited access. It is shown as *the package did not say whether the service answered*: it is no success
+(an automatic test does not take the connection out of `error`, *last worked* stays) and no failure (the failed tries and the warning stay). A test by hand sets the status `degraded` as before. A package whose service answered with limits says `accepted`.
+A payment health result that fails the account or environment check of aFina is never `accepted`.
 
 ## Connection status and throttling
 
@@ -239,7 +256,8 @@ owner who saves the connection form at the same time.
   `$until`, for example after a daily rate limit or a 429 with a long Retry-After. The window only grows: an earlier
   `$until` than a stored one that has not passed yet changes nothing, so workers that got different Retry-After values
   keep the longest. `throttle($id, null)` lifts it. It is stored in UTC with milliseconds and read back as
-  `Connection::throttledUntil()`; `Connection::isThrottled($now = null)` is true until that time.
+  `Connection::throttledUntil()`; `Connection::isThrottled($now = null)` is true until that time. A call during an [automatic test](#automatic-tests) of that
+  connection stores and lifts nothing: only the test sees the window, and its next run waits for it.
 - **What the kernel does with them.** Nothing on its own: it neither sets these values nor schedules a status change
   back. The delivery worker does not look at the connection status or the throttle window; a subscriber that finds
   its connection in `needs_reauth` or throttled answers `DeliveryOutcome::wait()` (`inactive`, or `deferred` with the

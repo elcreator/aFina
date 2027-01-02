@@ -8,11 +8,12 @@
   subject ids and labels a question may be about. It changes nothing.
 - Added: aFina [tests every connection by itself](docs/connections.md#automatic-tests), read-only, once every 7 days (`connection_checks.interval_days`; `connection_checks.enabled` switches
   it off). A failed test is repeated after 1 hour, 6 hours, then daily, and **never changes the status or stops a payment**. A warning appears only after at least 3 failed tries over 3 days,
-  or after a login was refused twice. A success takes a connection out of `error`, as a test by hand does.
+  or after a login was refused twice. A rate limit reported during such a test defers only the next test. A token refresh refused during it keeps the stored access token. A success takes a connection out of `error`, as a test by hand does.
 - Added: the Connections and Setup tabs and `afina.connection.list` (`tests`) show when a connection was tested last and how, when it last worked and when it is tested next.
 - Changed: the setup check of a connection relies on the newest successful test, by hand or automatic.
 - **Upgrade:** run migration `2027_02_09_000001_create_afina_connection_checks`. Until then nothing is tested automatically.
-- **For packages:** answer a check with `needs_reauth` when the service refused the login, and never with `degraded` when it did not answer.
+- **For packages:** say [what a check showed](docs/connections.md#automatic-tests) with an `outcome` (`accepted`, `refused`, `unreachable`, `not_asked`, `misconfigured`). Without one, aFina reads it
+  from the status; `needs_reauth` is a refused login. `degraded` without an outcome is neither a success nor a failure of an automatic test.
 - Added: event `CorrectionDecided` (v1, entity `document_correction`), published once for every decision a person takes about a correction on the Documents tab: settled, recorded as
   issued by hand, abandoned, moved or released. It has ids, codes and amounts only and [is no refund](docs/legal-documents.md#the-event-of-a-decision). The decision and its event are
   stored together, so a decision fails when the event cannot be stored. No released package subscribes to it; one that takes every type gets it. No migration.
@@ -25,6 +26,7 @@
 - Added: the Reviews tab lists payments that were counted from a paid status alone, and a person with `afina_manage` and `afina_capture`
   [confirms](docs/scommerce-adapter.md#checking-earlier-captures) one at a time that it agrees with the bank. Nothing in Finance changes. One that is not right stays in the list;
   aFina cannot correct it yet. An agent only reads the list (`earlier_captures` of `afina.review.list`). No migration.
+- Fixed: what a connection check answers is withheld when it holds a stored secret shorter than 4 characters, which cannot be masked. Before, it could be stored and shown.
 - Fixed: erasing a buyer's data also blanks what people wrote when they decided on money of the buyer's orders. The bank reference stays.
 - Fixed: `afina:scommerce:paid-status` shows the time the money was counted for. Before, it showed when aFina recorded the payment, which can be the next day.
 - Changed: `afina:scommerce:paid-status` also lists a payment whose paid status the shop took back later, when marking the order paid had made its row.

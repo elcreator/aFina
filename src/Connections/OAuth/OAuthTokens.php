@@ -19,7 +19,8 @@ use Illuminate\Support\Facades\DB;
  *   that is not sent again stays.
  * - A refused refresh (`invalid_grant`, `connection_revoked`, a refused client) clears the access token and moves an
  *   active, degraded or failing connection to `needs_reauth`, in the same locked write: a reconnect that came in
- *   meanwhile is never undone. An outage changes nothing.
+ *   meanwhile is never undone. An outage changes nothing. During an automatic connection test the stored access token
+ *   and the status stay: the test alone gives the token up.
  * - Tokens are handed out for active and degraded connections; `forCheck()` (for the package's check) also for
  *   pending, failing and needs_reauth ones. Never for paused or disabled ones: nothing is sent for them.
  *
@@ -94,7 +95,7 @@ final class OAuthTokens
             $stored = (string) ($this->connections->credentials($connection->id())[OAuthCredentials::ACCESS_TOKEN] ?? '');
 
             if ($stored !== '' && hash_equals($stored, $held)) {
-                $this->connections->replaceOAuthCredentials($connection->id(), [OAuthCredentials::ACCESS_TOKEN => null, OAuthCredentials::EXPIRES_AT => null]);
+                $this->clearAccessToken($connection->id(), $stored);
             }
         });
     }
@@ -214,7 +215,7 @@ final class OAuthTokens
             $stored = (string) ($credentials[OAuthCredentials::ACCESS_TOKEN] ?? '');
             $refresh = (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '');
 
-            if ($stored !== '' && $this->fresh($credentials, $refresh !== '') && (!$force || $refresh === '')) {
+            if ($stored !== '' && !$this->connections->droppedInTest($connection->id(), $stored) && $this->fresh($credentials, $refresh !== '') && (!$force || $refresh === '')) {
                 return [$stored, null];
             }
 
@@ -264,7 +265,7 @@ final class OAuthTokens
     /** Clears the access token and moves a usable connection to needs_reauth; the caller holds the row lock. */
     private function refused(Connection $connection, string $reason, ?OAuthException $error = null): OAuthException
     {
-        $this->connections->replaceOAuthCredentials($connection->id(), [OAuthCredentials::ACCESS_TOKEN => null, OAuthCredentials::EXPIRES_AT => null]);
+        $this->clearAccessToken($connection->id(), (string) ($this->connections->credentials($connection->id())[OAuthCredentials::ACCESS_TOKEN] ?? ''));
 
         try {
             $this->connections->transitionStatus($connection->id(), 'needs_reauth', $reason, self::REAUTH_FROM);
@@ -273,6 +274,14 @@ final class OAuthTokens
         }
 
         return $error ?? new OAuthException(OAuthException::REFUSED, $reason);
+    }
+
+    /** Forgets the stored access token; during an automatic test only for that test, as a failed one stops nothing. */
+    private function clearAccessToken(string $id, #[\SensitiveParameter] string $stored): void
+    {
+        if (!$this->connections->dropInTest($id, $stored)) {
+            $this->connections->replaceOAuthCredentials($id, [OAuthCredentials::ACCESS_TOKEN => null, OAuthCredentials::EXPIRES_AT => null]);
+        }
     }
 
     /**
@@ -297,7 +306,7 @@ final class OAuthTokens
 
         $stored = (string) ($credentials[OAuthCredentials::ACCESS_TOKEN] ?? '');
 
-        if ($stored === '' || !$this->fresh($credentials, (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '') !== '')) {
+        if ($stored === '' || $this->connections->droppedInTest($connection->id(), $stored) || !$this->fresh($credentials, (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '') !== '')) {
             return null;
         }
 

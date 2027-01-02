@@ -69,7 +69,10 @@ final class ConnectorConnectionSource implements ValidatingConnectionSource
             ? $status
             : ((bool) ($health['ok'] ?? true) ? 'active' : 'error');
 
-        return new ConnectionCheck($status, self::message($health), self::checks($health));
+        $outcome = $health['outcome'] ?? null;
+
+        return new ConnectionCheck($status, self::message($health), self::checks($health),
+            outcome: $outcome instanceof CheckOutcome ? $outcome : (is_string($outcome) ? CheckOutcome::tryFrom($outcome) : null));
     }
 
     public function deleteBlockers(Connection $connection): array

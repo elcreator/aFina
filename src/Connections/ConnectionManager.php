@@ -132,29 +132,46 @@ final class ConnectionManager
      */
     private function scrub(Connection $connection, string $text): ?string
     {
-        $values = [];
-
         try {
-            foreach ($connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [] as $value) {
-                $value = is_scalar($value) ? (string) $value : '';
-
-                if ($value === '') {
-                    continue;
-                }
-
-                if (strlen($value) >= 4) {
-                    $values[] = $value;
-                } elseif (str_contains($text, $value)) {
-                    return null;
-                }
-            }
+            $values = self::maskable($text, $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : []);
         } catch (\Throwable) {
+            return null;
+        }
+
+        if ($values === null) {
             return null;
         }
 
         usort($values, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
 
         return $values === [] ? $text : str_replace($values, SecretMask::MASK, $text);
+    }
+
+    /**
+     * The stored values to mask in $text; null when it holds one too short to mask, so it must not be shown.
+     *
+     * @param array<array-key, mixed> $secrets
+     * @return list<string>|null
+     */
+    private static function maskable(string $text, #[\SensitiveParameter] array $secrets): ?array
+    {
+        $values = [];
+
+        foreach ($secrets as $value) {
+            $value = is_scalar($value) ? (string) $value : '';
+
+            if ($value === '') {
+                continue;
+            }
+
+            if (strlen($value) >= 4) {
+                $values[] = $value;
+            } elseif (str_contains($text, $value)) {
+                return null;
+            }
+        }
+
+        return $values;
     }
 
     /**
@@ -525,12 +542,14 @@ final class ConnectionManager
             $checked = $connection->credentialsRevision();
             // One step: an automatic test that ends meanwhile sees none of this or finds its claim gone.
             $connection = $this->connections->withLock($id, function () use ($id, $asked, $check, $checked): Connection {
+                // Read before it is overwritten.
+                $before = $this->connections->lastCheck($id);
                 $stored = $this->connections->recordCheck($id, $check->toArray()
                     // What was checked: a later change of the settings makes the check say nothing about them.
                     + ['config_revision' => $asked->configRevision(), 'credentials_revision' => $checked], $check->status);
 
                 if ($stored->credentialsRevision() === $checked) {
-                    $this->checks->byHand($asked, $check);
+                    $this->checks->byHand($asked, $check, $before);
                 }
 
                 return $stored;
@@ -553,12 +572,13 @@ final class ConnectionManager
      * Asks the service as test() does and records nothing: the automatic test, after which the connection has the
      * status it had before, whatever its package reported meanwhile.
      *
-     * @return array{ConnectionCheck, bool} the outcome, and whether the package reported the login as refused
+     * @return array{ConnectionCheck, bool, ?\DateTimeImmutable} the outcome, whether the package reported the login as refused, and
+     *     the end of a rate limit it reported
      */
     public function probe(Connection $connection): array
     {
         if ($this->sources->schema($connection->provider()) === null) {
-            return [new ConnectionCheck('error', "No installed package offers connections of the provider {$connection->provider()}.", [], false), false];
+            return [new ConnectionCheck('error', "No installed package offers connections of the provider {$connection->provider()}.", [], false), false, null];
         }
 
         return $this->connections->observing($connection, fn () => $this->observe($connection, null)[0]);
@@ -584,7 +604,9 @@ final class ConnectionManager
         }
 
         if ($missing !== [] && (!$check->checked || !in_array($check->status, ['active', 'degraded'], true))) {
-            return [new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked), $missing];
+            // The status says what to fill in; what the service answered stays, e.g. a refused key from the environment.
+            return [new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked,
+                $check->outcome()), $missing];
         }
 
         // The service accepted the connection: whatever is not stored, its package found elsewhere.
@@ -1042,15 +1064,23 @@ final class ConnectionManager
             $check = ConnectionCheck::failed((new \ReflectionClass($e))->getShortName() . ': ' . $e->getMessage());
         }
 
-        $known = array_values(array_filter($secrets, static fn ($s) => is_string($s) && strlen($s) >= 4));
-        $clean = static fn (string $text) => SecretMask::redact(SecretMask::scrub($text, $known), 500);
+        // The granted scope is no secret, and a short one such as `api` would withhold ordinary answers.
+        if (strlen((string) ($secrets[OAuth\OAuthCredentials::SCOPE] ?? '')) < 4) {
+            unset($secrets[OAuth\OAuthCredentials::SCOPE]);
+        }
+
+        $clean = static function (string $text) use ($secrets): string {
+            $known = self::maskable($text, $secrets);
+
+            return $known === null ? SecretMask::MASK : SecretMask::redact(SecretMask::scrub($text, $known), 500);
+        };
         $checks = [];
 
         foreach ($check->checks as $key => $value) {
             $checks[$clean((string) $key)] = is_string($value) ? $clean($value) : $value;
         }
 
-        return new ConnectionCheck($check->status, $clean($check->message), $checks, $check->checked);
+        return new ConnectionCheck($check->status, $clean($check->message), $checks, $check->checked, $check->outcome());
     }
 
     /** @return string|int|bool|array<array-key, mixed> */

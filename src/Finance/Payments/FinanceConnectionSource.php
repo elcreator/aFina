@@ -76,7 +76,8 @@ final class FinanceConnectionSource implements ValidatingConnectionSource, Webho
     {
         $health = ($this->tester)()->test($connection->id(), $actorId);
 
-        return new ConnectionCheck($health->ok ? 'active' : 'error', $health->message, array_filter($health->checks, static fn ($v) => is_scalar($v) || $v === null));
+        return new ConnectionCheck($health->ok ? 'active' : 'error', $health->message, array_filter($health->checks, static fn ($v) => is_scalar($v) || $v === null),
+            outcome: $health->outcome);
     }
 
     public function webhookEndpoint(Connection $connection): ?WebhookEndpoint

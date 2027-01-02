@@ -23,6 +23,7 @@ final class ConnectionChecks
     public const NO_ANSWER = 'no_answer';
     public const REFUSED = 'refused';
     public const UNTESTABLE = 'untestable';
+    public const UNCLEAR = 'unclear';
 
     public const AUTOMATIC = 'automatic';
     public const HAND = 'hand';
@@ -126,12 +127,13 @@ final class ConnectionChecks
      *
      * @param Connection $asked the connection as it was before the test
      * @param bool $refused whether the package reported the login as refused during the test
+     * @param ?\DateTimeInterface $until end of a rate limit reported during the test: the next one is not before it
      * @return ?string the result kept, or null
      */
-    public function finish(string $token, Connection $asked, ConnectionCheck $check, bool $refused): ?string
+    public function finish(string $token, Connection $asked, ConnectionCheck $check, bool $refused, ?\DateTimeInterface $until = null): ?string
     {
         try {
-            return $this->connections->withLock($asked->id(), function (Connection $current) use ($token, $asked, $check, $refused): ?string {
+            return $this->connections->withLock($asked->id(), function (Connection $current) use ($token, $asked, $check, $refused, $until): ?string {
                 $row = $this->table()->where('connection_id', $asked->id())->where('claim_token', $token)->first();
 
                 if ($row === null) {
@@ -142,13 +144,16 @@ final class ConnectionChecks
                 if ($current->status() !== $asked->status() || $current->statusChangedAt() != $asked->statusChangedAt() || $current->configRevision() !== $asked->configRevision()
                     || $current->credentialsRevision() !== $asked->credentialsRevision()) {
                     // Not at once: a check that stores something in the settings each time would be asked without end.
-                    $this->release($token);
+                    $this->release($token, $until === null ? null : max(Carbon::now()->getTimestamp() + self::HOUR, $until->getTimestamp() + 1));
 
                     return null;
                 }
 
                 $result = self::result($check, $refused);
-                $this->write($row, $current, $check->message, $result, self::AUTOMATIC);
+                // The read above takes no lock: another run may have taken the expired claim since.
+                if (!$this->write($row, $current, $check->message, $result, self::AUTOMATIC, $token, $until === null ? 0 : $until->getTimestamp() + 1)) {
+                    return null;
+                }
 
                 if ($result === self::OK && $current->status() === 'error') {
                     $this->connections->recordCheck($current->id(), $check->toArray()
@@ -162,20 +167,24 @@ final class ConnectionChecks
         }
     }
 
-    /** Keeps the outcome of a test by hand, which the connection has already, and moves the next automatic one. */
-    public function byHand(Connection $asked, ConnectionCheck $check): void
+    /**
+     * Keeps the outcome of a test by hand, which the connection has already, and moves the next automatic one.
+     *
+     * @param array<string, mixed>|null $before the check stored before this one, which starts a record that is not there yet
+     */
+    public function byHand(Connection $asked, ConnectionCheck $check, ?array $before = null): void
     {
         if (!$this->installed()) {
             return;
         }
 
         try {
-            $this->connections->withLock($asked->id(), function (Connection $current) use ($asked, $check): void {
+            $this->connections->withLock($asked->id(), function (Connection $current) use ($asked, $check, $before): void {
                 if ($current->credentialsRevision() !== $asked->credentialsRevision()) {
                     return;
                 }
 
-                $this->table()->insertOrIgnore(self::first($asked->id(), Carbon::now()->getTimestamp(), self::intervalDays()));
+                $this->table()->insertOrIgnore(self::first($asked->id(), Carbon::now()->getTimestamp(), self::intervalDays()) + self::told($before));
                 $this->write($this->table()->where('connection_id', $asked->id())->first(), $asked, $check->message, self::result($check, false), self::HAND);
             });
         } catch (ConnectionException) {
@@ -226,7 +235,8 @@ final class ConnectionChecks
 
     /**
      * An automatic success newer than the last test by hand, told as ConnectionRepository::lastCheck() tells one; else that
-     * test, also a failed one. A failed automatic test is no evidence against a connection, only view() tells of it.
+     * test, also a failed one. A test by hand that was not made never hides an earlier success of the same settings and secrets.
+     * A failed automatic test is no evidence against a connection, only view() tells of it.
      *
      * @return array<string, mixed>|null
      */
@@ -235,7 +245,10 @@ final class ConnectionChecks
         $check = $this->connections->lastCheck($connection->id());
         $row = $this->installed() ? $this->row($connection->id()) : null;
 
-        if ($row?->ok_ts === null || (int) $row->ok_ts <= (self::told($check)['checked_ts'] ?? 0)) {
+        $notMade = ($check['checked'] ?? true) === false && $row !== null
+            && (int) $row->ok_config_revision === $connection->configRevision() && (int) $row->ok_credentials_revision === $connection->credentialsRevision();
+
+        if ($row?->ok_ts === null || (!$notMade && (int) $row->ok_ts <= (self::told($check)['checked_ts'] ?? 0))) {
             return $check;
         }
 
@@ -250,18 +263,26 @@ final class ConnectionChecks
             ->map(static fn (object $r) => [(string) $r->connection_id, (int) $r->checked_ts, (string) $r->result, (int) $r->failures, (int) $r->refusals])->all()] : [];
     }
 
-    /** `needs_reauth` is the only way a check says that the login was refused; no text is read for it. */
+    /** The one place that turns what a check showed into a stored result; no message is read for it. */
     private static function result(ConnectionCheck $check, bool $refused): string
     {
+        $outcome = $check->outcome();
+
         return match (true) {
-            !$check->checked => self::UNTESTABLE,
-            in_array($check->status, ['active', 'degraded'], true) => self::OK,
-            $refused, $check->status === 'needs_reauth' => self::REFUSED,
+            $outcome === CheckOutcome::NotAsked => self::UNTESTABLE,
+            // A check that fails all the same, e.g. for another account, is no success.
+            $outcome === CheckOutcome::Accepted && in_array($check->status, ['active', 'degraded'], true) => self::OK,
+            $refused, $outcome === CheckOutcome::Refused => self::REFUSED,
+            $outcome === null => self::UNCLEAR,
             default => self::NO_ANSWER,
         };
     }
 
-    private function write(object $row, Connection $about, string $message, string $result, string $by): void
+    /**
+     * @param ?string $token the claim an automatic test must still hold; a test by hand ends any claim
+     * @param int $notBefore the next automatic test is not planned earlier than this
+     */
+    private function write(object $row, Connection $about, string $message, string $result, string $by, ?string $token = null, int $notBefore = 0): bool
     {
         $now = Carbon::now()->getTimestamp();
         $days = self::intervalDays();
@@ -270,11 +291,14 @@ final class ConnectionChecks
             'message' => $message === '' ? null : $message] + $revisions;
         $streak = ['failures' => 0, 'first_failed_ts' => null, 'failed_ts' => null, 'refusals' => 0, 'refused_ts' => null];
 
-        if ($result === self::UNTESTABLE && (int) $row->failures > 0 && self::sameRevisions($row, $about)) {
+        // Neither a success nor a failure.
+        $nothing = $result === self::UNTESTABLE || $result === self::UNCLEAR;
+
+        if ($nothing && (int) $row->failures > 0 && self::sameRevisions($row, $about)) {
             // Nothing was learned, so the failures before it still stand.
             $streak = [];
             $values['next_ts'] = $now + (self::PAUSES[(int) $row->failures] ?? self::DAY);
-        } elseif ($result === self::OK || $result === self::UNTESTABLE) {
+        } elseif ($result === self::OK || $nothing) {
             // A little early, so connections tested together do not stay together.
             $values['next_ts'] = $now + $days * self::DAY - random_int(0, intdiv($days * self::DAY, 10));
 
@@ -303,7 +327,14 @@ final class ConnectionChecks
             $values['next_ts'] = $now + (self::PAUSES[$streak['failures']] ?? self::DAY);
         }
 
-        $this->table()->where('connection_id', $row->connection_id)->update($values + $streak);
+        $values['next_ts'] = max($values['next_ts'], $notBefore);
+        $update = $this->table()->where('connection_id', $row->connection_id);
+
+        if ($token !== null) {
+            $update->where('claim_token', $token);
+        }
+
+        return $update->update($values + $streak) === 1;
     }
 
     /** @return array{code: string, since: string}|null */
@@ -343,7 +374,8 @@ final class ConnectionChecks
         }
 
         $status = in_array($check['status'] ?? null, ConnectionCheck::RESULTS, true) ? $check['status'] : 'error';
-        $result = self::result(new ConnectionCheck($status, '', [], ($check['checked'] ?? true) === true), false);
+        $result = self::result(new ConnectionCheck($status, '', is_array($check['checks'] ?? null) ? $check['checks'] : [], ($check['checked'] ?? true) === true,
+            is_string($check['outcome'] ?? null) ? CheckOutcome::tryFrom($check['outcome']) : null), false);
         $revisions = [self::int($check['config_revision'] ?? null), self::int($check['credentials_revision'] ?? null)];
 
         return ['checked_ts' => $at, 'checked_by' => self::HAND, 'result' => $result, 'message' => is_string($check['message'] ?? null) ? $check['message'] : null,

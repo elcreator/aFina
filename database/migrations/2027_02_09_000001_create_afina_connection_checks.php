@@ -20,7 +20,7 @@ return new class extends Migration {
 
             $table->bigInteger('checked_ts')->nullable();
             $table->string('checked_by', 16)->nullable(); // automatic, hand
-            $table->string('result', 16)->nullable(); // ok, no_answer, refused, untestable
+            $table->string('result', 16)->nullable(); // ok, no_answer, refused, untestable, unclear
             $table->text('message')->nullable();
             $table->integer('config_revision')->nullable(); // the result is about
             $table->integer('credentials_revision')->nullable();
