@@ -957,3 +957,44 @@ it('masks a token issued during a payment health check in its operation record',
 
     expect((string) $operation->result . $operation->last_error)->toContain('Refused ********')->not->toContain('issued-grant');
 })->with(['returned' => false, 'thrown' => true]);
+
+it('keeps a rate limit reported during a test when the interval is shortened or it is tested by hand', function (string $how) {
+    $limit = Carbon::now()->addDays(2)->getTimestamp() + 1;
+    FakeConnector::$health = $how === 'kept' ? ['status' => 'active'] : ['status' => 'error', 'message' => '429'];
+    FakeConnector::$during = function ($c) use ($how) {
+        FakeConnector::$during = null;
+        $this->repo->throttle($c->id(), Carbon::now()->addDays(2));
+
+        if ($how === 'discarded') {
+            DB::table('afina_connections')->where('id', $c->id())->update(['config_revision' => 99]);
+        } elseif ($how === 'overtaken by hand') {
+            FakeConnector::$health = ['status' => 'active'];
+            afinaConnections()->test($c->id());
+        }
+    };
+    ($this->due)();
+    ($this->run)();
+    FakeConnector::$health = ['status' => 'active'];
+
+    if ($how === 'tested by hand') {
+        afinaConnections()->test($this->id);
+    }
+
+    $this->app['config']->set('cms.settings.aFina.connection_checks.interval_days', 1);
+    $this->checks->plan();
+    $calls = FakeConnector::$calls;
+
+    expect((int) ($this->row)()->failures)->toBe(0)
+        ->and((int) ($this->row)()->next_ts)->toBe($limit)
+        ->and($this->repo->get($this->id)->throttledUntil())->toBeNull();
+
+    Carbon::setTestNow(Carbon::now()->addDay());
+    ($this->run)();
+    expect(FakeConnector::$calls)->toBe($calls);
+
+    // Once it has passed, it holds nothing back.
+    Carbon::setTestNow(Carbon::createFromTimestampUTC($limit));
+    ($this->run)();
+    expect(FakeConnector::$calls)->toBe($calls + 1)
+        ->and((int) ($this->row)()->next_ts)->toBeLessThanOrEqual($limit + 86400);
+})->with(['kept', 'discarded', 'tested by hand', 'overtaken by hand']);

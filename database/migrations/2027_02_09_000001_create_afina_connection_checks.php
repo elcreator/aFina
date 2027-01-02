@@ -17,6 +17,7 @@ return new class extends Migration {
             $table->bigInteger('next_ts')->index('afina_connection_checks_next'); // while claimed: when the claim ends
             $table->integer('interval_days'); // next_ts was planned with
             $table->string('claim_token', 36)->nullable();
+            $table->bigInteger('not_before_ts')->nullable(); // end of a rate limit only a test was told of
 
             $table->bigInteger('checked_ts')->nullable();
             $table->string('checked_by', 16)->nullable(); // automatic, hand
